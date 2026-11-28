@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+from . import scores
 from .db import parse_iso, split_roles
 from .config import ROLES
 from .votes import votes_for_export
@@ -30,7 +31,10 @@ class DraftError(Exception):
 
 
 def fingerprint(obj):
-    """Same recipe as solve.py: SHA-256 of canonical JSON, so key order and whitespace never matter."""
+    """Same recipe as solve.py: SHA-256 of canonical JSON, so key order and whitespace never matter.
+    `players[].scores` are left out (passive measures must not make a draft stale), as in the solver."""
+    if isinstance(obj, dict) and isinstance(obj.get("players"), list):
+        obj = {**obj, "players": [{k: v for k, v in p.items() if k != "scores"} for p in obj["players"]]}
     return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -96,6 +100,7 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
             continue
         ticks.setdefault(r["discord_id"], {"row": r, "keys": []})["keys"].append(r["slot_key"])
 
+    score_of = scores.for_players(db, list(ticks))
     players, warnings = [], []
     for did in sorted(ticks, key=_player_sort_key):
         row = ticks[did]["row"]
@@ -123,6 +128,7 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
             "drop": {"opt_in": n_drop > 0, "max_drop": drop_units(pos, row["prog_index"], n_drop)},
             "unmatched_last_run": did in unmatched,
             "available": sorted(set(ticks[did]["keys"])),
+            "scores": score_of[did],
             **({"needs_support": needs[did]} if did in needs else {}),
         })
 

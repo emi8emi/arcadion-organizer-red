@@ -209,6 +209,14 @@ and the helper flag, so the solver needs its matching `needs_support` support (s
 none of it is snapshotted: change it, export again. The solver's `max_helpers_per_party` still applies, so needs above
 it are met with higher-prog players.
 
+### Scores
+
+Each exported player carries `scores` (reliability, consistency, skill, each 0..1, 0.5 = neutral; `bot/scores.py`). Reliability is
+provisional: (parties played + 1) / (parties played + no-shows + 2), where a no-show is a swap or removal with the reason
+"Did not show up". Consistency and skill are neutral until the FFLogs scorer and a skill measurement feed them. **Scores are
+left out of the fingerprint** on both sides, so a score change never makes a draft stale, while helper grants, the helper
+role and support needs do. The solver turns reliability and consistency into soft costs (its CONFIG.md).
+
 ### Snapshots: a day's signups are frozen at its cutoff
 
 Roles, prog and limits belong to the player, not to a day. Without a snapshot, a player editing their profile
