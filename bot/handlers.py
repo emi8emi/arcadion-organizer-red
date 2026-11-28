@@ -53,6 +53,15 @@ def is_organizer(ctx, user):
     return bool(role_id) and any(getattr(r, "id", None) == int(role_id) for r in getattr(user, "roles", []))
 
 
+def role_helper_ids(ctx, run):
+    """Ids of everyone holding the fight's helper role in the run's server (empty when none is set or the bot cannot
+    read role members, see the Server Members Intent in the README)."""
+    role_id = ctx.db.helper_role(run["fight_id"], run["guild_id"])
+    if role_id is None or ctx.role_members is None:
+        return set()
+    return {str(d) for d in (ctx.role_members(run["guild_id"], role_id) or ())}
+
+
 async def require_organizer(ctx, interaction):
     if is_organizer(ctx, interaction.user):
         return True
@@ -389,7 +398,7 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
                                       "anyway (the draft goes stale if anyone changes their signup afterwards).")
 
     _ensure_snapshots(ctx, run)
-    data, warnings = build_signups(ctx.db, run, ctx.cfg, day_key, ctx.now())
+    data, warnings = build_signups(ctx.db, run, ctx.cfg, day_key, ctx.now(), role_helper_ids(ctx, run))
     late, warnings = _split_warnings(warnings)
     if not data["players"]:
         lines = [f"Nobody is ready to play on {day_label(day_key)} (no one ticked slots with roles and prog set), "
@@ -426,7 +435,7 @@ def _day_of_draft(ctx, run, draft):
     exported = sorted((r for r in ctx.db.run_days(run["id"]) if r["exported_utc"]),
                       key=lambda r: r["exported_utc"], reverse=True)
     for row in exported:
-        data, _ = build_signups(ctx.db, run, ctx.cfg, row["day"], ctx.now())
+        data, _ = build_signups(ctx.db, run, ctx.cfg, row["day"], ctx.now(), role_helper_ids(ctx, run))
         if fingerprint(data) == draft.get("input_fingerprint"):
             return row["day"]
     return exported[0]["day"] if exported else None      # none match: report staleness for the latest export
@@ -455,7 +464,7 @@ async def draft_import(ctx, interaction, draft_file, name=None, day=None):
     if day_key is None and isinstance(draft, dict):
         day_key = _day_of_draft(ctx, run, draft)
     try:
-        s = import_draft(ctx.db, run, draft, ctx.cfg, day_key, ctx.now())
+        s = import_draft(ctx.db, run, draft, ctx.cfg, day_key, ctx.now(), role_helper_ids(ctx, run))
     except DraftError as e:
         return await say(interaction, f"Draft refused: {e}")
     except DraftConflict:
@@ -984,25 +993,20 @@ async def party_import(ctx, interaction, party_file):
         return await say(interaction, "Import refused, nothing changed. Warnings (set \"force\": true in the file to "
                          "accept them):\n" + "\n".join("• " + w for w in warnings))
     await interaction.response.defer(ephemeral=True)
-    lines, now = [], ctx.now()
+    from . import party_edit
+    party = ctx.db.party(party_id)
+    edit = []
     for op in ops:
         if op["kind"] == "swap":
-            try:
-                _, problems = await apply_swap(ctx, interaction.guild_id, party_id, op["out"], op["in"], op["role"],
-                                               interaction.user.id, reason_code=op["code"], reason_text=op["text"],
-                                               warnings=warnings or None, source="import")
-            except ValueError:
-                lines.append(f"⚠ Could not swap <@{op['out']}>: the party changed meanwhile.")
-                continue
-            lines.append(f"✅ <@{op['out']}> → <@{op['in']}> as {role_label(op['role'])}")
-            lines += ["⚠ " + p for p in problems]
+            edit.append({"op": "swap", "party": party_id, "out": op["out"], "in": op["in"], "role": op["role"],
+                         "reason": {"code": op["code"], "text": op["text"]}, "source": "import"})
         else:
-            ctx.db.set_member_role(party_id, op["player"], op["role"], interaction.user.id, now,
-                                   warnings=warnings or None, source="import")
-            lines.append(f"✅ <@{op['player']}> is now {role_label(op['role'])}")
-    from .parties import refresh_party_message
-    await refresh_party_message(ctx, party_id)
-    await say(interaction, "\n".join(lines)[:1990])
+            edit.append({"op": "role", "party": party_id, "player": op["player"], "role": op["role"], "source": "import"})
+    result, _, problems = await party_edit.apply(ctx, interaction.guild_id, party["slot_id"], edit, interaction.user.id,
+                                                 warnings=warnings or None)
+    if result.errors:
+        return await say(interaction, "Import refused, nothing changed:\n" + "\n".join("• " + e for e in result.errors))
+    await say(interaction, "\n".join(result.lines + ["⚠ " + p for p in problems])[:1990])
 
 
 # ---------------------------------------------------------------- /helper
@@ -1012,25 +1016,3 @@ def _fight_for(ctx, content):
         return ctx.db.find_fight(content)
     fights = ctx.db.fights()
     return fights[0] if len(fights) == 1 else None
-
-
-async def helper_grant(ctx, interaction, member, content=None):
-    if not await require_organizer(ctx, interaction):
-        return
-    fight = _fight_for(ctx, content)
-    if fight is None:
-        return await say(interaction, "Which content? Give its name.")
-    ctx.db.grant_helper(fight["id"], member.id, interaction.user.id, ctx.now())
-    await say(interaction, f"{member.display_name} is now a helper for {fight['name']}.")
-
-
-async def helper_revoke(ctx, interaction, member, content=None):
-    if not await require_organizer(ctx, interaction):
-        return
-    fight = _fight_for(ctx, content)
-    if fight is None:
-        return await say(interaction, "Which content? Give its name.")
-    if ctx.db.revoke_helper(fight["id"], member.id):
-        await say(interaction, f"{member.display_name} is no longer a helper for {fight['name']}.")
-    else:
-        await say(interaction, f"{member.display_name} was not a helper for {fight['name']}.")

@@ -8,7 +8,7 @@ import discord
 from bot.services import MAX_PER_RUN
 from bot import handlers
 from bot.db import split_roles
-from bot.solver_io import build_signups, import_draft
+from bot.solver_io import fingerprint, build_signups, import_draft
 from bot.views import AvailabilityView, DoneButton, LimitsButton
 from conftest import (pick_roles, add_party_players, draft_for_day, NOW, ORGANIZER_ROLE_ID, SLOT, FakeAttachment, add_player, draft_for, fill_one_party,
                       organizer, player, run_async)
@@ -42,8 +42,6 @@ def test_organizer_commands_refuse_regular_players(ctx, make_run):
         do(ctx, handler, it, *args)
         assert "Only organizers" in it.text, handler.__name__
     it = do(ctx, handlers.draft_import, player(5), FakeAttachment(b"{}"))
-    assert "Only organizers" in it.text
-    it = do(ctx, handlers.helper_grant, player(5), SimpleNamespace(id=9, display_name="X"))
     assert "Only organizers" in it.text
 
 
@@ -504,20 +502,6 @@ def test_import_finds_the_day_from_the_fingerprint(ctx, make_run):
     other = json.dumps(draft_for_day(ctx, run, "2026-11-02", SLOT, ids)).encode()
     assert "Draft stored" in do(ctx, handlers.draft_import, organizer(), FakeAttachment(other)).text
     assert len(ctx.db.parties(run["id"])) == 2          # the second import did not wipe the first day
-
-
-# ---------------------------------------------------------------- /helper
-
-def test_helper_grant_and_revoke_feed_the_export(ctx, make_run):
-    run = make_run(status="closed")
-    fill_one_party(ctx, run, SLOT)
-    member = SimpleNamespace(id=3, display_name="Cy")
-    assert "is now a helper" in do(ctx, handlers.helper_grant, organizer(), member).text
-    flags = {p["id"]: p["helper"] for p in build_signups(ctx.db, run, ctx.cfg)[0]["players"]}
-    assert flags["3"] is True and sum(flags.values()) == 1
-    assert "no longer a helper" in do(ctx, handlers.helper_revoke, organizer(), member).text
-    assert "was not a helper" in do(ctx, handlers.helper_revoke, organizer(), member).text
-    assert "Which content?" in do(ctx, handlers.helper_grant, organizer(), member, "Nope").text
 
 
 def test_defaults_from_env_do_not_leak_into_another_server(ctx):

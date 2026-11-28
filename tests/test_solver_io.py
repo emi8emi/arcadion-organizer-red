@@ -35,7 +35,8 @@ def test_export_has_the_shape_the_solver_reads(ctx, world):
     assert s == {"id": SLOT, "start": "2026-11-02T17:00:00-05:00", "minutes": 90}
     p = data["players"][0]
     assert set(p) == {"id", "name", "roles", "helper", "prog", "max_per_day", "max_per_run", "drop",
-                      "unmatched_last_run", "available"}
+                      "unmatched_last_run", "available", "scores"}
+    assert p["scores"] == {"reliability": 0.5, "consistency": 0.5, "skill": 0.5}
     assert p["id"] == "1" and p["roles"] == ["main_tank"] and p["available"] == [SLOT]
     assert p["drop"] == {"opt_in": False, "max_drop": 0}
 
