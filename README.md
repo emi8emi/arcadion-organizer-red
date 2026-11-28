@@ -89,6 +89,29 @@ See "What is not built yet".
    `http://localhost:5173` (it forwards `/api` to port 8000, so `BASE_URL` stays `http://localhost:5173`). After
    `npm run build` the API serves the built app itself at `http://localhost:8000`; restart uvicorn after building.
 
+### With Docker
+
+One command runs the bot with its own PostgreSQL, migrations included:
+
+```bash
+cp .env.example .env        # fill DISCORD_TOKEN, POSTGRES_USER and POSTGRES_PASSWORD (letters and digits only)
+docker compose up -d --build
+docker compose logs -f bot
+```
+
+Three services start in order: `db` (PostgreSQL 16, data in the `arcadion_pgdata` volume, not exposed to your
+machine), `migrate` (runs the dashboard's migrations once and exits) and `bot`. The containers build their own
+`DATABASE_URL`, so the one in `.env` (for running without Docker) is ignored. `config.json` and `prog_points/` are
+mounted from this folder: edit them and run `docker compose restart bot`. After pulling new code run
+`docker compose up -d --build`; it migrates before the bot starts. Update, restart and stop with
+`docker compose pull|restart|down` (`down -v` also deletes the database).
+
+**A separate test bot and database:** make `.env.test` with the test bot's own `DISCORD_TOKEN`, its test `GUILD_ID` and
+different database credentials, then run `docker compose -p arcadion-test --env-file .env.test up -d --build`. The
+project name gives it its own containers and its own database volume, so nothing is shared with the main one.
+
+The dashboard is not in this compose file yet. It migrates the same database when it runs, so running both is safe.
+
 ### Settings
 
 `config.json` holds the tunables (grid hours, default limits, cutoff times, vote and confirmation windows, ...).
