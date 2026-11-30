@@ -1,0 +1,57 @@
+# The bot with its own PostgreSQL:   docker compose up -d --build
+#   db       PostgreSQL 16, data in a named volume (not published to the host)
+#   migrate  runs the dashboard's migrations once, then exits
+#   bot      starts only after the migrations finished
+# Settings come from .env (copy .env.example): DISCORD_TOKEN, POSTGRES_USER, POSTGRES_PASSWORD, GUILD_ID, ...
+# The database URL is built here, so DATABASE_URL in .env is ignored by the containers.
+#
+# A second, separate copy (a test bot with its own token, server and database):
+#   docker compose -p arcadion-test --env-file .env.test up -d --build
+# The project name gives it its own containers and its own volume, so nothing is shared with the main one.
+name: arcadion
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: raidbot
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d raidbot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build: .
+    image: arcadion-bot
+    command: ["python", "dashboard/server/app/migrate.py"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/raidbot
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  bot:
+    build: .
+    image: arcadion-bot
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/raidbot
+    volumes:
+      - ./config.json:/app/config.json:ro
+      - ./prog_points:/app/prog_points:ro
+      - exports:/app/exports
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  exports:
