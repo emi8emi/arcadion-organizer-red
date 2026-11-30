@@ -9,9 +9,8 @@ from zoneinfo import ZoneInfo, available_timezones
 
 import discord
 
-from . import events, handlers, openings
+from . import event_form, events, handlers, openings
 from .db import DuplicateRun, parse_iso
-from .event_form import _input, parse_range
 from .grid import parse_local_datetime
 from .services import cutoff_of, day_label, day_state
 from .snapshots import ensure_snapshot
@@ -114,7 +113,7 @@ def parse_added_days(text):
     for part in re.split(r"[,;\n]+", text or ""):
         if not part.strip():
             continue
-        first, last = parse_range(part)
+        first, last = event_form.parse_range(part)
         if (last - first).days > 60:
             raise ValueError("That range is too long.")
         found.update((first + timedelta(days=n)).isoformat() for n in range((last - first).days + 1))
@@ -262,6 +261,14 @@ class RunEditView(discord.ui.View):
         if interaction.user.id != self.user_id:
             await interaction.response.send_message("This panel is not yours. Use /run edit.", ephemeral=True)
             return False
+        rows = self.ctx.db.run_days(self.run_id) if self.run else []
+        if not rows:                                   # deleted from another panel while this one stayed open
+            await interaction.response.edit_message(content="This event no longer exists.", view=None)
+            self.stop()
+            return False
+        if self.day not in {r["day"] for r in rows}:   # its day was removed meanwhile
+            self.day = rows[0]["day"]
+            self.refresh_days()
         return True
 
     async def redraw(self, interaction, notice=""):
@@ -314,8 +321,8 @@ class CutoffModal(discord.ui.Modal):
         self.owner = view
         ctx = view.ctx
         current = cutoff_of(view.row()).astimezone(ZoneInfo(ctx.grid.tz)).strftime("%Y-%m-%d %H:%M")
-        self.cutoff = _input("New cutoff", current, "2026-11-01 23:59", required=True, max_length=16)
-        self.tz = _input("Timezone", "", ctx.cfg["timezone"], max_length=40)
+        self.cutoff = event_form._input("New cutoff", current, "2026-11-01 23:59", required=True, max_length=16)
+        self.tz = event_form._input("Timezone", "", ctx.cfg["timezone"], max_length=40)
         self.add_item(discord.ui.Label(text="Signups close at", component=self.cutoff,
                                        description="Moving it into the future also reopens a closed day."))
         self.add_item(discord.ui.Label(text="Timezone", component=self.tz,
@@ -331,11 +338,11 @@ class DetailsModal(discord.ui.Modal):
         super().__init__(title="Event details")
         self.owner = view
         run = view.run
-        self.name = _input("Name", run["name"], "UWU week 1", required=True, max_length=MAX_NAME)
+        self.name = event_form._input("Name", run["name"], "UWU week 1", required=True, max_length=MAX_NAME)
         self.add_item(discord.ui.Label(text="Name", component=self.name))
         self.size = None
         if run["mode"] == "availability":
-            self.size = _input("Group size", str(run["party_size"] or ""), "8", max_length=3)
+            self.size = event_form._input("Group size", str(run["party_size"] or ""), "8", max_length=3)
             self.add_item(discord.ui.Label(text="Group size", component=self.size,
                                            description="How many people make a group."))
 
@@ -350,7 +357,7 @@ class DaysModal(discord.ui.Modal):
         super().__init__(title="Change the days")
         self.owner = view
         ctx = view.ctx
-        self.add = _input("Add days", "", "2026-11-09 to 2026-11-11, 2026-11-14", max_length=200)
+        self.add = event_form._input("Add days", "", "2026-11-09 to 2026-11-11, 2026-11-14", max_length=200)
         rows = ctx.db.run_days(view.run_id)[:25]
         self.remove = discord.ui.Select(
             min_values=0, max_values=len(rows), required=False,

@@ -261,3 +261,14 @@ def test_delete_works_on_a_closed_event_and_only_for_the_panels_owner(ctx, make_
     assert run_async(confirm.interaction_check(organizer(user_id=999))) is False
     run_async(confirm.children[0].callback(organizer()))
     assert ctx.db.run(run["id"]) is None
+
+
+def test_a_second_panel_left_open_after_the_event_was_deleted_says_so(ctx, make_run):
+    run = make_run("Event A")
+    _, first, _ = panel(ctx)
+    _, second, _ = panel(ctx)
+    ctx.db.delete_run(run["id"])                                  # deleted from the first panel, say
+    for view in (first, second):
+        it = organizer()
+        assert run_async(view.interaction_check(it)) is False
+        assert "no longer exists" in it.response.edits[-1]["content"] and it.response.edits[-1]["view"] is None
