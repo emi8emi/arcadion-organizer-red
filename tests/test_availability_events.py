@@ -158,3 +158,28 @@ class SimpleAttachment:
 def test_no_export_reminders_for_an_availability_event(ctx):
     make(ctx)
     assert due_reminders(ctx.db, datetime(2026, 11, 2, 6, 0, tzinfo=UTC), ctx.cfg) == []
+
+
+# ---------------------------------------------------------------- a menu left open while the event changes
+
+def test_a_menu_left_open_after_the_event_was_deleted_says_so(ctx):
+    run = make(ctx)
+    ctx.db.upsert_player(1, "P1", now=NOW)
+    view = AvailabilityView(ctx, run, 1, "P1")
+    ctx.db.delete_run(run["id"])
+    for item in (view.slot_select, view.day_select):                               # any control, not just the first
+        it = player(1)
+        assert run_async(view.interaction_check(it)) is False
+        assert "no longer exists" in it.response.edits[-1]["content"] and it.response.edits[-1]["view"] is None
+
+
+def test_a_menu_follows_days_removed_while_it_is_open(ctx):
+    run = make(ctx)                                                               # two days
+    ctx.db.upsert_player(1, "P1", now=NOW)
+    view = AvailabilityView(ctx, run, 1, "P1")
+    first, second = view.days
+    view.day = first
+    ctx.db.remove_days(run["id"], [first])
+    assert run_async(view.interaction_check(player(1))) is True
+    assert view.days == [second] and view.day == second
+    view.sync()                                                                   # no KeyError for the removed day

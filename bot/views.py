@@ -178,8 +178,33 @@ class AvailabilityView(discord.ui.View):
             await self.refresh(interaction, extra=f"\n⚠ {why}")
         return ok
 
+    def reload_days(self):
+        """Follow the event while the menu stays open: False when it was deleted (or lost every day), otherwise the
+        day list is refreshed (days can be added or removed in /run edit) and a vanished current day is replaced."""
+        db = self.ctx.db
+        run = db.run(self.run_id)
+        rows = db.run_days(self.run_id) if run else []
+        if run is None or not rows:
+            return False
+        have = {r["day"] for r in rows}
+        self.slots = db.run_slots(self.run_id)
+        self.days = sorted({s["slot_key"][:10] for s in self.slots} & have)
+        if not self.days:
+            return False
+        if self.day not in self.days:
+            self.day = next((r["day"] for r in rows if r["day"] in self.days and day_accepts_signups(self.ctx, run, r)),
+                            self.days[0])
+        return True
+
     async def interaction_check(self, interaction):
-        return str(interaction.user.id) == self.user_id
+        if str(interaction.user.id) != self.user_id:
+            return False
+        if not self.reload_days():
+            await interaction.response.edit_message(content="This event no longer exists. Use /availability to see "
+                                                            "what is open.", view=None)
+            self.stop()
+            return False
+        return True
 
 
 class ProgSelect(discord.ui.Select):
