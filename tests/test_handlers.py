@@ -524,3 +524,19 @@ def test_checkpoints_are_labelled_by_phase_number_not_boss_name():
     assert [checkpoint_label(cps, i) for i in range(4)] == ["0: P1 Fresh", "1: P1 Cleanse", "2: P2 Fresh", "3: P3 Gaols"]
     assert checkpoint_label(list(reversed(cps)), 3) == "3: P3 Gaols"            # numbering follows idx, not list order
     assert checkpoint_label(cps, 9) == "not set" and checkpoint_label(cps, None) == "not set"
+
+
+def test_done_names_everything_missing_and_logs_it(ctx, make_run, caplog):
+    make_run()
+
+    async def scenario():
+        it = player(8, "Cy")
+        await handlers.availability(ctx, it)
+        view = it.response.sent[0]["view"]
+        fin = player(8)
+        with caplog.at_level("WARNING", logger="raidbot"):
+            await next(c for c in view.children if isinstance(c, DoneButton)).callback(fin)
+        text = fin.response.edits[-1]["content"]
+        assert "no time slots selected" in text and "no roles selected" in text and "no prog point selected" in text
+        assert "Done with missing data" in caplog.text and "user=8" in caplog.text
+    run_async(scenario())

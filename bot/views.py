@@ -1,4 +1,6 @@
 """The /availability menu: roles, prog checkpoint, day, slots, limits. Every click saves at once."""
+import logging
+
 import discord
 
 from . import characters as ch
@@ -11,6 +13,9 @@ from .services import (checkpoint_label, clip_message, day_accepts_signups, day_
 
 NO_ROLES_WARNING = ("⚠ **No roles selected yet.** Press **Roles** and pick every role you can play. "
                     "Until you do, you will not be placed in any party.")
+
+
+log = logging.getLogger("raidbot")
 
 
 class AvailabilityView(discord.ui.View):
@@ -293,10 +298,20 @@ class DoneButton(discord.ui.Button):
         v = self.view
         v.stop()
         player = v.ctx.db.get_player(v.user_id)
-        done = "\n\nSaved. Run /availability to edit."
-        if not split_roles(player["roles"] if player else ""):
-            done = "\n\n⚠ Saved, but you still have **no roles selected**, so you will not be placed in a party. " \
-                   "Run /availability and press Roles."
+        missing = []
+        if not v.ctx.db.ticked_keys(v.run_id, v.user_id):
+            missing.append("**no time slots selected**, so you cannot be placed in any party")
+        if not v.simple:
+            if not split_roles(player["roles"] if player else ""):
+                missing.append("**no roles selected** (press Roles)")
+            if not player or player["prog_index"] is None:
+                missing.append("**no prog point selected**")
+        if missing:
+            log.warning("availability Done with missing data: user=%s run=%s missing=%s", v.user_id, v.run_id,
+                        [m.split("**")[1] for m in missing])
+            done = "\n\n⚠ Saved, but you still have " + "; ".join(missing) + ". Run /availability to fix it."
+        else:
+            done = "\n\nSaved. Run /availability to edit."
         await interaction.response.edit_message(content=v.render(1990 - len(done)) + done, view=None)
 
 
