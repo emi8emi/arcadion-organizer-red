@@ -569,7 +569,7 @@ class NewPartyModal(discord.ui.Modal):
         self.target = discord.ui.Select(options=[
             discord.SelectOption(label=checkpoint_label(cps, c["idx"])[:100], value=str(c["idx"]), default=c["idx"] == mid)
             for c in cps[:25]] or [discord.SelectOption(label="not set", value="0")])
-        self.add_item(discord.ui.Label(text="Target checkpoint (default: the middle of who ticked this slot)",
+        self.add_item(discord.ui.Label(text="Target checkpoint",
                                        component=self.target))
 
     async def on_submit(self, interaction):
