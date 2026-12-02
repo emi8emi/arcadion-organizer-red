@@ -8,6 +8,8 @@
 # A second, separate copy (a test bot with its own token, server and database):
 #   docker compose -p arcadion-test --env-file .env.test up -d --build
 # The project name gives it its own containers and its own volume, so nothing is shared with the main one.
+# --env-file only fills the ${...} values in this file; the bot container reads the file named by ENV_FILE, so put
+# the line  ENV_FILE=.env.test  inside .env.test (the main copy needs nothing: it defaults to .env).
 name: arcadion
 
 services:
@@ -41,7 +43,7 @@ services:
     build: .
     image: arcadion-bot
     restart: unless-stopped
-    env_file: .env
+    env_file: ${ENV_FILE:-.env}
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/raidbot
     volumes:
