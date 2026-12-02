@@ -421,13 +421,14 @@ def thread_lines(ctx, result):
 
 # ---------------------------------------------------------------- showing a state
 
-def party_lines(ctx, state, characters=None, mark=None):
+def party_lines(ctx, state, characters=None, mark=None, marks=None):
     """Members, Party Finder seats and the short flag of one party state, as text lines."""
     order = {r: i for i, r in enumerate(ROLES)}
     lines = []
     for did, m in sorted(state["members"].items(), key=lambda kv: (order[kv[1]["role"]], kv[0])):
         char = f" · {character_text((characters or {}).get(did))}" if characters is not None else ""
-        lines.append(f"• <@{did}> {role_label(m['role'])}{char}")
+        tag = (" ⭐" if m.get("is_helper") else "") + (marks or {}).get(did, "")
+        lines.append(f"• <@{did}> {role_label(m['role'])}{char}{tag}")
     for x in state["pf"]:
         lines.append(f"• Party Finder · {role_label(x['role'])}" + (f" · {x['name']}" if x.get("name") else ""))
     gap = short_by(ctx, state)

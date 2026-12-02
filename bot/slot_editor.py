@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import discord
 
-from . import party_edit
+from . import party_edit, support
 from .config import ROLES, ROLE_SHORT, role_label
 from .db import split_roles
 from .parties import REASONS, dumps, name_of, party_json
@@ -183,15 +183,17 @@ class SlotEditView(discord.ui.View):
         lines = [f"**Edit slot** · {slot['slot_key'].replace('T', ' ')}"
                  + (f" · {len(self.ops)} staged change(s), nothing applied yet" if self.ops else "")]
         parties = {p["id"]: p for p in db.active_slot_parties(self.slot_id)}
+        needs_marks = {d: f" 🆘{n['helpers']}" for d, n in db.support_needs(run["fight_id"]).items()}
         for pid, st in sorted(plan.after.items(), key=lambda kv: kv[1]["index"]):
             mark = "✏ " if pid in plan.changed else ""
             ended = " (ended)" if parties[pid]["ended_utc"] else ""
             lines.append(f"**{mark}Party {st['index'] + 1}** · {checkpoint_label(cps, parties[pid]['target_idx'])}{ended}")
-            lines += party_edit.party_lines(ctx, st)
+            lines += party_edit.party_lines(ctx, st, marks=needs_marks)
         pool = self.standby()
         lines.append("Standby: " + (", ".join(name_of(db, d) for d in pool[:12]) + (f" and {len(pool) - 12} more"
                                                                                        if len(pool) > 12 else "")
                                     if pool else "nobody"))
+        lines += support.gap_lines(self.ctx, run, support.slot_gaps(self.ctx, run, self.slot_id))[:4]
         if self.action in ("swap", "add") and (self.filter_text() or self.f_scope == "run"):
             cand = self.candidates()
             shown = ", ".join(f"{name_of(db, d)} ({g if g is not None else '?'}"

@@ -10,7 +10,7 @@ from collections import defaultdict
 
 import discord
 
-from . import dashboard, handlers, helper_panel, run_edit, slot_editor
+from . import dashboard, handlers, helper_panel, run_edit, slot_editor, support
 from .config import ROLES, ROLE_SHORT
 from .db import split_roles
 from .heatmap import estimate_parties
@@ -82,6 +82,8 @@ def overview_text(ctx, run, day, rows, slot_id=None):
         roles = " ".join(f"{ROLE_SHORT[x]}{r['roles'][x]}" for x in ROLES)
         fill = f"~{r['fill']} full" if r["fill"] else "short"
         lines.append(f"{mark}{row_label(r)} · {roles} · {fill}")
+    if slot_id is not None:
+        lines += support.gap_lines(ctx, run, support.slot_gaps(ctx, run, slot_id))[:6]
     if short:
         lines.append(f"⚠ {len(short)} slot(s) cannot fill a party of {sum(cps_need.values())} from the role mix alone.")
     if not any(r["ticks"] or r["approved"] or r["draft"] for r in rows):

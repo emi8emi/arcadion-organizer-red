@@ -376,6 +376,10 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   approved and draft parties, and the next step. **Who signed up** lists the slot's players by prog with roles,
   helper (⭐) and support-need (🆘) marks, and flags players missing roles or prog. Buttons open **Edit parties**
   (the slot editor, even when the slot has no party), **Dashboard**, **Helpers** and **Edit event**.
+* **Helpers in parties**: the slot editor marks seated helpers (⭐) and players who need support (🆘 and the number),
+  and the hub and editor warn when a player who needs support has fewer helpers or higher-prog players in their
+  party than flagged (a warning for required needs, a note for preferred ones). `/helper` warns about granted
+  helpers who lack the helper role and counts role holders who were not granted by hand.
 * **Manual parties**: in the slot editor, **New party…** creates an empty approved party in any slot (it is posted
   to the slot's thread) and **Delete an empty party** removes one nobody sits in; fill it with *Add a player*.
   **Filter players…** narrows the pickers by role and prog range, and can list everyone who signed up for the event
