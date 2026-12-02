@@ -27,7 +27,7 @@ ACTIONS = {
     "role": "Change a player's role",
     "pf_add": "Fill a seat from Party Finder",
     "pf_remove": "Free a Party Finder seat",
-    "delete_party": "Delete an empty party",
+    "delete_party": "Delete a party",
 }
 NEEDS_REASON = ("swap", "remove")
 ANYONE = "?"
@@ -47,10 +47,11 @@ class SlotEditView(discord.ui.View):
         self.reason_code = "no_show"
         self.anyone = None                                  # (discord_id, display name) picked with "Someone else"
         self.f_role, self.f_min, self.f_max, self.f_scope = None, None, None, "slot"   # who the pickers list
+        self.page, self.pages = 0, 1                        # Discord lists hold 25 options: the button turns pages
         self.action_select = ActionSelect()
         self.subject_select = SubjectSelect()
         self.object_select = ObjectSelect()
-        for item in (self.action_select, self.subject_select, self.object_select, FilterButton(), NewPartyButton(),
+        for item in (self.action_select, self.subject_select, self.object_select, FilterButton(), NewPartyButton(), PageButton(),
                      StageButton(), UndoButton(), ApplyButton(), ExportButton(), CloseButton()):
             self.add_item(item)
         self.refresh()
@@ -121,43 +122,52 @@ class SlotEditView(discord.ui.View):
         a = self.action
         for o in self.action_select.options:
             o.default = o.value == a
-        who = [discord.SelectOption(label=f"{label(p)} · {name(d)} · {role_label(r)}"[:100], value=d,
-                                    default=d == self.subject) for p, d, r in self.members(state)][:25]
+        pages = 1
+
+        def paged(options, size=25):
+            nonlocal pages
+            n = max(1, -(-len(options) // size))
+            pages = max(pages, n)
+            at = min(self.page, n - 1)
+            return options[at * size:(at + 1) * size]
+
+        who = paged([discord.SelectOption(label=f"{label(p)} · {name(d)} · {role_label(r)}"[:100], value=d,
+                                          default=d == self.subject) for p, d, r in self.members(state)])
         if a == "delete_party":
-            who = [discord.SelectOption(label=label(pid), value=str(pid), default=str(pid) == self.subject)
-                   for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"]) if party_edit.seats(st) == 0][:25]
+            who = paged([discord.SelectOption(label=f"{label(pid)} · {party_edit.seats(st)} player(s)", value=str(pid),
+                                              default=str(pid) == self.subject)
+                         for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])])
         elif a in ("add", "pf_add"):
-            who = [discord.SelectOption(label=f"{label(pid)} · short by {party_edit.short_by(ctx, st)}"[:100],
-                                        value=str(pid), default=str(pid) == self.subject)
-                   for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])
-                   if party_edit.short_by(ctx, st) > 0][:25]
+            who = paged([discord.SelectOption(label=f"{label(pid)} · short by {party_edit.short_by(ctx, st)}"[:100],
+                                              value=str(pid), default=str(pid) == self.subject)
+                         for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])
+                         if party_edit.short_by(ctx, st) > 0])
         elif a == "pf_remove":
-            who = [discord.SelectOption(label=f"{label(pid)} · {role_label(x['role'])}"
-                                        + (f" · {x['name']}" if x.get("name") else ""), value=f"{pid}:{i}",
-                                        default=f"{pid}:{i}" == self.subject)
-                   for pid, st in state.items() for i, x in enumerate(st["pf"])][:25]
+            who = paged([discord.SelectOption(label=f"{label(pid)} · {role_label(x['role'])}"
+                                              + (f" · {x['name']}" if x.get("name") else ""), value=f"{pid}:{i}",
+                                              default=f"{pid}:{i}" == self.subject)
+                         for pid, st in state.items() for i, x in enumerate(st["pf"])])
         self._set(self.subject_select, who, {
             "add": "Which party needs someone?", "pf_add": "Which party needs a seat filled?",
-            "pf_remove": "Which Party Finder seat?", "delete_party": "Which empty party?"}.get(a, "Who is this about?"))
+            "pf_remove": "Which Party Finder seat?", "delete_party": "Which party?"}.get(a, "Who is this about?"))
         obj, hint, off = [], "Nothing more to pick", False
         if a in ("swap", "add"):
-            pool = self.candidates()[:23]
-            obj = [discord.SelectOption(label=f"{name(d)} · {'prog ' + str(g) if g is not None else 'no prog'}"[:100],
-                                        value=d, default=d == self.object) for d, g, _ in pool]
+            obj = paged([discord.SelectOption(label=f"{name(d)} · {'prog ' + str(g) if g is not None else 'no prog'}"[:100],
+                                              value=d, default=d == self.object) for d, g, _ in self.candidates()], 22)
             if self.anyone:
                 obj.append(discord.SelectOption(label=f"{self.anyone[1][:90]} (picked)", value=self.anyone[0],
                                                 default=self.object == self.anyone[0]))
             obj.append(discord.SelectOption(label="Someone else from the server…", value=ANYONE))
             hint = "Replace with / add whom?" if a == "swap" else "Who joins?"
         elif a == "move":
-            obj = [discord.SelectOption(label=f"{label(pid)}"[:100], value=str(pid), default=str(pid) == self.object)
-                   for pid in state if not self.subject or pid != party_of(state, self.subject)][:25]
+            obj = paged([discord.SelectOption(label=f"{label(pid)}"[:100], value=str(pid), default=str(pid) == self.object)
+                         for pid in state if not self.subject or pid != party_of(state, self.subject)])
             hint = "Move to which party?"
         elif a == "trade":
             mine = party_of(state, self.subject)
-            obj = [discord.SelectOption(label=f"{label(p)} · {name(d)} · {role_label(r)}"[:100], value=d,
-                                        default=d == self.object)
-                   for p, d, r in self.members(state) if p != mine][:25]
+            obj = paged([discord.SelectOption(label=f"{label(p)} · {name(d)} · {role_label(r)}"[:100], value=d,
+                                              default=d == self.object)
+                         for p, d, r in self.members(state) if p != mine])
             hint = "Trade with whom?"
         elif a in ("role", "pf_add"):
             obj = [discord.SelectOption(label=role_label(r), value=r, default=r == self.object) for r in ROLES]
@@ -165,6 +175,10 @@ class SlotEditView(discord.ui.View):
         else:
             off = True
         self._set(self.object_select, obj, hint, disabled=off)
+        self.pages = pages
+        self.page = min(self.page, pages - 1)
+        turn = next(c for c in self.children if isinstance(c, PageButton))
+        turn.label, turn.disabled = (f"Page {self.page + 1}/{pages} ▶" if pages > 1 else "Page 1/1"), pages <= 1
 
     @staticmethod
     def _set(select, options, placeholder, disabled=False):
@@ -199,7 +213,7 @@ class SlotEditView(discord.ui.View):
             shown = ", ".join(f"{name_of(db, d)} ({g if g is not None else '?'}"
                               + (f" {'/'.join(ROLE_SHORT[r] for r in rs)}" if rs else "") + ")" for d, g, rs in cand[:10])
             lines.append(f"**Filter: {self.filter_text()}** · {len(cand)} match" + (f": {shown}" if cand else "")
-                         + (f" and {len(cand) - 10} more (the list below shows 23)" if len(cand) > 10 else ""))
+                         + (f" and {len(cand) - 10} more (turn the page button for the rest)" if len(cand) > 10 else ""))
         if plan.lines:
             lines.append("**Staged:**")
             lines += [f"{n}. {t}" for n, t in enumerate(plan.lines, 1)]
@@ -225,7 +239,7 @@ class SlotEditView(discord.ui.View):
         state = self.preview().after
         reason = {"code": self.reason_code, "text": text}
         if a == "delete_party":
-            return None, "Pick the empty party to delete."
+            return None, "Pick the party to delete."
         if a == "swap":
             if not (s and o and o != ANYONE):
                 return None, "Pick who goes out and who comes in."
@@ -306,25 +320,27 @@ class SlotEditView(discord.ui.View):
         self.refresh()
         await interaction.edit_original_response(content=self.render(), view=self)
 
-    async def delete_empty(self, interaction):
-        v_id = self.subject
+    async def delete_press(self, interaction):
+        """Delete the party picked: an empty one goes at once, one with players asks why first (they are told)."""
         if self.ops:
             return await self.redraw(interaction, "⚠ Apply or undo the staged changes first.")
-        if not v_id:
-            return await self.redraw(interaction, "⚠ Pick the empty party to delete.")
-        party = self.ctx.db.party(int(v_id))
-        if party is None or not self.ctx.db.delete_empty_party(int(v_id)):
-            return await self.redraw(interaction, "⚠ That party is not empty, so it was not deleted.")
+        if not self.subject:
+            return await self.redraw(interaction, "⚠ Pick the party to delete.")
+        state = party_edit.load(self.ctx, self.slot_id).get(int(self.subject))
+        if state is None:
+            return await self.redraw(interaction, "⚠ That party no longer exists.")
+        if party_edit.seats(state) or state["pf"]:
+            return await interaction.response.send_modal(ReasonModal(self, title="Delete this party and tell everyone?"))
+        await self.disband(interaction, "other", "")
+
+    async def disband(self, interaction, code, text):
         await interaction.response.defer()
-        if party["message_id"]:
-            thread = await find_channel(self.ctx, party["thread_id"]) if party["thread_id"] else None
-            try:
-                if thread is not None:
-                    await thread.get_partial_message(int(party["message_id"])).delete()
-            except Exception:
-                log.exception("could not delete the message of the deleted party %s", v_id)
+        pid = int(self.subject)
+        index = (party_edit.load(self.ctx, self.slot_id).get(pid) or {}).get("index", 0) + 1
+        problems, error = await party_edit.disband(self.ctx, self.guild_id, self.slot_id, pid, interaction.user.id,
+                                                   reason_code=code, reason_text=text)
         self.subject = None
-        self.notice = f"✅ Deleted the empty party {party['party_index'] + 1}."
+        self.notice = (f"⚠ {error}" if error else f"✅ Deleted party {index}." + "".join(f"\n⚠ {p}" for p in problems))
         self.refresh()
         await interaction.edit_original_response(content=self.render(), view=self)
 
@@ -357,7 +373,7 @@ class ActionSelect(discord.ui.Select):
 
     async def callback(self, interaction):
         v = self.view
-        v.action, v.subject, v.object = self.values[0], None, None
+        v.action, v.subject, v.object, v.page = self.values[0], None, None, 0
         await v.redraw(interaction)
 
 
@@ -394,6 +410,18 @@ class FilterButton(discord.ui.Button):
         await interaction.response.send_modal(FilterModal(self.view))
 
 
+class PageButton(discord.ui.Button):
+    """Discord lists hold 25 options. When a list is longer this turns to the next 24 (and back to the first)."""
+
+    def __init__(self):
+        super().__init__(label="Page 1/1", style=discord.ButtonStyle.secondary, row=3, disabled=True)
+
+    async def callback(self, interaction):
+        v = self.view
+        v.page = (v.page + 1) % max(1, v.pages)
+        await v.redraw(interaction, "")
+
+
 class NewPartyButton(discord.ui.Button):
     def __init__(self):
         super().__init__(label="New party…", style=discord.ButtonStyle.secondary, row=3)
@@ -411,7 +439,7 @@ class StageButton(discord.ui.Button):
     async def callback(self, interaction):
         v = self.view
         if v.action == "delete_party":
-            return await v.delete_empty(interaction)
+            return await v.delete_press(interaction)
         if v.action == "pf_add":
             return await interaction.response.send_modal(PfModal(v))
         if v.action in NEEDS_REASON:
@@ -492,8 +520,8 @@ class ForceApplyView(discord.ui.View):
 
 
 class ReasonModal(discord.ui.Modal):
-    def __init__(self, view):
-        super().__init__(title="Why?")
+    def __init__(self, view, title="Why?"):
+        super().__init__(title=title)
         self.owner = view
         self.code = discord.ui.Select(options=[discord.SelectOption(label=label, value=code, default=code == view.reason_code)
                                                for code, label in REASONS.items()])
@@ -510,6 +538,8 @@ class ReasonModal(discord.ui.Modal):
         text = (self.text.value or "").strip()
         if v.reason_code == "other" and not text:
             return await v.redraw(interaction, "⚠ 'Other' needs a written reason. Nothing was staged.")
+        if v.action == "delete_party":
+            return await v.disband(interaction, v.reason_code, text)
         await v.stage(interaction, text=text)
 
 
@@ -551,7 +581,7 @@ class FilterModal(discord.ui.Modal):
         if v.f_min is not None and v.f_max is not None and v.f_min > v.f_max:
             v.f_min = v.f_max = None
             notice = "⚠ 'At least' was above 'at most', so the prog filter was cleared."
-        v.object = None
+        v.object, v.page = None, 0
         await v.redraw(interaction, notice)
 
 

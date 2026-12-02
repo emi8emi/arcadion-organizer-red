@@ -20,6 +20,9 @@ class Thread(FakeThread):
         class Partial:
             async def edit(self, **kw):
                 thread.edits.append({"id": message_id, **kw})
+
+            async def delete(self):
+                thread.deleted = getattr(thread, "deleted", []) + [message_id]
         return Partial()
 
     async def remove_user(self, user):

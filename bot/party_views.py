@@ -4,6 +4,7 @@
 The buttons are DynamicItems: the party (or change) id is in the custom_id, so they work after a restart.
 The logic lives in plain async functions that take `ctx`, so tests can call them with fake interactions.
 """
+import json
 import logging
 
 import discord
@@ -84,14 +85,18 @@ class WhySwappedView(discord.ui.View):
 
 
 async def show_reason(ctx, interaction, change_id):
-    """Ephemeral: the reason an organizer gave. Only the swapped player (and organizers) can read it."""
+    """Ephemeral: the reason an organizer gave. Only the player who was taken out (and organizers) can read it.
+    The log outlives the party, so this still works after the party was deleted."""
     change = ctx.db.change(change_id)
     me = str(interaction.user.id)
-    if change is None or change["kind"] not in ("swap", "remove") or not (
-            me == change["player_id"] or _is_organizer(ctx, interaction.user)):
+    organizer = _is_organizer(ctx, interaction.user)
+    if change is None or change["kind"] not in ("swap", "remove") or not (me == change["player_id"] or organizer):
         return await _reply(interaction, "This notice is not about you.")
     verb = "swapped out" if change["kind"] == "swap" else "taken out of the party"
-    await _reply(interaction, f"You were {verb} by <@{change['actor_id']}>.\n"
+    if (json.loads(change["detail_json"]) if change["detail_json"] else {}).get("disband"):
+        verb = "taken out because the party was cancelled"
+    who = "You were" if me == change["player_id"] else f"<@{change['player_id']}> was"
+    await _reply(interaction, f"{who} {verb} by <@{change['actor_id']}>.\n"
                               f"**Reason:** {reason_label(change['reason_code'], change['reason_text'])}")
 
 

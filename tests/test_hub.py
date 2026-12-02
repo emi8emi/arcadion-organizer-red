@@ -34,6 +34,7 @@ def test_who_signed_up_shows_prog_roles_helpers_and_support(ctx, make_run, clock
     add_player(ctx, run, 3, ["melee"], 5, [S2], name="Cy")
     ctx.db.grant_helper(run["fight_id"], "2", "9", ctx.now())
     ctx.db.set_support_need(run["fight_id"], "1", 2, True, "9", ctx.now())
+    ctx.db.set_limits(run["id"], "3", ctx.cfg, drop_checkpoints=2)                # Cy (prog 5) plays down to 3
     ctx.db.upsert_player(4, "Dee", now=ctx.now())
     ctx.db.set_day_availability(run["id"], "4", D2, [S2])                         # ticked without roles or prog
     it, view = open_hub(ctx)
@@ -44,6 +45,10 @@ def test_who_signed_up_shows_prog_roles_helpers_and_support(ctx, make_run, clock
     assert lines[1].startswith("Bob") and "⭐ helper" in lines[1]                      # best prog first
     alice = next(x for x in lines if x.startswith("Alice"))
     assert "MT/OT" in alice and "🆘 needs 2 (required)" in alice
+    from bot.services import checkpoint_label
+    cps = ctx.db.checkpoints(run["fight_id"])
+    assert f"(down to {checkpoint_label(cps, 3)})" in next(x for x in lines if x.startswith("Cy"))
+    assert "(no drop)" in lines[1] and "(no drop)" in alice
     assert "⚠ no roles" in next(x for x in lines if x.startswith("Dee")) and "⚠ no prog" in text
 
 

@@ -1,6 +1,6 @@
 """Parties built by hand: the editor opens on a slot with no party, creates one, filters who it lists, deletes empty ones."""
 from bot import slot_editor
-from conftest import add_player, organizer, run_async
+from conftest import add_player, organizer, player, run_async
 from test_approve import D2, S2, attach
 from test_party_actions import Channel, press_apply
 from test_party_edit import click, editor, pick
@@ -91,7 +91,20 @@ def test_the_filter_modal_sets_the_filters_and_the_list_text_says_so(ctx, make_r
     assert view.f_min is None and view.f_max is None
 
 
-def test_only_an_empty_party_can_be_deleted(ctx, make_run, clock):
+def test_an_empty_party_is_deleted_at_once(ctx, make_run, clock):
+    run, slot, chan = setup(ctx, make_run)
+    view = editor(ctx, slot)
+    make_party(view)
+    pid = ctx.db.active_slot_parties(slot)[0]["id"]
+    pick(view, view.action_select, "delete_party")
+    assert [o.label for o in view.subject_select.options] == ["Party 1 · 0 player(s)"]
+    pick(view, view.subject_select, str(pid))
+    click(view, slot_editor.StageButton)
+    assert ctx.db.active_slot_parties(slot) == [] and "Deleted party 1" in view.render()
+
+
+def test_a_party_with_players_is_deleted_with_a_reason_they_can_read_afterwards(ctx, make_run, clock):
+    from bot import party_views
     run, slot, chan = setup(ctx, make_run)
     view = editor(ctx, slot)
     make_party(view)
@@ -101,13 +114,43 @@ def test_only_an_empty_party_can_be_deleted(ctx, make_run, clock):
     pick(view, view.object_select, "1")
     click(view, slot_editor.StageButton)
     press_apply(view)
+    chan.sent.clear()
     pick(view, view.action_select, "delete_party")
-    assert [o.value for o in view.subject_select.options] == ["-"]                # it has a player: nothing to delete
-    assert not ctx.db.delete_empty_party(pid)
-    make_party(view, "3")
-    pick(view, view.action_select, "delete_party")
-    empty = [o.value for o in view.subject_select.options]
-    assert len(empty) == 1 and empty != [str(pid)]
-    pick(view, view.subject_select, empty[0])
-    click(view, slot_editor.StageButton)
-    assert [p["id"] for p in ctx.db.active_slot_parties(slot)] == [pid] and "Deleted the empty party 2" in view.render()
+    pick(view, view.subject_select, str(pid))
+    it = click(view, slot_editor.StageButton)
+    modal = it.response.modals[0]
+    assert ctx.db.active_slot_parties(slot)                                     # nothing happens before the reason
+    modal.code._values = ["cant_make_it"]
+    run_async(modal.on_submit(organizer(user_id=500)))
+    assert ctx.db.active_slot_parties(slot) == [] and "Deleted party 1" in view.render()
+    assert chan.threads[7000].deleted                                           # its message left the thread
+    note = next(m for m in chan.sent if "<@1>" in (m["content"] or ""))
+    assert "cancelled" in note["content"] and note["view"] is not None
+    [change] = [c for c in ctx.db.conn.execute("SELECT * FROM party_changes WHERE kind = 'remove'").fetchall()]
+    assert change["party_id"] is None and change["player_id"] == "1"            # the log outlives the party
+    target = player(1)
+    run_async(party_views.show_reason(ctx, target, change["id"]))
+    assert "You were taken out because the party was cancelled" in target.text and "Can't make it" in target.text
+    boss = organizer(user_id=500)
+    run_async(party_views.show_reason(ctx, boss, change["id"]))
+    assert "<@1> was taken out" in boss.text and "You were" not in boss.text
+    other = player(2)
+    run_async(party_views.show_reason(ctx, other, change["id"]))
+    assert "not about you" in other.text
+
+
+def test_lists_longer_than_25_are_paged_not_cut(ctx, make_run, clock):
+    run, slot, chan = setup(ctx, make_run)
+    for n in range(100, 140):
+        add_player(ctx, run, n, ["melee"], 3, [S2])
+    view = editor(ctx, slot)
+    pick(view, view.action_select, "add")
+    page = next(c for c in view.children if isinstance(c, slot_editor.PageButton))
+    assert not page.disabled and page.label == "Page 1/2 ▶"
+    seen = set()
+    for _ in range(2):
+        seen |= {o.value for o in view.object_select.options if o.value not in ("-", slot_editor.ANYONE)}
+        assert len(view.object_select.options) <= 25
+        run_async(page.callback(organizer(user_id=500)))
+    assert {str(n) for n in range(100, 140)} <= seen                              # nobody is lost behind the cap
+    assert view.page == 0                                                          # and it wraps around

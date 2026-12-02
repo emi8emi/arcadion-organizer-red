@@ -112,6 +112,10 @@ def signup_text(ctx, run, row):
         if did in needs:
             marks += f" 🆘 needs {needs[did]['helpers']}" + (" (required)" if needs[did]["required"] else "")
         prog = checkpoint_label(cps, r["prog_index"]) if r["prog_index"] is not None else "⚠ no prog"
+        if r["prog_index"] is not None:
+            drop = db.get_limits(run["id"], did, ctx.cfg)["drop_checkpoints"]
+            low = max(0, r["prog_index"] - drop)
+            prog += f" (down to {checkpoint_label(cps, low)})" if drop and low < r["prog_index"] else " (no drop)"
         body.append(f"{r['display_name'][:24]} · {prog} · "
                     + ("/".join(ROLE_SHORT[x] for x in roles) if roles else "⚠ no roles") + marks)
     room = 1850 - sum(len(x) + 1 for x in lines)

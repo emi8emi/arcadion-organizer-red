@@ -228,7 +228,8 @@ def plan(ctx, slot_id, ops, *, is_helper=None):
                 continue
             role = st["members"].pop(did)["role"]
             out.changes.append(dict(party_id=pid, kind="remove", player_id=did, reason_code=code, reason_text=text,
-                                    detail={"role": role, "source": op.get("source", "panel")}))
+                                    detail={"role": role, "source": op.get("source", "panel"),
+                                            **({"disband": True} if op.get("disband") else {})}))
             out.leaving[did] = {"party": pid, "change": len(out.changes) - 1}
             out.lines.append(f"✅ <@{did}> was taken out of {label(pid)} ({role_label(role)} is open)")
         elif kind == "add":
@@ -376,17 +377,56 @@ async def apply(ctx, guild_id, slot_id, ops, actor_id, *, warnings=None, names=N
                 problems.append("No parties channel found (not set, deleted, or I lost access), so <@%s> was not "
                                 "notified. Tell them yourself." % uid)
                 continue
-            verb = "swapped out of" if result.changes[info["change"]]["kind"] == "swap" else "taken out of"
+            change = result.changes[info["change"]]
+            verb = "swapped out of" if change["kind"] == "swap" else "taken out of"
+            if (change.get("detail") or {}).get("disband"):
+                verb = "taken out of party " + str(n) + ", which was cancelled,"
+                n = ""
             try:
                 await channel.send(
-                    f"<@{uid}> you were {verb} party {n} on {discord.utils.format_dt(start, 'F')} and are back in "
-                    "the standby pool for that slot. Press the button to see why.",
+                    f"<@{uid}> you were {verb} {'party ' + str(n) + ' ' if n != '' else ''}on "
+                    f"{discord.utils.format_dt(start, 'F')} and are back in the standby pool for that slot. "
+                    "Press the button to see why.",
                     view=WhySwappedView(ids[info["change"]]),
                     allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=int(uid))]))
             except Exception as e:
                 log.exception("could not post the change notice")
                 problems.append(f"Could not notify <@{uid}> in the parties channel ({e}).")
     return result, ids, problems
+
+
+async def disband(ctx, guild_id, slot_id, party_id, actor_id, *, reason_code, reason_text=""):
+    """Delete an approved party, whoever is in it. Everyone seated is taken out first (same notice and reason as a
+    removal, so they can read why), Party Finder seats are dropped, then the party and its thread message go.
+    Returns (problems, error): `error` is a text when nothing was done."""
+    from . import confirmations
+    db = ctx.db
+    state = load(ctx, slot_id).get(party_id)
+    party = db.party(party_id)
+    if state is None or party is None:
+        return [], "That party is not an approved party of this slot."
+    reason = {"code": reason_code, "text": reason_text}
+    ops = [{"op": "remove", "party": party_id, "player": d, "reason": reason, "disband": True,
+            "source": "disband"} for d in state["members"]]
+    ops += [{"op": "pf_remove", "party": party_id, "pf": i, "source": "disband"}
+            for i in reversed(range(len(state["pf"])))]
+    problems = []
+    if ops:
+        result, _, problems = await apply(ctx, guild_id, slot_id, ops, actor_id)
+        if result.errors:
+            return [], "\n".join(result.errors)
+    message_id = party["message_id"]
+    thread = await thread_of(ctx, party) if message_id else None
+    if not db.delete_party(party_id):
+        return problems, "I could not delete the party."
+    if thread is not None:
+        try:
+            await thread.get_partial_message(int(message_id)).delete()
+        except Exception:
+            log.exception("could not delete the message of the deleted party %s", party_id)
+            problems.append("I could not delete the party's message in the thread; delete it by hand.")
+    await confirmations.refresh_prompts(ctx, slot_id)
+    return problems, ""
 
 
 def moved_players(result):
