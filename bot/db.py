@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 10
+REQUIRED_SCHEMA_VERSION = 11
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -936,6 +936,30 @@ class DB:
     def party_pf(self, party_id):
         """Seats of this party filled from Party Finder: rows with id, role, name."""
         return self.conn.execute("SELECT * FROM party_pf WHERE party_id = ? ORDER BY id", (party_id,)).fetchall()
+
+    def create_manual_party(self, slot_id, actor_id, now, target_idx):
+        """An empty approved party in a slot, built by hand. Takes the next free party number of the slot (drafts
+        count, so confirming a draft later cannot collide). Returns the party id."""
+        slot = self.conn.execute("SELECT * FROM slots WHERE id = ?", (slot_id,)).fetchone()
+        with self.conn:
+            index = self.conn.execute("SELECT COALESCE(MAX(party_index), -1) + 1 FROM parties WHERE slot_id = ?",
+                                      (slot_id,)).fetchone()[0]
+            pid = self.conn.execute(
+                "INSERT INTO parties (run_id, slot_id, party_index, status, target_idx) "
+                "VALUES (?, ?, ?, 'confirmed', ?) RETURNING id", (slot["run_id"], slot_id, index, target_idx)).fetchone()["id"]
+            self.log_change(self.party(pid), actor_id, "create", now, detail={"target_idx": target_idx})
+        return pid
+
+    def delete_empty_party(self, party_id):
+        """Remove an approved party nobody sits in. Returns False when it has players, Party Finder seats or ended."""
+        party = self.party(party_id)
+        if party is None or party["status"] != "confirmed":
+            return False
+        with self.conn:
+            if self.party_members(party_id) or self.party_pf(party_id):
+                return False
+            self.conn.execute("DELETE FROM parties WHERE id = ?", (party_id,))
+        return True
 
     def active_slot_parties(self, slot_id):
         """The approved parties (confirmed or done) of a slot, in party order."""
