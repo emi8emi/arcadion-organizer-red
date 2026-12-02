@@ -371,6 +371,15 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   the party done, logs the minutes played for burnout tracking and posts the rating button. An organizer can end it
   for everyone or undo an ended party. When a slot's length runs out, the minute loop ends its parties
   automatically.
+* **/run hub** (organizers): one private panel per event. Pick a day and a slot; the overview shows each day's
+  state and cutoff, every slot with who ticked (role counts, how many full parties the role mix could make),
+  approved and draft parties, and the next step. **Who signed up** lists the slot's players by prog with roles,
+  helper (⭐) and support-need (🆘) marks, and flags players missing roles or prog. Buttons open **Edit parties**
+  (the slot editor, even when the slot has no party), **Dashboard**, **Helpers** and **Edit event**.
+* **Manual parties**: in the slot editor, **New party…** creates an empty approved party in any slot (it is posted
+  to the slot's thread) and **Delete an empty party** removes one nobody sits in; fill it with *Add a player*.
+  **Filter players…** narrows the pickers by role and prog range, and can list everyone who signed up for the event
+  instead of only who ticked the slot.
 * **Edit composition** (organizers): opens a slot editor showing every party of the slot and the standby list.
   Pick an action, the player and the target, press **Stage**; nothing changes until **Apply**. Actions: swap a
   player for another, change a role, move a player to another party of the slot (it needs a free seat; use trade

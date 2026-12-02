@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 from zoneinfo import available_timezones
 
-from . import character_handlers, handlers, helper_panel, run_edit
+from . import character_handlers, handlers, helper_panel, hub, run_edit
 
 
 # 1. Cache the sorted list of timezones globally at startup 
@@ -54,6 +54,11 @@ class RunGroup(app_commands.Group):
     @app_commands.describe(name="Run name (default: the newest run, or a picker when several are live)")
     async def edit(self, interaction: discord.Interaction, name: Optional[str] = None):
         await run_edit.start(self.ctx, interaction, name)
+
+    @app_commands.command(name="hub", description="One panel for an event: signups, parties, next steps and the other panels")
+    @app_commands.describe(name="Run name (default: the newest run, or a picker when several are live)")
+    async def hub(self, interaction: discord.Interaction, name: Optional[str] = None):
+        await hub.start(self.ctx, interaction, name)
 
     @app_commands.command(name="status", description="Live signup heatmap: ticks per slot, split by role")
     @app_commands.describe(name="Run name (default: the newest run)", day="Optional: only this day, like 2026-11-02")

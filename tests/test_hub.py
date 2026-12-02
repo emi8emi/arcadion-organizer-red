@@ -1,0 +1,97 @@
+"""/run hub: the per-event organizer panel (overview, who signed up, shortcuts)."""
+from bot import hub, slot_editor
+from conftest import add_player, organizer, player, run_async
+from test_approve import D2, S2
+from test_party_edit import two_parties
+
+
+def open_hub(ctx, user_id=500):
+    it = organizer(user_id=user_id)
+    run_async(hub.start(ctx, it, None))
+    return it, (it.response.sent[0].get("view") if it.response.sent else None)
+
+
+def press(view, kind, who=None):
+    it = who or organizer(user_id=500)
+    run_async(next(c for c in view.children if isinstance(c, kind)).callback(it))
+    return it
+
+
+def test_the_overview_lists_slots_roles_and_the_next_step(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["main_tank"], 2, [S2])
+    add_player(ctx, run, 2, ["regen", "shield"], 5, [S2])
+    it, view = open_hub(ctx)
+    text = it.response.sent[0]["content"]
+    assert run["name"] in text and "17:00 · 2 ticked" in text and "MT1" in text and "RG1" in text and "short" in text
+    assert "➡" in text and view.slot_id is not None
+
+
+def test_who_signed_up_shows_prog_roles_helpers_and_support(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["main_tank", "off_tank"], 2, [S2], name="Alice")
+    add_player(ctx, run, 2, ["regen"], 8, [S2], name="Bob")
+    add_player(ctx, run, 3, ["melee"], 5, [S2], name="Cy")
+    ctx.db.grant_helper(run["fight_id"], "2", "9", ctx.now())
+    ctx.db.set_support_need(run["fight_id"], "1", 2, True, "9", ctx.now())
+    ctx.db.upsert_player(4, "Dee", now=ctx.now())
+    ctx.db.set_day_availability(run["id"], "4", D2, [S2])                         # ticked without roles or prog
+    it, view = open_hub(ctx)
+    it2 = press(view, hub.PageButton)
+    text = it2.response.edits[-1]["content"]
+    lines = text.splitlines()
+    assert "5 ticked" not in text and "4 ticked" in text
+    assert lines[1].startswith("Bob") and "⭐ helper" in lines[1]                      # best prog first
+    alice = next(x for x in lines if x.startswith("Alice"))
+    assert "MT/OT" in alice and "🆘 needs 2 (required)" in alice
+    assert "⚠ no roles" in next(x for x in lines if x.startswith("Dee")) and "⚠ no prog" in text
+
+
+def test_the_role_holders_count_as_helpers_in_the_list(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["regen"], 8, [S2], name="Bob")
+    ctx.db.set_helper_role(run["fight_id"], run["guild_id"], 77, "9", ctx.now())
+    ctx.role_members = lambda g, r: ["1"] if str(r) == "77" else []
+    it, view = open_hub(ctx)
+    text = press(view, hub.PageButton).response.edits[-1]["content"]
+    assert "Bob" in text and "⭐ helper" in text
+
+
+def test_the_shortcuts_open_the_other_panels(ctx, make_run, clock):
+    run, slot, parties, thread, chan = two_parties(ctx, make_run)
+    it, view = open_hub(ctx)
+    assert "2 approved" in it.response.sent[0]["content"] and "Parties are approved" in it.response.sent[0]["content"]
+    edit = press(view, hub.EditPartiesButton)
+    assert isinstance(edit.response.sent[0]["view"], slot_editor.SlotEditView)
+    assert press(view, hub.DashboardButton).response.sent
+    assert press(view, hub.HelpersButton).response.sent
+    assert press(view, hub.EditEventButton).response.sent
+
+
+def test_the_hub_is_for_its_organizer_and_survives_a_deleted_event(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["regen"], 8, [S2])
+    it, view = open_hub(ctx)
+    other = organizer(user_id=501)
+    assert not run_async(view.interaction_check(other)) and "belongs to the organizer" in other.text
+    ctx.db.conn.execute("DELETE FROM runs WHERE id = ?", (run["id"],))
+    gone = organizer(user_id=500)
+    assert not run_async(view.interaction_check(gone)) and "no longer exists" in gone.text
+    nope = player(1)
+    run_async(hub.start(ctx, nope, None))
+    assert "Only organizers" in nope.text
+
+
+def test_the_day_and_slot_pickers_move_the_page(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["regen"], 8, [S2], name="Bob")
+    it, view = open_hub(ctx)
+    sel = next(c for c in view.children if isinstance(c, hub.SlotSelect))
+    other = next(o.value for o in sel.options if o.value != str(view.slot_id))
+    sel._values = [other]
+    press_it = organizer(user_id=500)
+    run_async(sel.callback(press_it))
+    assert view.slot_id == int(other)
+    page = press(view, hub.PageButton).response.edits[-1]["content"]
+    assert "Nobody ticked this slot." in page                                    # the page follows the slot picked
+    assert all(len(getattr(c, "options", [])) <= 25 for c in view.children)

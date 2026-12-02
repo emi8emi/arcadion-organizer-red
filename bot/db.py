@@ -667,6 +667,10 @@ class DB:
             """SELECT p.*, s.slot_key, s.start_utc FROM parties p JOIN slots s ON s.id = p.slot_id
                WHERE p.run_id = ? ORDER BY s.start_utc, p.party_index""", (run_id,)).fetchall()
 
+    def parties_of_slot(self, slot_id):
+        """Every party of a slot, draft or approved, in party order."""
+        return self.conn.execute("SELECT * FROM parties WHERE slot_id = ? ORDER BY party_index", (slot_id,)).fetchall()
+
     def party_members(self, party_id):
         return self.conn.execute(
             "SELECT * FROM party_members WHERE party_id = ? ORDER BY role, discord_id", (party_id,)).fetchall()

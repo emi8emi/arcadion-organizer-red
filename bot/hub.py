@@ -1,0 +1,284 @@
+"""/run hub: one private panel per event for organizers.
+
+It shows where each day stands (open, closed, exported, draft, approved), who signed up for the chosen slot (prog,
+roles, helpers, players who need support) and what to do next, and it opens the other panels (edit composition,
+dashboard, edit event, helpers) so an organizer does not have to remember the commands. The text is built by pure
+functions (`slot_rows`, `overview_text`, `signup_text`); the view only moves between them.
+"""
+import logging
+from collections import defaultdict
+
+import discord
+
+from . import dashboard, handlers, helper_panel, run_edit, slot_editor
+from .config import ROLES, ROLE_SHORT
+from .db import split_roles
+from .heatmap import estimate_parties
+from .services import checkpoint_label, clip_message, day_label, day_state, day_summary_lines
+
+log = logging.getLogger("raidbot")
+
+
+def helpers_of(ctx, run):
+    """Everyone who counts as a helper for the event's fight: granted by an organizer or holding the helper role."""
+    return set(ctx.db.helper_ids(run["fight_id"])) | handlers.role_helper_ids(ctx, run)
+
+
+def slot_rows(ctx, run, day):
+    """One dict per slot of the day: the ticks (tick_rows: roles and prog as of the day's snapshot) and the parties."""
+    db = ctx.db
+    ticks = defaultdict(list)
+    for r in db.tick_rows(run["id"]):
+        if r["slot_key"][:10] == day:
+            ticks[r["slot_key"]].append(r)
+    out = []
+    for slot in db.slots_on(run["id"], day):
+        parties = db.parties_of_slot(slot["id"])
+        role_sets = [set(split_roles(r["roles"])) for r in ticks.get(slot["slot_key"], [])]
+        out.append({"slot": slot, "ticks": ticks.get(slot["slot_key"], []),
+                    "roles": {r: sum(r in rs for rs in role_sets) for r in ROLES},
+                    "fill": estimate_parties(role_sets, ctx.cfg["party"]) if role_sets else 0,
+                    "draft": sum(p["status"] == "draft" for p in parties),
+                    "approved": sum(p["status"] != "draft" for p in parties)})
+    return out
+
+
+def row_label(row):
+    bits = [f"{len(row['ticks'])} ticked"]
+    if row["approved"]:
+        bits.append(f"{row['approved']} approved")
+    if row["draft"]:
+        bits.append(f"{row['draft']} draft")
+    return f"{row['slot']['slot_key'][11:16]} · " + ", ".join(bits)
+
+
+def next_step(ctx, run, day, rows):
+    """What the organizer should do next for this day, in one line."""
+    state = day_state(ctx, run, ctx.db.run_day(run["id"], day))
+    draft, approved = sum(r["draft"] for r in rows), sum(r["approved"] for r in rows)
+    if state == "draft":
+        return "Open the event first (Edit event)."
+    if approved and not draft:
+        return "Parties are approved. Use Dashboard for confirmations, Edit parties to change who plays."
+    if draft:
+        return "A draft is waiting: review it, then /draft approve (it posts the parties)."
+    if state == "open":
+        return "Signups are open. Check the slots that are short, then wait for the cutoff."
+    if state == "closed":
+        return "Signups are closed. /draft export for the solver, or build parties by hand with Edit parties."
+    return "Exported. /draft import the solver's draft, or build parties by hand with Edit parties."
+
+
+def overview_text(ctx, run, day, rows, slot_id=None):
+    lines = [f"**{run['name']}** ({run['status']}) · {day_label(day)}"]
+    lines += day_summary_lines(ctx, run, day)
+    lines.append("➡ " + next_step(ctx, run, day, rows))
+    cps_need = ctx.cfg["party"]
+    short = [r for r in rows if r["ticks"] and r["fill"] == 0 and not r["approved"]]
+    for r in rows:
+        if not r["ticks"] and not r["approved"] and not r["draft"]:
+            continue
+        mark = "▶ " if r["slot"]["id"] == slot_id else ""
+        roles = " ".join(f"{ROLE_SHORT[x]}{r['roles'][x]}" for x in ROLES)
+        fill = f"~{r['fill']} full" if r["fill"] else "short"
+        lines.append(f"{mark}{row_label(r)} · {roles} · {fill}")
+    if short:
+        lines.append(f"⚠ {len(short)} slot(s) cannot fill a party of {sum(cps_need.values())} from the role mix alone.")
+    if not any(r["ticks"] or r["approved"] or r["draft"] for r in rows):
+        lines.append("Nobody has ticked a slot on this day yet.")
+    return clip_message("\n".join(lines))
+
+
+def signup_text(ctx, run, row):
+    """Who ticked the slot: prog, roles, helper and support marks. Best prog first."""
+    db = ctx.db
+    cps = db.checkpoints(run["fight_id"])
+    helpers, needs = helpers_of(ctx, run), db.support_needs(run["fight_id"])
+    slot = row["slot"]
+    lines = [f"**{run['name']}** · {slot['slot_key'].replace('T', ' ')} · {len(row['ticks'])} ticked"]
+    ticks = sorted(row["ticks"], key=lambda r: (-(r["prog_index"] if r["prog_index"] is not None else -1),
+                                                r["display_name"].lower()))
+    if not ticks:
+        lines.append("Nobody ticked this slot.")
+    body = []
+    for r in ticks:
+        roles = split_roles(r["roles"])
+        did = r["discord_id"]
+        marks = ""
+        if did in helpers:
+            marks += " ⭐ helper"
+        if did in needs:
+            marks += f" 🆘 needs {needs[did]['helpers']}" + (" (required)" if needs[did]["required"] else "")
+        prog = checkpoint_label(cps, r["prog_index"]) if r["prog_index"] is not None else "⚠ no prog"
+        body.append(f"{r['display_name'][:24]} · {prog} · "
+                    + ("/".join(ROLE_SHORT[x] for x in roles) if roles else "⚠ no roles") + marks)
+    room = 1850 - sum(len(x) + 1 for x in lines)
+    shown, used = [], 0
+    for b in body:
+        if used + len(b) + 1 > room:
+            break
+        shown.append(b)
+        used += len(b) + 1
+    lines += shown
+    if len(shown) < len(body):
+        lines.append(f"…and {len(body) - len(shown)} more.")
+    held = [h for h in helpers if h not in {r["discord_id"] for r in ticks}]
+    if held and ticks:
+        lines.append(f"{len(held)} helper(s) did not tick this slot.")
+    return clip_message("\n".join(lines))
+
+
+# ---------------------------------------------------------------- the view
+
+class HubView(discord.ui.View):
+    def __init__(self, ctx, run_id, user_id, guild_id):
+        super().__init__(timeout=900)
+        self.ctx, self.run_id, self.user_id, self.guild_id = ctx, run_id, str(user_id), guild_id
+        run = ctx.db.run(run_id)
+        days = ctx.db.run_days(run_id)
+        busy = {r["slot_key"][:10] for r in ctx.db.tick_rows(run_id)} | {p["slot_key"][:10] for p in ctx.db.parties(run_id)}
+        pending = [d["day"] for d in days if d["day"] in busy and day_state(ctx, run, d) != "exported"]
+        self.day = (pending or [d["day"] for d in days if d["day"] in busy] or [days[0]["day"]])[0]   # first day with work
+        self.slot_id, self.page, self.notice = None, "overview", ""
+        self.rows = []
+        self.reload()
+
+    def run(self):
+        return self.ctx.db.run(self.run_id)
+
+    def reload(self):
+        """Re-read everything from the database and rebuild the dropdowns (nothing is cached between presses)."""
+        ctx = self.ctx
+        run = self.run()
+        days = ctx.db.run_days(self.run_id)
+        if self.day not in [d["day"] for d in days]:
+            self.day = days[0]["day"]
+        self.rows = slot_rows(ctx, run, self.day)
+        if self.slot_id not in [r["slot"]["id"] for r in self.rows]:
+            first = next((r for r in self.rows if r["ticks"] or r["approved"] or r["draft"]), self.rows[0] if self.rows else None)
+            self.slot_id = first["slot"]["id"] if first else None
+        self.clear_items()
+        self.add_item(DaySelect(days, self.day))
+        if self.rows:
+            self.add_item(SlotSelect(self.rows, self.slot_id))
+        for b in (PageButton(self.page), EditPartiesButton(), DashboardButton(), HelpersButton(), EditEventButton(),
+                  RefreshButton()):
+            self.add_item(b)
+
+    def current(self):
+        return next((r for r in self.rows if r["slot"]["id"] == self.slot_id), None)
+
+    def text(self):
+        run, row = self.run(), self.current()
+        body = (signup_text(self.ctx, run, row) if self.page == "signups" and row
+                else overview_text(self.ctx, run, self.day, self.rows, self.slot_id))
+        return clip_message(body + (f"\n{self.notice}" if self.notice else ""))
+
+    async def interaction_check(self, interaction):
+        if str(interaction.user.id) != self.user_id or not handlers.is_organizer(self.ctx, interaction.user):
+            await interaction.response.send_message("This panel belongs to the organizer who opened it.", ephemeral=True)
+            return False
+        if self.ctx.db.run(self.run_id) is None:
+            await interaction.response.send_message("This event no longer exists. Use /run hub to pick another.",
+                                                    ephemeral=True)
+            return False
+        return True
+
+    async def show(self, interaction, notice=""):
+        self.notice = notice
+        self.reload()
+        await interaction.response.edit_message(content=self.text(), view=self)
+
+
+class DaySelect(discord.ui.Select):
+    def __init__(self, days, day):
+        super().__init__(placeholder="Day", row=0, options=[
+            discord.SelectOption(label=day_label(d["day"]), value=d["day"], default=d["day"] == day) for d in days[:25]])
+
+    async def callback(self, interaction):
+        self.view.day, self.view.slot_id = self.values[0], None
+        await self.view.show(interaction)
+
+
+class SlotSelect(discord.ui.Select):
+    def __init__(self, rows, slot_id):
+        super().__init__(placeholder="Slot", row=1, options=[
+            discord.SelectOption(label=row_label(r)[:100], value=str(r["slot"]["id"]),
+                                 default=r["slot"]["id"] == slot_id) for r in rows[:25]])
+
+    async def callback(self, interaction):
+        self.view.slot_id = int(self.values[0])
+        await self.view.show(interaction)
+
+
+class PageButton(discord.ui.Button):
+    def __init__(self, page):
+        super().__init__(label="Overview" if page == "signups" else "Who signed up", style=discord.ButtonStyle.primary, row=2)
+
+    async def callback(self, interaction):
+        self.view.page = "overview" if self.view.page == "signups" else "signups"
+        await self.view.show(interaction)
+
+
+class EditPartiesButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Edit parties", style=discord.ButtonStyle.success, row=2)
+
+    async def callback(self, interaction):
+        v = self.view
+        if v.slot_id is None:
+            return await v.show(interaction, "⚠ This day has no slots.")
+        await slot_editor.open_slot_panel(v.ctx, interaction, v.slot_id)
+
+
+class DashboardButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Dashboard", style=discord.ButtonStyle.secondary, row=2)
+
+    async def callback(self, interaction):
+        v = self.view
+        if not await dashboard.open_dashboard(v.ctx, interaction, v.run(), v.day):
+            await v.show(interaction, "⚠ No parties yet, so there is nothing on the dashboard.")
+
+
+class HelpersButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Helpers", style=discord.ButtonStyle.secondary, row=3)
+
+    async def callback(self, interaction):
+        v = self.view
+        panel = helper_panel.HelperView(v.ctx, v.run()["fight_id"], interaction.user.id, interaction.guild_id)
+        await interaction.response.send_message(panel.text(), view=panel, ephemeral=True)
+
+
+class EditEventButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Edit event", style=discord.ButtonStyle.secondary, row=3)
+
+    async def callback(self, interaction):
+        v = self.view
+        panel = run_edit.RunEditView(v.ctx, v.run_id, interaction.user.id)
+        await interaction.response.send_message(panel.text(), view=panel, ephemeral=True)
+
+
+class RefreshButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Refresh", style=discord.ButtonStyle.secondary, row=3)
+
+    async def callback(self, interaction):
+        await self.view.show(interaction)
+
+
+async def start(ctx, interaction, name=None):
+    if not await handlers.require_organizer(ctx, interaction):
+        return
+    run = await handlers.find_run(ctx, interaction, name)
+    if run is None:
+        return
+    if not await handlers.roles_only(ctx, interaction, run):
+        return
+    if not ctx.db.run_days(run["id"]):
+        return await handlers.say(interaction, f"**{run['name']}** has no days yet.")
+    handlers._ensure_snapshots(ctx, run, None)
+    view = HubView(ctx, run["id"], interaction.user.id, interaction.guild_id)
+    await interaction.response.send_message(view.text(), view=view, ephemeral=True)
