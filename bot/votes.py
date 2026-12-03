@@ -371,5 +371,6 @@ def demoted_players(db, cfg, as_of, fight_id):
         clean = [p for p in db.parties_ended_after(target, fight_id, last[target]) if p not in flagged]
         if len(clean) >= cfg.get("demote_recover_parties", 2):
             continue
-        out[target] = {"reporters": len(set().union(*parties.values())), "parties": len(parties)}
+        out[target] = {"reporters": len(set().union(*parties.values())), "parties": len(parties), "clean": len(clean),
+                       "need": cfg.get("demote_recover_parties", 2)}
     return out

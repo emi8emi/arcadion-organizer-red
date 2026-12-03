@@ -132,7 +132,7 @@ class FeedbackGroup(app_commands.Group):
         super().__init__(name="feedback", description="Organizers: reports of who fell short of a party's expectations", guild_only=True)
         self.ctx = ctx
 
-    @app_commands.command(name="summary", description="Who was named as holding a party back, per player (no reporter names)")
+    @app_commands.command(name="summary", description="Who fell short of a party's expectations, per player (no reporter names)")
     async def summary(self, interaction: discord.Interaction):
         await handlers.feedback_summary(self.ctx, interaction)
 
@@ -140,6 +140,13 @@ class FeedbackGroup(app_commands.Group):
     @app_commands.describe(player="Only reports about this player")
     async def player(self, interaction: discord.Interaction, player: Optional[discord.Member] = None):
         await handlers.feedback_player(self.ctx, interaction, player)
+
+
+
+    @app_commands.command(name="prog", description="Organizers: a player's selected, reached (FFLogs) and expected prog")
+    @app_commands.describe(member="Whose prog", content="The fight (optional while there is only one)")
+    async def prog(self, interaction: discord.Interaction, member: discord.Member, content: Optional[str] = None):
+        await handlers.prog_check(self.ctx, interaction, member, content)
 
 
 class DebugGroup(app_commands.Group):
@@ -261,7 +268,7 @@ def register(tree, ctx):
     if os.getenv("DEBUG_COMMANDS") == "1":  # testing only, off by default
         tree.add_command(DebugGroup(ctx))
 
-    @tree.command(name="rate", description="Say whether anyone held your finished party back (private)")
+    @tree.command(name="rate", description="Say whether your finished party met your expectations (private)")
     @app_commands.guild_only()
     async def rate(interaction: discord.Interaction):
         await handlers.rate(ctx, interaction)

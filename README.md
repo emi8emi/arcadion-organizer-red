@@ -352,6 +352,11 @@ the database for pair-compatibility work later, but nobody is asked for them and
   after the last such report and got none, and dismissing the reports lifts it right away. Helpers are never demoted.
   The export warns which players were moved and why, and the changed prog makes an existing draft stale (re-export).
   Support (the organizer's flag, suggested from 2 reporters) is the first step; this is the second.
+* **Seeing it:** `/run hub` lists players currently placed lower ("⬇ … clean parties 0/2"). `/feedback prog member` shows one
+  player's **selected** prog, what **FFLogs** shows they reached per verified character (highest confirmed and latest run, from
+  `/debug score`), the **expected** prog the solver uses and why, a ✅/⚠ check of the selection against FFLogs, their reports
+  and support flag. Note that `/debug score` still raises the stored selection to the highest confirmed prog, which mixes
+  the two numbers; that is a testing aid and is left as it is for now.
 
 ### Older ratings (kept, not asked for any more)
 

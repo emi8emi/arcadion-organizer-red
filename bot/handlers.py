@@ -753,6 +753,17 @@ async def feedback_summary(ctx, interaction):
         await interaction.followup.send(msg, ephemeral=True)
 
 
+async def prog_check(ctx, interaction, member, content=None):
+    """Organizers: selected, reached (FFLogs) and expected prog of one player."""
+    if not await require_organizer(ctx, interaction):
+        return
+    fight = await _debug_fight(ctx, interaction, content)
+    if fight is None:
+        return
+    from .prog_check import report_lines
+    await say(interaction, "\n".join(report_lines(ctx, member.id, fight))[:1990])
+
+
 async def feedback_player(ctx, interaction, player=None):
     """Organizers: the reports about one player (or the newest about everyone), with dismiss / restore. Anonymous."""
     if not await require_organizer(ctx, interaction):

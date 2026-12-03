@@ -84,6 +84,19 @@ def support_suggestion_lines(ctx, run, limit=3):
     return lines
 
 
+def demotion_lines(ctx, run, limit=3):
+    """Players the export places one checkpoint below their prog because of reports (see votes.demoted_players)."""
+    from .votes import demoted_players
+    helpers = ctx.db.helper_ids(run["fight_id"])
+    found = {p: d for p, d in demoted_players(ctx.db, ctx.cfg, ctx.now(), run["fight_id"]).items() if p not in helpers}
+    lines = [f"⬇ <@{p}> is placed one checkpoint below their prog ({d['reporters']} reporters in {d['parties']} "
+             f"part{'y' if d['parties'] == 1 else 'ies'}; clean parties {d['clean']}/{d['need']}). /feedback prog to check."
+             for p, d in sorted(found.items())[:limit]]
+    if len(found) > limit:
+        lines.append(f"⬇ {len(found) - limit} more placed lower: /feedback summary.")
+    return lines
+
+
 def overview_text(ctx, run, day, rows, slot_id=None):
     lines = [f"**{run['name']}** ({run['status']}) · {day_label(day)}"]
     lines += day_summary_lines(ctx, run, day)
@@ -103,6 +116,7 @@ def overview_text(ctx, run, day, rows, slot_id=None):
                 lines.append(f"🚩 {r['slot']['slot_key'][11:16]} Party {p['party_index'] + 1}: help requested by "
                              f"<@{p['help_by']}>" + (f" ({p['help_note']})" if p["help_note"] else ""))
     lines += support_suggestion_lines(ctx, run)
+    lines += demotion_lines(ctx, run)
     if slot_id is not None:
         lines += support.gap_lines(ctx, run, support.slot_gaps(ctx, run, slot_id))[:6]
     if short:

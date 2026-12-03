@@ -255,7 +255,7 @@ def test_four_reporters_in_one_party_place_a_player_one_checkpoint_lower_until_d
         send(ctx, who, pa, [2], "not_ready")
     assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {}          # three reporters are not enough
     send(ctx, 5, pa, [2], "early_wipes")
-    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {"2": {"reporters": 4, "parties": 1}}
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {"2": {"reporters": 4, "parties": 1, "clean": 0, "need": 2}}
     after, warnings = progs(ctx, run, now)
     assert after["2"] == before["2"] - 1 and all(after[k] == before[k] for k in before if k != "2")
     assert any("<@" not in w and "(2) is placed one checkpoint below" in w and "4 players" in w for w in warnings)
@@ -290,7 +290,7 @@ def test_two_reporters_in_each_of_two_parties_demote_and_clean_parties_lift_it(c
     assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {}          # only one party has two reporters
     for who in (9, 10):
         ctx.db.replace_holdbacks(pb_row, who, [("2", "early_wipes", "")], now)
-    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {"2": {"reporters": 4, "parties": 2}}
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {"2": {"reporters": 4, "parties": 2, "clean": 0, "need": 2}}
     later = now + timedelta(days=3)                                               # two clean parties of the same fight
     for i in range(2):
         with ctx.db.conn:
@@ -304,3 +304,47 @@ def test_two_reporters_in_each_of_two_parties_demote_and_clean_parties_lift_it(c
         if i == 0:
             assert "2" in demoted_players(ctx.db, ctx.cfg, later, run["fight_id"])   # one clean party is not enough yet
     assert demoted_players(ctx.db, ctx.cfg, later, run["fight_id"]) == {}
+
+
+def add_reached(ctx, fight, player_id, confirmed, latest=None):
+    from bot.prog_check import _encounter
+    enc = _encounter(ctx, fight) or 1
+    with ctx.db.conn:
+        cid = ctx.db.conn.execute(
+            "INSERT INTO characters (discord_id, lodestone_id, name, world, verified_utc) VALUES (?, ?, 'Alt Name', 'Odin', ?) "
+            "RETURNING id", (str(player_id), f"lode{player_id}", "2026-11-01T00:00:00+00:00")).fetchone()["id"]
+        ctx.db.conn.execute(
+            "INSERT INTO prog_scores (character_id, encounter, state, updated_utc, confirmed_idx, latest_idx) "
+            "VALUES (?, ?, '{}', ?, ?, ?)", (cid, enc, "2026-11-01T00:00:00+00:00", confirmed, latest))
+
+
+def test_the_hub_lists_demoted_players_and_the_prog_check_shows_selected_reached_and_expected(ctx, make_run, clock):
+    from bot.prog_check import report_lines
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    now = clock["now"]
+    fight = ctx.db.fight(run["fight_id"])
+    ctx.db.upsert_player(2, "Player 2", prog_index=2, now=NOW)
+    add_reached(ctx, fight, 2, confirmed=1)
+    assert hub.demotion_lines(ctx, run) == []
+    before = "\n".join(report_lines(ctx, 2, fight))
+    assert "Selected:" in before and "Reached (FFLogs) Alt Name @ Odin: highest" in before
+    assert "Expected (what the solver uses):" in before and "(as selected)" in before
+    assert "⚠ Selected is 1 checkpoint(s) above what FFLogs shows" in before
+    for who in (1, 3, 4, 5):
+        send(ctx, who, pa, [2], "not_ready")
+    [line] = hub.demotion_lines(ctx, run)
+    assert line.startswith("⬇ <@2> is placed one checkpoint below their prog (4 reporters in 1 party; clean parties 0/2)")
+    after = "\n".join(report_lines(ctx, 2, fight))
+    assert "one checkpoint lower: 4 players reported them in 1 party" in after and "not ready (didn't know the fight) ×4" in after
+    ctx.db.upsert_player(4, "Player 4", prog_index=1, now=NOW)
+    add_reached(ctx, fight, 4, confirmed=3)
+    assert "✅ Selected is within what FFLogs shows." in "\n".join(report_lines(ctx, 4, fight))
+    ctx.db.upsert_player(6, "Player 6", prog_index=1, now=NOW)
+    assert "no verified character" in "\n".join(report_lines(ctx, 6, fight))
+    it = organizer()
+    run_async(handlers.prog_check(ctx, it, type("M", (), {"id": 2})(), None))
+    assert "Expected" in it.text
+    stranger = player(9)
+    run_async(handlers.prog_check(ctx, stranger, type("M", (), {"id": 2})(), None))
+    assert "organizer" in stranger.text.lower() and "Expected" not in stranger.text
