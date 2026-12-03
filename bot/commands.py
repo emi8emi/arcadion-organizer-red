@@ -168,7 +168,7 @@ class DebugGroup(app_commands.Group):
                       content: Optional[str] = None):
         await handlers.debug_setprog(self.ctx, interaction, member, checkpoint, content)
 
-    @app_commands.command(name="score", description="Testing: score a player's FFLogs and set their prog to the highest found")
+    @app_commands.command(name="score", description="Testing: score a player's FFLogs and store the highest prog they reached")
     @app_commands.describe(member="Whose logs", mode="normal ignores the cleanup tag; consistent requires cleanup points to pass the check",
                            count="Most reports to read (default 10)",
                            hours="Only reports from the last N hours (default 48, 0 = no limit)",
