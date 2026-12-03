@@ -222,9 +222,9 @@ class HelpModal(discord.ui.Modal):
     def __init__(self, ctx, party_id):
         super().__init__(title="Request help")
         self.ctx, self.party_id = ctx, party_id
-        self.note = discord.ui.TextInput(label="What do you need? (optional)", required=False, max_length=200,
+        self.note = discord.ui.TextInput(label="What is wrong? (optional)", required=False, max_length=200,
                                          style=discord.TextStyle.paragraph,
-                                         placeholder="e.g. a healer who knows the fight, a second tank, a mechanic guide")
+                                         placeholder="e.g. someone is late, you're in the wrong party, someone is being a bad noodle")
         self.add_item(self.note)
 
     async def on_submit(self, interaction):
