@@ -35,6 +35,8 @@ def party_issues(ctx, party, members, slot, have, now, thread_ok=True):
     approved = party["status"] in ("confirmed", "done")
     if party["status"] == "done":
         return out
+    if party["help_requested_utc"]:
+        out.append((URGENT, f"🚩 Help requested by <@{party['help_by']}>" + (f": {party['help_note']}" if party["help_note"] else "")))
     pf = ctx.db.party_pf(party["id"])                          # seats filled from Party Finder count as filled
     if len(ids) + len(pf) != want:
         out.append((WARN, f"{len(ids) + len(pf)} of {want} seats filled" + (f" ({len(pf)} from Party Finder)." if pf else ".")

@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 12
+REQUIRED_SCHEMA_VERSION = 13
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -953,6 +953,17 @@ class DB:
                 "VALUES (?, ?, ?, 'confirmed', ?) RETURNING id", (slot["run_id"], slot_id, index, target_idx)).fetchone()["id"]
             self.log_change(self.party(pid), actor_id, "create", now, detail={"target_idx": target_idx})
         return pid
+
+    def set_party_help(self, party_id, by, note, now):
+        """Flag a party as asking for help (re-asking replaces the note)."""
+        with self.conn:
+            self.conn.execute("UPDATE parties SET help_requested_utc = ?, help_by = ?, help_note = ? WHERE id = ?",
+                              (iso(now), str(by), note or None, party_id))
+
+    def clear_party_help(self, party_id):
+        with self.conn:
+            self.conn.execute("UPDATE parties SET help_requested_utc = NULL, help_by = NULL, help_note = NULL "
+                              "WHERE id = ?", (party_id,))
 
     def delete_party(self, party_id):
         """Delete an approved party with everything hanging off it (members, seats, prompts). The change log keeps its

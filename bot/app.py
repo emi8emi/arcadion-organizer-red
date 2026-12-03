@@ -18,7 +18,7 @@ from .snapshots import take_due_snapshots
 from .panel import PanelButton
 from .views import RatePartyButton
 from .parties import auto_end_parties
-from .party_views import PartyEditButton, PartyEndedButton, WhySwappedButton
+from .party_views import PartyEditButton, PartyEndedButton, PartyHelpButton, WhySwappedButton
 from .confirm_views import CancelButton, ConfirmButton
 from .confirmations import send_confirmation_reminders
 from .services import Ctx
@@ -63,7 +63,7 @@ class RaidBot(discord.Client):
             log.warning("ORGANIZER_ROLE_ID / REMINDER_CHANNEL_ID / PARTIES_CHANNEL_ID are set but GUILD_ID is not, so "
                         "they belong to no server and are ignored. Set GUILD_ID (your home server) or configure "
                         "each server with /settings.")
-        self.add_dynamic_items(RatePartyButton, PartyEndedButton, PartyEditButton, WhySwappedButton,
+        self.add_dynamic_items(RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, WhySwappedButton,
                                ConfirmButton, CancelButton, PanelButton)           # the thread buttons keep working after a restart
         self.reminder_loop.start()
 

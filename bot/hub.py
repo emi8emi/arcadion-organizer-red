@@ -82,6 +82,11 @@ def overview_text(ctx, run, day, rows, slot_id=None):
         roles = " ".join(f"{ROLE_SHORT[x]}{r['roles'][x]}" for x in ROLES)
         fill = f"~{r['fill']} full" if r["fill"] else "short"
         lines.append(f"{mark}{row_label(r)} · {roles} · {fill}")
+    for r in rows:
+        for p in ctx.db.parties_of_slot(r["slot"]["id"]):
+            if p["help_requested_utc"]:
+                lines.append(f"🚩 {r['slot']['slot_key'][11:16]} Party {p['party_index'] + 1}: help requested by "
+                             f"<@{p['help_by']}>" + (f" ({p['help_note']})" if p["help_note"] else ""))
     if slot_id is not None:
         lines += support.gap_lines(ctx, run, support.slot_gaps(ctx, run, slot_id))[:6]
     if short:

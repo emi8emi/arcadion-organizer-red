@@ -376,6 +376,11 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   approved and draft parties, and the next step. **Who signed up** lists the slot's players by prog with roles,
   helper (⭐) and support-need (🆘) marks, and flags players missing roles or prog. Buttons open **Edit parties**
   (the slot editor, even when the slot has no party), **Dashboard**, **Helpers** and **Edit event**.
+* **Request help**: every party message has a 🚩 *Request help* button (players in the party and organizers). It asks for
+  an optional note, flags the party (🚩 line on the party message, a line in `/run hub`, an urgent issue on the
+  dashboard) and pings the fight's helper role in the thread, or the organizer role when no helper role is set.
+  Pressing it again (now *Help received*) clears the flag. In the slot editor, **Role…** chooses the role a player
+  sits for the next swap or add (automatic by default).
 * **Helpers in parties**: the slot editor marks seated helpers (⭐) and players who need support (🆘 and the number),
   and the hub and editor warn when a player who needs support has fewer helpers or higher-prog players in their
   party than flagged (a warning for required needs, a note for preferred ones). `/helper` warns about granted

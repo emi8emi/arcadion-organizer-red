@@ -136,7 +136,8 @@ async def refresh_party_message(ctx, party_id):
         await thread.get_partial_message(int(party["message_id"])).edit(
             content=party_message(run, party, party, ctx.db.party_members(party_id), ctx.db.checkpoints(run["fight_id"]),
                                   ctx.db.party_member_characters(party_id)),
-            allowed_mentions=NO_PING, view=PartyActionsView(party_id))
+            allowed_mentions=NO_PING,
+            view=PartyActionsView(party_id, bool(party["help_requested_utc"])))
     except Exception as e:
         log.exception("could not edit the message of party %s", party_id)
         return f"I could not update the party message ({e})."

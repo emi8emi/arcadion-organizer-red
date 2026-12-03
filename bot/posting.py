@@ -30,6 +30,9 @@ def party_message(run, slot, party, members, checkpoints, characters=None):
         f"Target: {checkpoint_label(checkpoints, party['target_idx'])}",
     ]
         
+    if party["help_requested_utc"] and not party["ended_utc"]:
+        note = f": {party['help_note']}" if party["help_note"] else ""
+        lines.append(f"🚩 **Help requested** by <@{party['help_by']}>{note}")
     if party["ended_utc"]:
         lines.extend([
             "---",
@@ -69,7 +72,7 @@ async def post_day_parties(ctx, run, day, channel):
             try:
                 msg = await thread.send(party_message(run, slot, party, members, checkpoints,
                                                       ctx.db.party_member_characters(party["id"])),
-                                        allowed_mentions=NO_PING, view=PartyActionsView(party["id"]))
+                                        allowed_mentions=NO_PING, view=PartyActionsView(party["id"], bool(party["help_requested_utc"])))
             except Exception as e:
                 log.exception("could not post party %s of %s", party["party_index"], slot["slot_key"])
                 errors.append(f"{slot['slot_key']} party {party['party_index'] + 1}: {e}")
