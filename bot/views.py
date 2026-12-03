@@ -298,18 +298,24 @@ class DoneButton(discord.ui.Button):
         v = self.view
         v.stop()
         player = v.ctx.db.get_player(v.user_id)
-        missing = []
+        blocking, other = [], []
         if not v.ctx.db.ticked_keys(v.run_id, v.user_id):
-            missing.append("**no time slots selected**, so you cannot be placed in any party")
+            blocking.append("no time slots selected")
         if not v.simple:
             if not split_roles(player["roles"] if player else ""):
-                missing.append("**no roles selected** (press Roles)")
+                blocking.append("no roles selected")
             if not player or player["prog_index"] is None:
-                missing.append("**no prog point selected**")
-        if missing:
+                other.append("no prog point selected")
+        if blocking or other:
             log.warning("availability Done with missing data: user=%s run=%s missing=%s", v.user_id, v.run_id,
-                        [m.split("**")[1] for m in missing])
-            done = "\n\n⚠ Saved, but you still have " + "; ".join(missing) + ". Run /availability to fix it."
+                        blocking + other)
+        if blocking:
+            done = ("\n\n⚠ **You are NOT signed up yet:** " + " and ".join(blocking) + ". "
+                    "Nothing is lost, but you cannot be put in a party until this is fixed. Run /availability to continue.")
+            if other:
+                done += "\n⚠ Also: " + ", ".join(other) + "."
+        elif other:
+            done = "\n\n⚠ Saved, but you still have " + ", ".join(other) + ". Run /availability to fix it."
         else:
             done = "\n\nSaved. Run /availability to edit."
         await interaction.response.edit_message(content=v.render(1990 - len(done)) + done, view=None)

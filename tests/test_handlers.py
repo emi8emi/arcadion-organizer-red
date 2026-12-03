@@ -537,6 +537,7 @@ def test_done_names_everything_missing_and_logs_it(ctx, make_run, caplog):
         with caplog.at_level("WARNING", logger="raidbot"):
             await next(c for c in view.children if isinstance(c, DoneButton)).callback(fin)
         text = fin.response.edits[-1]["content"]
-        assert "no time slots selected" in text and "no roles selected" in text and "no prog point selected" in text
+        assert "⚠ **You are NOT signed up yet:** no time slots selected and no roles selected" in text
+        assert "⚠ Also: no prog point selected" in text
         assert "Done with missing data" in caplog.text and "user=8" in caplog.text
     run_async(scenario())
