@@ -47,11 +47,12 @@ class SlotEditView(discord.ui.View):
         self.reason_code = "no_show"
         self.anyone = None                                  # (discord_id, display name) picked with "Someone else"
         self.f_role, self.f_min, self.f_max, self.f_scope = None, None, None, "slot"   # who the pickers list
+        self.role_pick = None                               # role the next swap/add puts the player in (None = automatic)
         self.page, self.pages = 0, 1                        # Discord lists hold 25 options: the button turns pages
         self.action_select = ActionSelect()
         self.subject_select = SubjectSelect()
         self.object_select = ObjectSelect()
-        for item in (self.action_select, self.subject_select, self.object_select, FilterButton(), NewPartyButton(), PageButton(),
+        for item in (self.action_select, self.subject_select, self.object_select, FilterButton(), NewPartyButton(), PageButton(), RoleButton(),
                      StageButton(), UndoButton(), ApplyButton(), ExportButton(), CloseButton()):
             self.add_item(item)
         self.refresh()
@@ -208,6 +209,10 @@ class SlotEditView(discord.ui.View):
                                                                                        if len(pool) > 12 else "")
                                     if pool else "nobody"))
         lines += support.gap_lines(self.ctx, run, support.slot_gaps(self.ctx, run, self.slot_id))[:4]
+        if self.action in ("swap", "add"):
+            lines.append("Role they sit: " + (f"**{role_label(self.role_pick)}**" if self.role_pick else
+                                              "automatic (swap keeps the role of who leaves; add takes the first role "
+                                              "the party is short of). Press Role… to choose."))
         if self.action in ("swap", "add") and (self.filter_text() or self.f_scope == "run"):
             cand = self.candidates()
             shown = ", ".join(f"{name_of(db, d)} ({g if g is not None else '?'}"
@@ -243,7 +248,8 @@ class SlotEditView(discord.ui.View):
         if a == "swap":
             if not (s and o and o != ANYONE):
                 return None, "Pick who goes out and who comes in."
-            return {"op": "swap", "party": party_of(state, s), "out": s, "in": o, "reason": reason}, ""
+            op = {"op": "swap", "party": party_of(state, s), "out": s, "in": o, "reason": reason}
+            return (op | {"role": self.role_pick} if self.role_pick else op), ""
         if a == "remove":
             if not s:
                 return None, "Pick who is taken out."
@@ -263,7 +269,7 @@ class SlotEditView(discord.ui.View):
         if a == "add":
             if not (s and o and o != ANYONE):
                 return None, "Pick the short party and who joins."
-            role = self.open_role(int(s))
+            role = self.role_pick or self.open_role(int(s))
             return {"op": "add", "party": int(s), "player": o, "role": role}, ""
         if a == "pf_add":
             if not (s and o):
@@ -292,7 +298,7 @@ class SlotEditView(discord.ui.View):
         if check.errors:
             self.ops.pop()
             return await self.redraw(interaction, "⚠ Not staged: " + " ".join(check.errors))
-        self.subject = self.object = None
+        self.subject = self.object = self.role_pick = None
         await self.redraw(interaction)
 
     async def make_party(self, interaction, target_idx):
@@ -373,7 +379,7 @@ class ActionSelect(discord.ui.Select):
 
     async def callback(self, interaction):
         v = self.view
-        v.action, v.subject, v.object, v.page = self.values[0], None, None, 0
+        v.action, v.subject, v.object, v.page, v.role_pick = self.values[0], None, None, 0, None
         await v.redraw(interaction)
 
 
@@ -420,6 +426,32 @@ class PageButton(discord.ui.Button):
         v = self.view
         v.page = (v.page + 1) % max(1, v.pages)
         await v.redraw(interaction, "")
+
+
+class RoleButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Role…", style=discord.ButtonStyle.secondary, row=3)
+
+    async def callback(self, interaction):
+        await interaction.response.send_modal(RoleModal(self.view))
+
+
+class RoleModal(discord.ui.Modal):
+    """Choose the role the player sits for the next swap or add."""
+
+    def __init__(self, view):
+        super().__init__(title="Role they sit")
+        self.owner = view
+        self.role = discord.ui.Select(options=[discord.SelectOption(label="Automatic", value=ANY, default=view.role_pick is None)]
+                                      + [discord.SelectOption(label=role_label(r), value=r, default=view.role_pick == r)
+                                         for r in ROLES])
+        self.add_item(discord.ui.Label(text="Role", component=self.role))
+
+    async def on_submit(self, interaction):
+        v = self.owner
+        if self.role.values:
+            v.role_pick = None if self.role.values[0] == ANY else self.role.values[0]
+        await v.redraw(interaction)
 
 
 class NewPartyButton(discord.ui.Button):

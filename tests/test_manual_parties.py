@@ -154,3 +154,30 @@ def test_lists_longer_than_25_are_paged_not_cut(ctx, make_run, clock):
         run_async(page.callback(organizer(user_id=500)))
     assert {str(n) for n in range(100, 140)} <= seen                              # nobody is lost behind the cap
     assert view.page == 0                                                          # and it wraps around
+
+
+def test_the_organizer_chooses_the_role_a_player_sits(ctx, make_run, clock):
+    run, slot, chan = setup(ctx, make_run)
+    view = editor(ctx, slot)
+    make_party(view)
+    pid = ctx.db.active_slot_parties(slot)[0]["id"]
+    pick(view, view.action_select, "add")
+    pick(view, view.subject_select, str(pid))
+    pick(view, view.object_select, "4")                                           # main_tank / melee
+    assert "automatic" in view.render()
+    modal = slot_editor.RoleModal(view)
+    modal.role._values = ["melee"]
+    run_async(modal.on_submit(organizer(user_id=500)))
+    assert view.role_pick == "melee" and "**Melee**" in view.render()
+    click(view, slot_editor.StageButton)
+    assert view.ops[-1]["role"] == "melee" and view.role_pick is None            # used once, then back to automatic
+    press_apply(view)
+    assert [(m["discord_id"], m["role"]) for m in ctx.db.party_members(pid)] == [("4", "melee")]
+    pick(view, view.action_select, "swap")
+    pick(view, view.subject_select, "4")
+    pick(view, view.object_select, "3")
+    modal = slot_editor.RoleModal(view)
+    modal.role._values = ["caster"]
+    run_async(modal.on_submit(organizer(user_id=500)))
+    run_async(view.stage(organizer(user_id=500), text="needed a caster"))
+    assert view.ops[-1]["role"] == "caster"

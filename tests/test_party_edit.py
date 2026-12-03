@@ -300,4 +300,4 @@ def test_the_editor_fits_discords_limits_with_a_full_slot(ctx, make_run, clock):
         assert len(view.render()) <= 1990
         for item in view.children:
             assert len(getattr(item, "options", [])) <= 25
-    assert len(view.children) == 11 and {c.row for c in view.children} == {0, 1, 2, 3, 4}
+    assert len(view.children) == 12 and {c.row for c in view.children} == {0, 1, 2, 3, 4}
