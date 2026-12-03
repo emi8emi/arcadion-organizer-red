@@ -847,7 +847,7 @@ class DB:
             self._wrapup(party["id"], reporter_id, False, now)
 
     def clear_holdbacks(self, party, reporter_id, now):
-        """'Nobody held the party back': drop this reporter's reports for the party and record the answer."""
+        """'The party met expectations': drop this reporter's reports for the party and record the answer."""
         with self.conn:
             self.conn.execute("DELETE FROM party_holdbacks WHERE party_id = ? AND reporter_id = ?",
                               (party["id"], str(reporter_id)))
@@ -884,11 +884,19 @@ class DB:
     def holdback_rows(self, as_of, since=None, include_dismissed=False):
         """Reports created in (since, as_of] with the slot and party number, oldest first."""
         rows = self.conn.execute(
-            """SELECT h.*, s.slot_key, p.party_index FROM party_holdbacks h
-               JOIN slots s ON s.id = h.slot_id LEFT JOIN parties p ON p.id = h.party_id
+            """SELECT h.*, s.slot_key, p.party_index, r.fight_id FROM party_holdbacks h
+               JOIN slots s ON s.id = h.slot_id JOIN runs r ON r.id = h.run_id LEFT JOIN parties p ON p.id = h.party_id
                WHERE h.created_utc <= ? ORDER BY h.created_utc, h.id""", (iso(as_of),)).fetchall()
         return [r for r in rows if (since is None or r["created_utc"] >= iso(since))
                 and (include_dismissed or r["dismissed_utc"] is None)]
+
+    def parties_ended_after(self, discord_id, fight_id, after_utc):
+        """Ids of parties of this fight the player was in that ended after `after_utc` (their later, "clean" parties)."""
+        rows = self.conn.execute(
+            """SELECT p.id FROM party_members m JOIN parties p ON p.id = m.party_id JOIN runs r ON r.id = p.run_id
+               WHERE m.discord_id = ? AND r.fight_id = ? AND p.ended_utc IS NOT NULL AND p.ended_utc > ?""",
+            (str(discord_id), fight_id, after_utc)).fetchall()
+        return [r["id"] for r in rows]
 
     def dismiss_holdback(self, holdback_id, by, now, note=""):
         with self.conn:

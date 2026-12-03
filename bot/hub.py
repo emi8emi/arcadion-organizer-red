@@ -70,14 +70,14 @@ def next_step(ctx, run, day, rows):
 
 
 def support_suggestion_lines(ctx, run, limit=3):
-    """Players several others said held a party back for a support reason (or who said so themselves) and who are not
+    """Players several others said fell short of a party's expectations for a support reason (or who said so themselves) and who are not
     flagged for support yet. Only a hint: organizers decide in /helper."""
     from .votes import support_suggestions
     flagged = ctx.db.support_needs(run["fight_id"])
     todo = [(p, n, me) for p, (n, me) in support_suggestions(ctx.db, ctx.cfg, ctx.now()).items() if p not in flagged]
     todo.sort(key=lambda x: (-x[1], x[0]))
     lines = [f"💡 Consider flagging <@{p}> as needing support ("
-             + (f"{n} player(s) said they held a party back" if n else "they said so themselves")
+             + (f"{n} player(s) said they fell short of what the party expected" if n else "they said so themselves")
              + (", and they agree" if n and me else "") + ")." for p, n, me in todo[:limit]]
     if len(todo) > limit:
         lines.append(f"💡 {len(todo) - limit} more suggested: /feedback summary.")

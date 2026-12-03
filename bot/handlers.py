@@ -737,12 +737,12 @@ def _name(ctx, pid):
 
 
 async def feedback_summary(ctx, interaction):
-    """Organizers: per player, how many different players said they held a party back, and why. Names no reporter."""
+    """Organizers: per player, how many different players said they fell short of the party's expectations, and why. Names no reporter."""
     if not await require_organizer(ctx, interaction):
         return
     from . import holdbacks
     lines = holdbacks.summary_lines(ctx)
-    head = (f"Held-back reports from the last {ctx.cfg['vote_expiry_days']} days. ×N is the number of different players "
+    head = (f"Expectation reports from the last {ctx.cfg['vote_expiry_days']} days. ×N is the number of different players "
             "who named them; names of reporters are never shown. Use /feedback player to read the notes and dismiss "
             "a report that looks like misuse.")
     if not lines:

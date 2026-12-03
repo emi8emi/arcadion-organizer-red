@@ -1,4 +1,4 @@
-"""Held-back reports: who may send them, the private prompt, organizer review and dismissal, scores, suggestions."""
+"""Expectation reports: who may send them, the private prompt, organizer review and dismissal, scores, suggestions."""
 from datetime import timedelta
 
 from bot import handlers, hub, scores
@@ -55,7 +55,7 @@ def test_the_prompt_view_and_modal(ctx, make_run, clock):
         it = player(1)
         await open_rating(ctx, it, pa)
         view = it.response.sent[0]["view"]
-        assert "Did anyone hold the party back?" in it.text
+        assert "Did the party meet your expectations?" in it.text
         yes = player(1)
         await view.children[1].callback(yes)
         [modal] = yes.response.modals
@@ -78,8 +78,8 @@ def test_the_prompt_view_and_modal(ctx, make_run, clock):
         await view.children[0].callback(player(1))
         sure = player(1)
         await view.children[0].callback(sure)
-        assert "✅ Saved: nobody held the party back" in sure.response.edits[-1]["content"]
-        assert [c.label for c in view.children][:2] == ["No, all good", "Yes, someone did…"]
+        assert "✅ Saved: the party met your expectations" in sure.response.edits[-1]["content"]
+        assert [c.label for c in view.children][:2] == ["Yes, it did", "Not quite…"]
         first = player(3)                                                         # no reports yet: saved straight away
         await open_rating(ctx, first, pa)
         v3 = first.response.sent[0]["view"]
@@ -193,7 +193,7 @@ def test_the_target_question_is_saved_apart_from_the_held_back_answer(ctx, make_
         await open_rating(ctx, it, pa)
         view = it.response.sent[0]["view"]
         labels = [c.label for c in view.children]
-        assert labels == ["No, all good", "Yes, someone did…", "We reached the target", "We didn't reach the target"]
+        assert labels == ["Yes, it did", "Not quite…", "We reached the target", "We didn't reach the target"]
         yes = player(1)
         await view.children[2].callback(yes)
         assert "✅ Saved." in yes.response.edits[-1]["content"] and "Reached the target: yes" in yes.response.edits[-1]["content"]
@@ -229,3 +229,78 @@ def test_the_review_can_flag_a_player_for_support_after_the_organizer_decides(ct
         assert all(getattr(c, "label", "") != "Flag as needing support" for c in everyone.response.sent[0]["view"].children)
     run_async(scenario())
     assert ctx.db.support_needs(run["fight_id"])["2"] == {"helpers": 1, "required": False}
+
+
+# ---------------------------------------------------------------- temporary demotion
+
+def progs(ctx, run, now):
+    from bot.solver_io import build_signups
+    data, warnings = build_signups(ctx.db, run, ctx.cfg, None, now)
+    return {p["id"]: p["prog"] for p in data["players"]}, warnings
+
+
+def party_row(ctx, party_id):
+    return ctx.db.conn.execute("SELECT * FROM parties WHERE id = ?", (party_id,)).fetchone()
+
+
+def test_four_reporters_in_one_party_place_a_player_one_checkpoint_lower_until_dismissed(ctx, make_run, clock):
+    from bot.votes import demoted_players
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    now = clock["now"]
+    ctx.db.upsert_player(2, "Player 2", prog_index=2, now=NOW)
+    before, _ = progs(ctx, run, now)
+    assert before["2"] == 2
+    for who in (1, 3, 4):
+        send(ctx, who, pa, [2], "not_ready")
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {}          # three reporters are not enough
+    send(ctx, 5, pa, [2], "early_wipes")
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {"2": {"reporters": 4, "parties": 1}}
+    after, warnings = progs(ctx, run, now)
+    assert after["2"] == before["2"] - 1 and all(after[k] == before[k] for k in before if k != "2")
+    assert any("<@" not in w and "(2) is placed one checkpoint below" in w and "4 players" in w for w in warnings)
+    row = [r for r in ctx.db.holdback_rows(now) if r["reporter_id"] == "5"][0]
+    ctx.db.dismiss_holdback(row["id"], 99, now)                                   # an organizer dismisses one report
+    assert progs(ctx, run, now)[0]["2"] == before["2"]
+
+
+def test_other_reasons_self_reports_and_helpers_do_not_demote(ctx, make_run, clock):
+    from bot.votes import demoted_players
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    now = clock["now"]
+    for who in (1, 3, 4, 5):
+        send(ctx, who, pa, [2], "tired")                                          # not about the mechanics
+    for who in (1, 3, 4, 5, 2):
+        send(ctx, who, pa, [6], "late_noshow")
+    for who in (6,):
+        send(ctx, who, pa, [7], "not_ready")
+    send(ctx, 7, pa, [7], "not_ready")                                            # self-reports never count
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {}
+
+
+def test_two_reporters_in_each_of_two_parties_demote_and_clean_parties_lift_it(ctx, make_run, clock):
+    from bot.votes import demoted_players
+    run, pa, pb = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    now = clock["now"]
+    pa_row, pb_row = party_row(ctx, pa), party_row(ctx, pb)
+    for who in (1, 3):
+        ctx.db.replace_holdbacks(pa_row, who, [("2", "not_ready", "")], now)
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {}          # only one party has two reporters
+    for who in (9, 10):
+        ctx.db.replace_holdbacks(pb_row, who, [("2", "early_wipes", "")], now)
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {"2": {"reporters": 4, "parties": 2}}
+    later = now + timedelta(days=3)                                               # two clean parties of the same fight
+    for i in range(2):
+        with ctx.db.conn:
+            ctx.db.conn.execute(
+                "INSERT INTO parties (run_id, slot_id, party_index, status, target_idx, ended_utc) "
+                "SELECT run_id, slot_id, ?, 'done', 0, ? FROM parties WHERE id = ?",
+                (5 + i, (now + timedelta(days=1, hours=i)).strftime("%Y-%m-%dT%H:%M:%S+00:00"), pa))
+        new = ctx.db.conn.execute("SELECT max(id) AS m FROM parties").fetchone()["m"]
+        with ctx.db.conn:
+            ctx.db.conn.execute("INSERT INTO party_members (party_id, discord_id, role) VALUES (?, '2', 'main_tank')", (new,))
+        if i == 0:
+            assert "2" in demoted_players(ctx.db, ctx.cfg, later, run["fight_id"])   # one clean party is not enough yet
+    assert demoted_players(ctx.db, ctx.cfg, later, run["fight_id"]) == {}

@@ -285,9 +285,9 @@ def test_pressing_the_thread_button_opens_a_private_rating_view(ctx, make_run, c
     it = pressed(ctx, 1, pa)
     sent = it.response.sent[0]
     assert sent["ephemeral"] is True and isinstance(sent["view"], RateView)
-    assert "Did anyone hold the party back?" in sent["content"]
+    assert "Did the party meet your expectations?" in sent["content"]
     assert [c.label for c in sent["view"].children] == [
-        "No, all good", "Yes, someone did…", "We reached the target", "We didn't reach the target"]
+        "Yes, it did", "Not quite…", "We reached the target", "We didn't reach the target"]
     assert "You were not in that party." in pressed(ctx, 9, pa).text
     assert "not ended" in pressed(ctx, 9, pb).text
     at(clock, "2026-11-20T00:00")
@@ -508,11 +508,11 @@ def test_the_loop_posts_the_rate_buttons_once_when_a_slot_ends(ctx, make_run, cl
     assert run_async(post_rating_prompts(ctx)) == 1                                  # S2 only
     thread = chan.threads[7000]
     msg = thread.sent[-1]
-    assert isinstance(msg["view"], RatePromptView) and "hold your party back" in msg["content"]
+    assert isinstance(msg["view"], RatePromptView) and "meet your expectations" in msg["content"]
     assert [c.item.label for c in msg["view"].children] == ["Rate party 1"]
     assert [c.item.custom_id for c in msg["view"].children] == [f"rate:{pa}"]
     assert run_async(post_rating_prompts(ctx)) == 0                                  # once only
-    assert not [m for m in chan.threads[7001].sent if "hold your party back" in (m["content"] or "")]   # S2B had no prompt yet
+    assert not [m for m in chan.threads[7001].sent if "meet your expectations" in (m["content"] or "")]   # S2B had no prompt yet
     at(clock, "2026-11-03T03:00")
     assert run_async(post_rating_prompts(ctx)) == 1
 

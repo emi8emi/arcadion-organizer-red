@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from . import scores
 from .db import parse_iso, split_roles
 from .config import ROLES
-from .votes import votes_for_export
+from .votes import demoted_players, votes_for_export
 
 EXPORT_VERSION = 1
 # Warnings that start like this are notes about the export, not players who were left out.
@@ -100,7 +100,9 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
             continue
         ticks.setdefault(r["discord_id"], {"row": r, "keys": []})["keys"].append(r["slot_key"])
 
+    as_of = parse_iso(day_row["snapshot_utc"]) if day_row and day_row["snapshot_utc"] else now
     score_of = scores.for_players(db, list(ticks), cfg, now or datetime.now(timezone.utc))
+    demoted = demoted_players(db, cfg, as_of, run["fight_id"])
     players, warnings = [], []
     for did in sorted(ticks, key=_player_sort_key):
         row = ticks[did]["row"]
@@ -116,16 +118,23 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
             warnings.append(f"{row['display_name']} ({did}) left out: already has {played[did]} "
                             f"part{'y' if played[did] == 1 else 'ies'} earlier in this run (their max is {lim['max_per_run']})")
             continue
-        n_drop = min(lim["drop_checkpoints"], row["prog_index"])
+        prog = row["prog_index"]
+        if did in demoted and did not in helpers and prog > 0:
+            prog -= 1                                      # reports say they keep holding parties back: one checkpoint lower
+            warnings.append(f"{row['display_name']} ({did}) is placed one checkpoint below their prog because "
+                            f"{demoted[did]['reporters']} players reported them in {demoted[did]['parties']} part"
+                            f"{'y' if demoted[did]['parties'] == 1 else 'ies'}. "
+                            f"They go back after {cfg.get('demote_recover_parties', 2)} clean parties, or dismiss the reports in /feedback.")
+        n_drop = min(lim["drop_checkpoints"], prog)
         players.append({
             "id": did,
             "name": row["display_name"],
             "roles": roles,
             "helper": did in helpers,
-            "prog": row["prog_index"],
+            "prog": prog,
             "max_per_day": lim["max_per_day"],
             "max_per_run": remaining,
-            "drop": {"opt_in": n_drop > 0, "max_drop": drop_units(pos, row["prog_index"], n_drop)},
+            "drop": {"opt_in": n_drop > 0, "max_drop": drop_units(pos, prog, n_drop)},
             "unmatched_last_run": did in unmatched,
             "available": sorted(set(ticks[did]["keys"])),
             "scores": score_of[did],
@@ -139,7 +148,6 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
                                 f"not counted towards per-run limits (/draft approve day:{earlier}).")
     if day_row and day_row["snapshot_utc"] and day_row["snapshot_late"]:
         warnings.insert(0, "Snapshot taken late: profile edits between the cutoff and now may be included.")
-    as_of = parse_iso(day_row["snapshot_utc"]) if day_row and day_row["snapshot_utc"] else now
     fight = db.fight(run["fight_id"])
     data = {
         "version": EXPORT_VERSION,

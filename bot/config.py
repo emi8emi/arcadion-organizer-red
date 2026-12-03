@@ -52,6 +52,11 @@ DEFAULTS = {
                          "other": 0.0},   # how much one report counts towards the reporter-neutral score of the player
     "holdback_min_reporters": 2,     # a report only changes scores once this many different OTHER players made it
     "holdback_suggest_reporters": 2, # the hub suggests a support flag after this many different other reporters (1 if self)
+    "demote_reasons": ["not_ready", "early_wipes"],   # reports about the mechanics before the goal, not tiredness or lateness
+    "demote_one_party_reporters": 4,  # a player is "consistently" holding parties back with this many different reporters in 1 party...
+    "demote_multi_party_reporters": 2,  # ...or this many different reporters in each of...
+    "demote_multi_party_count": 2,      # ...this many different parties
+    "demote_recover_parties": 2,        # clean parties after the last report that put them back on their chosen prog
     "export_votes": False,           # the old like/dislike compatibility is kept but no longer sent to the solver
     "compat_min_parties": 3,         # a like/dislike is inferred for a pair only after this many rated parties together
     "compat_prior": 2,               # shrinks inferred scores towards 0: score = diff * n / (n + prior)

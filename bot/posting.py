@@ -110,8 +110,8 @@ async def post_rating_prompts(ctx):
             ctx.db.mark_rating_posted(slot["id"], now)
             continue
         try:
-            await thread.send("This slot has ended. Did anyone hold your party back? Press your party's button "
-                              "(one tap if not). Answers are private; only organizers see them, without names.",
+            await thread.send("This slot has ended. Did the party meet your expectations? Press your party's button "
+                              "(one tap if it did). Answers are private; only organizers see them, without names.",
                               view=RatePromptView(parties))
         except Exception:
             log.exception("could not post the rating prompt for %s", slot["slot_key"])

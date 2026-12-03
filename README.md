@@ -171,7 +171,7 @@ Nothing is solved automatically: at each cutoff the bot nags the organizers unti
 | 8 | whoever runs the solver | `python ../raid-solver/solve.py exports/<file>.json -o draft.json` (unchanged solver). |
 | 9 | organizer | `/draft import [day]` with `draft.json`. Without `day` the bot finds the day by matching the draft's fingerprint to the exports. It replaces only that day's draft and refuses a stale file or a slot on another day. Nothing is posted to players yet. |
 | 10 | organizer | `/draft approve [day]` marks that day's draft parties `confirmed` and posts them in `parties_channel_id`: one thread per slot, one message per party (members as mentions with their role, the target checkpoint, helper and "placed below their prog" marks, Discord timestamps). Refused if the day has no draft or is already approved. With no channel configured (or one the bot cannot find) the day is still confirmed and you are told, and players see their party under `/myschedule`. If some posts fail, running it again posts only what is missing. A confirmed day can no longer be replaced by an import. |
-| 11 | players | When a slot ends, the bot (in its once-a-minute loop) posts once in that slot's thread a "Rate party N" button per party ("Did anyone hold the party back?"). See Held-back reports below. |
+| 11 | players | When a slot ends, the bot (in its once-a-minute loop) posts once in that slot's thread a "Rate party N" button per party ("Did the party meet your expectations?"). See Expectation reports below. |
 
 Carry-over between days is done by the bot, so the solver is unchanged: each player's `max_per_run` is reduced
 by the parties they already have on earlier days of the same run (players with none left are left out of that
@@ -267,7 +267,7 @@ day: display name, roles, prog and their effective limits (defaults included).
 
 Config keys: `cutoff_time`, `cutoff_days_before`, `reminder_channel_id` (env `REMINDER_CHANNEL_ID`),
 `reminder_interval_minutes`, `organizer_role_id`, `parties_channel_id` (env `PARTIES_CHANNEL_ID`),
-`vote_window_hours` (72), `vote_expiry_days` (90), `vote_floor` (3), `feedback_weights`, `holdback_weights`, `holdback_min_reporters` (2), `holdback_suggest_reporters` (2), `export_votes` (false), `compat_min_parties` (3), `compat_prior` (2), `confirm_reminder_hours` (3), `dm_on_confirm` (true).
+`vote_window_hours` (72), `vote_expiry_days` (90), `vote_floor` (3), `feedback_weights`, `holdback_weights`, `holdback_min_reporters` (2), `holdback_suggest_reporters` (2), `demote_*`, `export_votes` (false), `compat_min_parties` (3), `compat_prior` (2), `confirm_reminder_hours` (3), `dm_on_confirm` (true).
 
 ### Event spec (JSON)
 
@@ -318,17 +318,16 @@ every problem at once.
   insert the run through `runs`, `run_days` and `slots` as `create_run` does, storing the spec in `runs.spec`.
   Runs made before 0006 have `spec` NULL; `spec_from_run` rebuilds one.
 
-### Held-back reports: did anyone hold the party back?
+### Expectation reports: did anyone hold the party back?
 
-Party feedback is no longer about liking a party. After a party ends the bot asks one question, and only the
-players who really held it back are named. (The older 👍/👎 party ratings, tagged feedback and per-player votes stay in
+Party feedback is no longer about liking a party. After a party ends the bot asks one question, and only
+players who fell short of expectations are named. (The older 👍/👎 party ratings, tagged feedback and per-player votes stay in
 the database for pair-compatibility work later, but nobody is asked for them and they are not exported unless
 `export_votes` is true.)
 
 * **Who can answer:** players in the same confirmed party of a slot that has ended, within `vote_window_hours` after
   the end. Press "Rate party N" in the slot's thread (the button id is unchanged), or use `/rate` if that message is lost.
-* **How:** an ephemeral message "Did anyone hold the party back?" with **No, all good** (one tap) and **Yes, someone
-  did…**, a form: who (any member, yourself included), why (not ready / didn't know the fight, tired or not focused,
+* **How:** an ephemeral message "Did the party meet your expectations?" with **Yes, it did** (one tap) and **Not quite…**, a form: who (any member, yourself included), why (not ready / didn't know the fight, tired or not focused,
   late, left early or no-show, needed more helpers, caused a lot of early wipes, something else) and optional details.
   Naming a player again replaces your earlier report on them; one reason per submit. "No" removes your reports for the party.
 * **Party result:** the same message has **We reached the target** / **We didn't reach the target**, saved apart from the
@@ -345,6 +344,14 @@ the database for pair-compatibility work later, but nobody is asked for them and
   `holdback_weights[reason] * 0.1` fading linearly over `vote_expiry_days`: skill (not ready, needed helpers, early
   wipes; capped at -0.35), consistency (tired; -0.3) and reliability (late, left early, no-show; -0.3). Dismissed
   reports are ignored. Scores stay out of the draft fingerprint.
+
+* **Temporary demotion (`votes.demoted_players`, used by the export):** a player is placed one checkpoint below the prog
+  they chose when other players reported them for the mechanics (`demote_reasons`: not ready, early wipes) in one party
+  (`demote_one_party_reporters`, 4 different players) or in several (`demote_multi_party_reporters` 2 in each of
+  `demote_multi_party_count` 2 parties), for this fight. It lifts after `demote_recover_parties` (2) parties that ended
+  after the last such report and got none, and dismissing the reports lifts it right away. Helpers are never demoted.
+  The export warns which players were moved and why, and the changed prog makes an existing draft stale (re-export).
+  Support (the organizer's flag, suggested from 2 reporters) is the first step; this is the second.
 
 ### Older ratings (kept, not asked for any more)
 

@@ -503,7 +503,7 @@ async def open_rating(ctx, interaction, party_id):
 
 
 class RateView(discord.ui.View):
-    """Ephemeral: "Did anyone hold the party back?" One tap for no, or a form naming who and why."""
+    """Ephemeral: "Did the party meet your expectations?" One tap for yes, or a form naming who fell short and why."""
 
     def __init__(self, ctx, party_id, user_id):
         super().__init__(timeout=900)
@@ -523,20 +523,20 @@ class RateView(discord.ui.View):
         self.clear_items()
         self.add_item(ReplaceReportsButton())
         self.add_item(KeepReportsButton())
-        self.notice = (f"⚠ You already named {n} report(s) for this party. Answering **No, all good** removes them. "
+        self.notice = (f"⚠ You already named {n} report(s) for this party. Answering **Yes, it did** removes them. "
                        "Replace them?")
 
     async def save_nobody(self, interaction):
         ok, why = submit_nobody(self.ctx, self.user_id, self.party_id)
         self.reset_buttons()
-        self.notice = ("✅ Saved: nobody held the party back. Thanks! You can still change your answer."
+        self.notice = ("✅ Saved: the party met your expectations. Thanks! You can still change your answer."
                        if ok else f"⚠ {why} Nothing was saved.")
         await self.redraw(interaction)
 
     def render(self):
         db = self.ctx.db
-        lines = [f"**Did anyone hold the party back?** {self.title}",
-                 "Tap **No, all good** if not. Otherwise say who and why: not ready, tired, late, needed more helpers, "
+        lines = [f"**Did the party meet your expectations?** {self.title}",
+                 "Tap **Yes, it did** if so. Otherwise say who fell short and why: not ready, tired, late, needed more helpers, "
                  "early wipes. You can name yourself too. Also tell us whether the party reached its target. "
                  "Only organizers see answers, and never your name."]
         mine = db.holdbacks_by(self.party_id, self.user_id)
@@ -546,7 +546,7 @@ class RateView(discord.ui.View):
                 f"{HOLDBACK_REASONS[r['reason']][0]}" for r in mine))
         w = db.wrapup(self.party_id, self.user_id)
         if not mine and w and w["nobody"]:
-            lines.append("Your answer: nobody held it back (you can still change it)")
+            lines.append("Your answer: it met your expectations (you can still change it)")
         if w and w["reached_target"] is not None:
             lines.append("Reached the target: " + ("yes 🎯" if w["reached_target"] else "no"))
         if self.notice:
@@ -562,7 +562,7 @@ class RateView(discord.ui.View):
 
 class NobodyButton(discord.ui.Button):
     def __init__(self):
-        super().__init__(label="No, all good", emoji="👍", style=discord.ButtonStyle.success)
+        super().__init__(label="Yes, it did", emoji="👍", style=discord.ButtonStyle.success)
 
     async def callback(self, interaction):
         v = self.view
@@ -611,7 +611,7 @@ class ReachedButton(discord.ui.Button):
 
 class HoldbackButton(discord.ui.Button):
     def __init__(self):
-        super().__init__(label="Yes, someone did…", style=discord.ButtonStyle.primary)
+        super().__init__(label="Not quite…", style=discord.ButtonStyle.primary)
 
     async def callback(self, interaction):
         v = self.view
@@ -623,10 +623,10 @@ class HoldbackButton(discord.ui.Button):
 
 
 class HoldbackModal(discord.ui.Modal):
-    """Who held it back (yourself included), why, and an optional note. Organizers see it without the reporter's name."""
+    """Who fell short (yourself included), why, and an optional note. Organizers see it without the reporter's name."""
 
     def __init__(self, view, ctx, party_id, user_id):
-        super().__init__(title="Who held the party back?")
+        super().__init__(title="What fell short?")
         self.view, self.ctx, self.party_id, self.user_id = view, ctx, party_id, str(user_id)
         members = ctx.db.party_members(party_id)[:25]
         before = ctx.db.holdbacks_by(party_id, user_id)
@@ -645,7 +645,7 @@ class HoldbackModal(discord.ui.Modal):
         self.note = discord.ui.TextInput(style=discord.TextStyle.paragraph, required=False, max_length=MAX_NOTE,
                                          default=(before[-1]["note"] if before else None) or None,
                                          placeholder="Anything organizers should know?")
-        self.add_item(discord.ui.Label(text="Who?", component=self.players))
+        self.add_item(discord.ui.Label(text="Who fell short?", component=self.players))
         self.add_item(discord.ui.Label(text="Why?", component=self.reason,
                                        description="One reason per submit. Submit again for another reason."))
         self.add_item(discord.ui.Label(text="Details (optional)", component=self.note))

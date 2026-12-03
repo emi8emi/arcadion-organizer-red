@@ -1,4 +1,4 @@
-"""Organizer review of "held the party back" reports: who was named for what, and dismissing a report that looks
+"""Organizer review of "fell short of expectations" reports: who was named for what, and dismissing a report that looks
 like misuse. Reporters are never shown. A dismissed report stays on record but no longer counts towards scores or
 support suggestions; it can be restored."""
 import logging
@@ -89,8 +89,8 @@ class ReviewView(discord.ui.View):
     def text(self):
         who = f" about {_name(self.ctx, self.target)}" if self.target else ""
         if not self.rows:
-            return f"No held-back reports{who} in the last {self.ctx.cfg['vote_expiry_days']} days."
-        lines = [f"**Held-back reports{who}**, newest first. Reporters are not shown. Pick one to dismiss it "
+            return f"No expectation reports{who} in the last {self.ctx.cfg['vote_expiry_days']} days."
+        lines = [f"**Expectation reports{who}**, newest first. Reporters are not shown. Pick one to dismiss it "
                  "if it looks like misuse (it stops counting, and you can restore it)."]
         lines += [report_line(self.ctx, r, i) for i, r in enumerate(self.rows, 1)]
         if len(report_rows(self.ctx, self.target)) > MAX_ROWS:

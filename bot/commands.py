@@ -129,7 +129,7 @@ class VotesGroup(app_commands.Group):
 
 class FeedbackGroup(app_commands.Group):
     def __init__(self, ctx):
-        super().__init__(name="feedback", description="Organizers: reports of who held a party back", guild_only=True)
+        super().__init__(name="feedback", description="Organizers: reports of who fell short of a party's expectations", guild_only=True)
         self.ctx = ctx
 
     @app_commands.command(name="summary", description="Who was named as holding a party back, per player (no reporter names)")
