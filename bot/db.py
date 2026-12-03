@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 14
+REQUIRED_SCHEMA_VERSION = 15
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -858,6 +858,20 @@ class DB:
             "INSERT INTO party_wrapups (party_id, reporter_id, nobody, created_utc) VALUES (?, ?, ?, ?) "
             "ON CONFLICT (party_id, reporter_id) DO UPDATE SET nobody = EXCLUDED.nobody, created_utc = EXCLUDED.created_utc",
             (party_id, str(reporter_id), bool(nobody), iso(now)))
+
+    def set_reached_target(self, party, reporter_id, reached, now):
+        """This player's answer to "did the party reach its target?" (kept apart from the held-back answer)."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO party_wrapups (party_id, reporter_id, nobody, reached_target, created_utc) "
+                "VALUES (?, ?, NULL, ?, ?) ON CONFLICT (party_id, reporter_id) DO UPDATE SET "
+                "reached_target = EXCLUDED.reached_target", (party["id"], str(reporter_id), bool(reached), iso(now)))
+
+    def reached_counts(self, party_id):
+        """(said yes, said no) to "did the party reach its target?"."""
+        rows = self.conn.execute("SELECT reached_target FROM party_wrapups WHERE party_id = ? AND reached_target IS NOT NULL",
+                                 (party_id,)).fetchall()
+        return sum(1 for r in rows if r["reached_target"]), sum(1 for r in rows if not r["reached_target"])
 
     def holdbacks_by(self, party_id, reporter_id):
         return self.conn.execute("SELECT * FROM party_holdbacks WHERE party_id = ? AND reporter_id = ? ORDER BY id",

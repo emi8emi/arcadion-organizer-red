@@ -332,3 +332,12 @@ def support_suggestions(db, cfg, now):
         if mine or len(others) >= need:
             out[t] = (len(others), mine)
     return out
+
+
+def submit_reached(ctx, reporter_id, party_id, reached):
+    """Save this player's answer to "did the party reach its target?". Returns (ok, message)."""
+    party, why = check_rater(ctx.db, ctx.cfg, ctx.now(), reporter_id, party_id)
+    if party is None:
+        return False, why
+    ctx.db.set_reached_target(party, reporter_id, bool(reached), ctx.now())
+    return True, ""

@@ -79,7 +79,7 @@ async def collect(ctx, run, day):
             issues = party_issues(ctx, party, members, slot, have, now, ok)
             ids = [m["discord_id"] for m in members]
             rows.append({"slot": slot, "party": party, "members": members, "have": have, "issues": issues,
-                         "pf": ctx.db.party_pf(party["id"]),
+                         "pf": ctx.db.party_pf(party["id"]), "reached": ctx.db.reached_counts(party["id"]),
                          "level": max((lvl for lvl, _ in issues), default=0),
                          "counts": cf.counts(ctx.db, slot["id"], ids),
                          "url": (f"https://discord.com/channels/{run['guild_id']}/{slot['thread_id']}"
@@ -127,6 +127,9 @@ def detail_text(run, row):
         lines.append(f"{MARKS[have['status'] if have else None]} <@{m['discord_id']}> {role_label(m['role'])}"
                      + (f" · {cf.cancel_label(have['reason_code'], have['reason_text'])}"
                         if have and have["status"] == "declined" else ""))
+    yes, no = row.get("reached", (0, 0))
+    if yes or no:
+        lines.append(f"🎯 Reached the target: {yes} yes, {no} no (players' answers)")
     lines += [f"🎮 Party Finder · {role_label(x['role'])}" + (f" · {x['name']}" if x["name"] else "")
               for x in row.get("pf", [])]
     lines += [f"{DOT[lvl]} {text}" for lvl, text in sorted(row["issues"], reverse=True)]

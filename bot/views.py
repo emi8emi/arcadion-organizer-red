@@ -6,7 +6,8 @@ import discord
 from . import characters as ch
 from .config import ROLES, role_label
 from .db import parse_iso, split_roles
-from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_holdbacks, submit_nobody, time_reason)
+from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_holdbacks, submit_nobody, submit_reached,
+                    time_reason)
 from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
                        profile_text, signup_open, snapshot_note, tick_lines, validate_limits)
 
@@ -515,6 +516,8 @@ class RateView(discord.ui.View):
         self.clear_items()
         self.add_item(NobodyButton())
         self.add_item(HoldbackButton())
+        self.add_item(ReachedButton(True))
+        self.add_item(ReachedButton(False))
 
     def confirm_replace(self, n):
         self.clear_items()
@@ -534,14 +537,18 @@ class RateView(discord.ui.View):
         db = self.ctx.db
         lines = [f"**Did anyone hold the party back?** {self.title}",
                  "Tap **No, all good** if not. Otherwise say who and why: not ready, tired, late, needed more helpers, "
-                 "early wipes. You can name yourself too. Only organizers see answers, and never your name."]
+                 "early wipes. You can name yourself too. Also tell us whether the party reached its target. "
+                 "Only organizers see answers, and never your name."]
         mine = db.holdbacks_by(self.party_id, self.user_id)
         if mine:
             lines.append("Your answer: " + "; ".join(
                 f"<@{r['target_id']}> ({'you' if r['target_id'] == self.user_id else 'them'}) · "
                 f"{HOLDBACK_REASONS[r['reason']][0]}" for r in mine))
-        elif db.wrapup(self.party_id, self.user_id):
+        w = db.wrapup(self.party_id, self.user_id)
+        if not mine and w and w["nobody"]:
             lines.append("Your answer: nobody held it back (you can still change it)")
+        if w and w["reached_target"] is not None:
+            lines.append("Reached the target: " + ("yes 🎯" if w["reached_target"] else "no"))
         if self.notice:
             lines.append(self.notice)
         return "\n".join(lines)[:1990]
@@ -586,6 +593,19 @@ class KeepReportsButton(discord.ui.Button):
         v = self.view
         v.reset_buttons()
         v.notice = "Kept your reports. Nothing changed."
+        await v.redraw(interaction)
+
+
+class ReachedButton(discord.ui.Button):
+    def __init__(self, reached):
+        super().__init__(label="We reached the target" if reached else "We didn't reach the target",
+                         style=discord.ButtonStyle.secondary, row=1)
+        self.reached = reached
+
+    async def callback(self, interaction):
+        v = self.view
+        ok, why = submit_reached(v.ctx, v.user_id, v.party_id, self.reached)
+        v.notice = "✅ Saved." if ok else f"⚠ {why} Nothing was saved."
         await v.redraw(interaction)
 
 

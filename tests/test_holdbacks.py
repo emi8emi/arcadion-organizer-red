@@ -4,7 +4,7 @@ from datetime import timedelta
 from bot import handlers, hub, scores
 from bot.holdbacks import ReviewView
 from bot.views import HoldbackModal, open_rating
-from bot.votes import (holdback_counts, holdback_penalties, submit_holdbacks, submit_nobody, support_suggestions,
+from bot.votes import (holdback_counts, holdback_penalties, submit_holdbacks, submit_nobody, submit_reached, support_suggestions,
                        votes_for_export)
 from conftest import NOW, organizer, player, run_async
 from test_votes import ENDED, at, two_parties
@@ -79,7 +79,7 @@ def test_the_prompt_view_and_modal(ctx, make_run, clock):
         sure = player(1)
         await view.children[0].callback(sure)
         assert "✅ Saved: nobody held the party back" in sure.response.edits[-1]["content"]
-        assert [c.label for c in view.children] == ["No, all good", "Yes, someone did…"]
+        assert [c.label for c in view.children][:2] == ["No, all good", "Yes, someone did…"]
         first = player(3)                                                         # no reports yet: saved straight away
         await open_rating(ctx, first, pa)
         v3 = first.response.sent[0]["view"]
@@ -181,3 +181,51 @@ def test_the_hub_suggests_a_support_flag_after_enough_reports(ctx, make_run, clo
     ctx.db.set_support_need(run["fight_id"], "2", 1, False, "99", clock["now"])      # already flagged: not suggested again
     text = "\n".join(hub.support_suggestion_lines(ctx, run))
     assert "<@2>" not in text and "<@4>" in text
+
+
+def test_the_target_question_is_saved_apart_from_the_held_back_answer(ctx, make_run, clock):
+    from bot.dashboard import detail_text
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+
+    async def scenario():
+        it = player(1)
+        await open_rating(ctx, it, pa)
+        view = it.response.sent[0]["view"]
+        labels = [c.label for c in view.children]
+        assert labels == ["No, all good", "Yes, someone did…", "We reached the target", "We didn't reach the target"]
+        yes = player(1)
+        await view.children[2].callback(yes)
+        assert "✅ Saved." in yes.response.edits[-1]["content"] and "Reached the target: yes" in yes.response.edits[-1]["content"]
+        assert ctx.db.wrapup(pa, 1)["nobody"] is None                          # the other question is still open
+        await view.children[3].callback(player(1))                             # changing the answer replaces it
+        await view.children[1].callback(player(1))
+        other = player(3)
+        await open_rating(ctx, other, pa)
+        await other.response.sent[0]["view"].children[2].callback(player(3))
+    run_async(scenario())
+    assert ctx.db.reached_counts(pa) == (1, 1)
+    send(ctx, 1, pa, [2], "tired")                                             # a held-back answer keeps the target one
+    assert ctx.db.wrapup(pa, 1)["reached_target"] is False and ctx.db.wrapup(pa, 1)["nobody"] is False
+    at(clock, "2026-11-20T00:00")
+    assert submit_reached(ctx, 1, pa, True)[0] is False
+
+
+def test_the_review_can_flag_a_player_for_support_after_the_organizer_decides(ctx, make_run, clock):
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    send(ctx, 1, pa, [2], "needed_helpers")
+
+    async def scenario():
+        o = organizer()
+        await handlers.feedback_player(ctx, o, type("M", (), {"id": 2})())
+        view = o.response.sent[0]["view"]
+        flag = view.children[-1]
+        assert flag.label == "Flag as needing support" and not flag.disabled
+        await flag.callback(organizer())
+        assert view.children[-1].label == "Already flagged for support" and view.children[-1].disabled
+        everyone = organizer()
+        await handlers.feedback_player(ctx, everyone, None)
+        assert all(getattr(c, "label", "") != "Flag as needing support" for c in everyone.response.sent[0]["view"].children)
+    run_async(scenario())
+    assert ctx.db.support_needs(run["fight_id"])["2"] == {"helpers": 1, "required": False}

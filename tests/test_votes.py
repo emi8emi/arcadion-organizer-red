@@ -286,7 +286,8 @@ def test_pressing_the_thread_button_opens_a_private_rating_view(ctx, make_run, c
     sent = it.response.sent[0]
     assert sent["ephemeral"] is True and isinstance(sent["view"], RateView)
     assert "Did anyone hold the party back?" in sent["content"]
-    assert [c.label for c in sent["view"].children] == ["No, all good", "Yes, someone did…"]
+    assert [c.label for c in sent["view"].children] == [
+        "No, all good", "Yes, someone did…", "We reached the target", "We didn't reach the target"]
     assert "You were not in that party." in pressed(ctx, 9, pa).text
     assert "not ended" in pressed(ctx, 9, pb).text
     at(clock, "2026-11-20T00:00")

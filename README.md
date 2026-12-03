@@ -331,11 +331,13 @@ the database for pair-compatibility work later, but nobody is asked for them and
   did…**, a form: who (any member, yourself included), why (not ready / didn't know the fight, tired or not focused,
   late, left early or no-show, needed more helpers, caused a lot of early wipes, something else) and optional details.
   Naming a player again replaces your earlier report on them; one reason per submit. "No" removes your reports for the party.
+* **Party result:** the same message has **We reached the target** / **We didn't reach the target**, saved apart from the
+  held-back answer (migration 0015). The dashboard's party page shows the counts. Later FFLogs will record the real result.
 * **Storage (migration 0014):** `party_holdbacks` (one row per reporter, player and reason; kept when the party is
   deleted, with the reporter's name, which only the database holds) and `party_wrapups` (who answered, yes or no).
 * **Organizers:** `/feedback summary` shows per player how many different players named them for each reason and
   whether they said so themselves. `/feedback player [player]` lists the reports with their notes, never the reporter,
-  and lets you **Dismiss** one that looks like misuse (it stops counting everywhere but stays on record; **Restore** undoes it).
+  and lets you **Flag as needing support** (the organizer's decision; reports only suggest it) or **Dismiss** one that looks like misuse (it stops counting everywhere but stays on record; **Restore** undoes it).
   The `/run hub` overview adds "💡 Consider flagging <player> as needing support" when `holdback_suggest_reporters` (2)
   different players named them for not ready / needed more helpers / early wipes, or they said so themselves, and they are not flagged yet.
 * **Scores (`bot/scores.py`):** reports lower the player's score towards the solver, only reports from *other* players
