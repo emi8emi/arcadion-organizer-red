@@ -616,11 +616,17 @@ class FilterModal(discord.ui.Modal):
             discord.SelectOption(label="Ticked this slot, or on its standby", value="slot", default=view.f_scope == "slot"),
             discord.SelectOption(label="Anyone who signed up for the event", value="run", default=view.f_scope == "run")])
         state = party_edit.load(view.ctx, view.slot_id)
-        self.party = discord.ui.Select(options=[discord.SelectOption(label="Any party", value=ANY,
-                                                                     default=view.f_party is None)]
-                                       + [discord.SelectOption(label=f"Party {st['index'] + 1}", value=str(pid),
-                                                               default=view.f_party == pid)
-                                          for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])][:24])
+        ordered = sorted(state.items(), key=lambda kv: kv[1]["index"])
+        self.by_number = len(ordered) > 24                  # a dropdown holds 25 options: past that, type the number
+        if self.by_number:
+            now = state.get(view.f_party)
+            self.party = discord.ui.TextInput(required=False, max_length=3, placeholder=f"1 to {len(ordered)}, empty = any",
+                                              default=str(now["index"] + 1) if now else None)
+        else:
+            self.party = discord.ui.Select(options=[discord.SelectOption(label="Any party", value=ANY,
+                                                                         default=view.f_party is None)]
+                                           + [discord.SelectOption(label=f"Party {st['index'] + 1}", value=str(pid),
+                                                                   default=view.f_party == pid) for pid, st in ordered])
         for text, comp in (("Role", self.role), ("Prog at least", self.lo), ("Prog at most", self.hi),
                            ("Party (for lists of seated players)", self.party), ("Who to list", self.scope)):
             self.add_item(discord.ui.Label(text=text, component=comp))
@@ -632,14 +638,21 @@ class FilterModal(discord.ui.Modal):
         lo, hi = one(self.lo, v.f_min), one(self.hi, v.f_max)
         v.f_min = None if lo is None else int(lo)
         v.f_max = None if hi is None else int(hi)
-        pick = one(self.party, None if v.f_party is None else str(v.f_party))
-        v.f_party = None if pick is None else int(pick)
+        notice = ""
+        if self.by_number:
+            typed = (self.party.value or "").strip()
+            by_index = {st["index"] + 1: pid for pid, st in party_edit.load(v.ctx, v.slot_id).items()}
+            v.f_party = by_index.get(int(typed)) if typed.isdigit() else None
+            if typed and v.f_party is None:
+                notice = f"⚠ There is no party {typed}, so the party filter was cleared. "
+        else:
+            pick = one(self.party, None if v.f_party is None else str(v.f_party))
+            v.f_party = None if pick is None else int(pick)
         if self.scope.values:
             v.f_scope = self.scope.values[0]
-        notice = ""
         if v.f_min is not None and v.f_max is not None and v.f_min > v.f_max:
             v.f_min = v.f_max = None
-            notice = "⚠ 'At least' was above 'at most', so the prog filter was cleared."
+            notice += "⚠ 'At least' was above 'at most', so the prog filter was cleared."
         v.object, v.page = None, 0
         await v.redraw(interaction, notice)
 

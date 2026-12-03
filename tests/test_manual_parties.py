@@ -217,3 +217,22 @@ def test_the_party_filter_narrows_the_lists_of_seated_players(ctx, make_run, clo
     view.f_role, view.f_party = None, None
     view.refresh()
     assert {o.value for o in view.subject_select.options} == everyone
+
+
+def test_with_more_than_24_parties_the_party_filter_is_typed(ctx, make_run, clock):
+    run, slot, chan = setup(ctx, make_run)
+    view = editor(ctx, slot)
+    for _ in range(26):
+        ctx.db.create_manual_party(slot, "500", ctx.now(), 2)
+    modal = slot_editor.FilterModal(view)
+    assert modal.by_number and not hasattr(modal.party, "options")
+    modal.role._values, modal.lo._values, modal.hi._values, modal.scope._values = ["-"], ["-"], ["-"], ["slot"]
+    modal.party._value = "26"
+    run_async(modal.on_submit(organizer(user_id=500)))
+    assert view.f_party == ctx.db.parties_of_slot(slot)[25]["id"] and view.filter_text() == "Party 26"
+    modal = slot_editor.FilterModal(view)
+    assert modal.party.default == "26"
+    modal.role._values, modal.lo._values, modal.hi._values, modal.scope._values = ["-"], ["-"], ["-"], ["slot"]
+    modal.party._value = "99"
+    run_async(modal.on_submit(organizer(user_id=500)))
+    assert view.f_party is None and "There is no party 99" in view.notice
