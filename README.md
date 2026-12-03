@@ -388,7 +388,7 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   helpers who lack the helper role and counts role holders who were not granted by hand.
 * **Manual parties**: in the slot editor, **New party…** creates an empty approved party in any slot (it is posted
   to the slot's thread) and **Delete a party** removes any approved party: an empty one at once, one with players after you give a reason (they are taken out with the usual notice, and the notice's button keeps working after the party is gone). Fill a new party with *Add a player*.
-  **Filter players…** narrows the pickers by role and prog range, and can list everyone who signed up for the event
+  **Filter players…** narrows the pickers by role, prog range and party (the party filter applies to the lists of seated players), and can list everyone who signed up for the event
   instead of only who ticked the slot.
 * **Edit composition** (organizers): opens a slot editor showing every party of the slot and the standby list.
   Pick an action, the player and the target, press **Stage**; nothing changes until **Apply**. Actions: swap a

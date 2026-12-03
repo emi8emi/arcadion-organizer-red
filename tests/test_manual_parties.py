@@ -196,3 +196,24 @@ def test_a_player_picked_with_someone_else_is_not_listed_twice(ctx, make_run, cl
     view.refresh()
     values = [o.value for o in view.object_select.options]
     assert len(values) == len(set(values)) and "5" in values
+
+
+def test_the_party_filter_narrows_the_lists_of_seated_players(ctx, make_run, clock):
+    from test_party_edit import two_parties
+    run, slot, parties, thread, chan = two_parties(ctx, make_run)
+    view = editor(ctx, slot)
+    pick(view, view.action_select, "remove")
+    everyone = {o.value for o in view.subject_select.options}
+    assert everyone == {str(n) for n in range(1, 17)}
+    modal = slot_editor.FilterModal(view)
+    modal.role._values, modal.lo._values, modal.hi._values = ["-"], ["-"], ["-"]
+    modal.party._values, modal.scope._values = [str(parties[1])], ["slot"]
+    run_async(modal.on_submit(organizer(user_id=500)))
+    assert view.f_party == parties[1] and "Party 2" in view.render()
+    assert {o.value for o in view.subject_select.options} == {str(n) for n in range(9, 17)}
+    view.f_role = "main_tank"                                                      # party and role together
+    view.refresh()
+    assert len(view.subject_select.options) == 1
+    view.f_role, view.f_party = None, None
+    view.refresh()
+    assert {o.value for o in view.subject_select.options} == everyone

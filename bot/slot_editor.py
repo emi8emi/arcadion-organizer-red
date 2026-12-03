@@ -47,6 +47,7 @@ class SlotEditView(discord.ui.View):
         self.reason_code = "no_show"
         self.anyone = None                                  # (discord_id, display name) picked with "Someone else"
         self.f_role, self.f_min, self.f_max, self.f_scope = None, None, None, "slot"   # who the pickers list
+        self.f_party = None                                 # only the players of this party (id) in the member lists
         self.role_pick = None                               # role the next swap/add puts the player in (None = automatic)
         self.page, self.pages = 0, 1                        # Discord lists hold 25 options: the button turns pages
         self.action_select = ActionSelect()
@@ -62,10 +63,23 @@ class SlotEditView(discord.ui.View):
     def preview(self):
         return party_edit.plan(self.ctx, self.slot_id, self.ops)
 
-    def members(self, state):
-        """[(party_id, discord_id, role)] of a plan state, in party order."""
-        return [(pid, did, m["role"]) for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])
-                for did, m in st["members"].items()]
+    def members(self, state, filtered=False):
+        """[(party_id, discord_id, role)] of a plan state, in party order. With `filtered`, only those the filters
+        let through (party, seat role, prog of the player); whoever is already picked always stays listed."""
+        out = [(pid, did, m["role"]) for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])
+               for did, m in st["members"].items()]
+        if not filtered:
+            return out
+        keep = []
+        for pid, did, role in out:
+            row = self.ctx.db.get_player(did)
+            prog = row["prog_index"] if row else None
+            ok = ((self.f_party is None or pid == self.f_party) and (not self.f_role or role == self.f_role)
+                  and (self.f_min is None or (prog is not None and prog >= self.f_min))
+                  and (self.f_max is None or (prog is not None and prog <= self.f_max)))
+            if ok or did in (self.subject, self.object):
+                keep.append((pid, did, role))
+        return keep
 
     def standby(self):
         db = self.ctx.db
@@ -109,6 +123,9 @@ class SlotEditView(discord.ui.View):
             bits.append(f"prog ≥ {self.f_min}")
         if self.f_max is not None:
             bits.append(f"prog ≤ {self.f_max}")
+        if self.f_party is not None:
+            st = party_edit.load(self.ctx, self.slot_id).get(self.f_party)
+            bits.append(f"Party {st['index'] + 1}" if st else "a deleted party")
         if self.f_scope == "run":
             bits.append("whole event")
         return ", ".join(bits)
@@ -133,7 +150,7 @@ class SlotEditView(discord.ui.View):
             return options[at * size:(at + 1) * size]
 
         who = paged([discord.SelectOption(label=f"{label(p)} · {name(d)} · {role_label(r)}"[:100], value=d,
-                                          default=d == self.subject) for p, d, r in self.members(state)])
+                                          default=d == self.subject) for p, d, r in self.members(state, True)])
         if a == "delete_party":
             who = paged([discord.SelectOption(label=f"{label(pid)} · {party_edit.seats(st)} player(s)", value=str(pid),
                                               default=str(pid) == self.subject)
@@ -168,7 +185,7 @@ class SlotEditView(discord.ui.View):
             mine = party_of(state, self.subject)
             obj = paged([discord.SelectOption(label=f"{label(p)} · {name(d)} · {role_label(r)}"[:100], value=d,
                                               default=d == self.object)
-                         for p, d, r in self.members(state) if p != mine])
+                         for p, d, r in self.members(state, True) if p != mine])
             hint = "Trade with whom?"
         elif a in ("role", "pf_add"):
             obj = [discord.SelectOption(label=role_label(r), value=r, default=r == self.object) for r in ROLES]
@@ -213,6 +230,8 @@ class SlotEditView(discord.ui.View):
             lines.append("Role they sit: " + (f"**{role_label(self.role_pick)}**" if self.role_pick else
                                               "automatic (swap keeps the role of who leaves; add takes the first role "
                                               "the party is short of). Press Role… to choose."))
+        if self.filter_text() and self.action not in ("swap", "add"):
+            lines.append(f"**Filter: {self.filter_text()}** (the lists below only show these players)")
         if self.action in ("swap", "add") and (self.filter_text() or self.f_scope == "run"):
             cand = self.candidates()
             shown = ", ".join(f"{name_of(db, d)} ({g if g is not None else '?'}"
@@ -596,8 +615,14 @@ class FilterModal(discord.ui.Modal):
         self.scope = discord.ui.Select(options=[
             discord.SelectOption(label="Ticked this slot, or on its standby", value="slot", default=view.f_scope == "slot"),
             discord.SelectOption(label="Anyone who signed up for the event", value="run", default=view.f_scope == "run")])
+        state = party_edit.load(view.ctx, view.slot_id)
+        self.party = discord.ui.Select(options=[discord.SelectOption(label="Any party", value=ANY,
+                                                                     default=view.f_party is None)]
+                                       + [discord.SelectOption(label=f"Party {st['index'] + 1}", value=str(pid),
+                                                               default=view.f_party == pid)
+                                          for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])][:24])
         for text, comp in (("Role", self.role), ("Prog at least", self.lo), ("Prog at most", self.hi),
-                           ("Who to list", self.scope)):
+                           ("Party (for lists of seated players)", self.party), ("Who to list", self.scope)):
             self.add_item(discord.ui.Label(text=text, component=comp))
 
     async def on_submit(self, interaction):
@@ -607,6 +632,8 @@ class FilterModal(discord.ui.Modal):
         lo, hi = one(self.lo, v.f_min), one(self.hi, v.f_max)
         v.f_min = None if lo is None else int(lo)
         v.f_max = None if hi is None else int(hi)
+        pick = one(self.party, None if v.f_party is None else str(v.f_party))
+        v.f_party = None if pick is None else int(pick)
         if self.scope.values:
             v.f_scope = self.scope.values[0]
         notice = ""
