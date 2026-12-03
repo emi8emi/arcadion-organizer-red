@@ -311,7 +311,7 @@ class DoneButton(discord.ui.Button):
                         blocking + other)
         if blocking:
             done = ("\n\n⚠ **You are NOT signed up yet:** " + " and ".join(blocking) + ". "
-                    "Nothing is lost, but you cannot be put in a party until this is fixed. Run /availability to continue.")
+                    "You cannot be put in a party until this is fixed. Run /availability to fix it.")
             if other:
                 done += "\n⚠ Also: " + ", ".join(other) + "."
         elif other:
