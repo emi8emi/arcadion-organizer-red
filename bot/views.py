@@ -509,8 +509,26 @@ class RateView(discord.ui.View):
         self.ctx, self.party_id, self.user_id = ctx, party_id, str(user_id)
         self.notice = ""
         self.title = party_title(ctx.db.party(party_id))
+        self.reset_buttons()
+
+    def reset_buttons(self):
+        self.clear_items()
         self.add_item(NobodyButton())
         self.add_item(HoldbackButton())
+
+    def confirm_replace(self, n):
+        self.clear_items()
+        self.add_item(ReplaceReportsButton())
+        self.add_item(KeepReportsButton())
+        self.notice = (f"⚠ You already named {n} report(s) for this party. Answering **No, all good** removes them. "
+                       "Replace them?")
+
+    async def save_nobody(self, interaction):
+        ok, why = submit_nobody(self.ctx, self.user_id, self.party_id)
+        self.reset_buttons()
+        self.notice = ("✅ Saved: nobody held the party back. Thanks! You can still change your answer."
+                       if ok else f"⚠ {why} Nothing was saved.")
+        await self.redraw(interaction)
 
     def render(self):
         db = self.ctx.db
@@ -541,8 +559,33 @@ class NobodyButton(discord.ui.Button):
 
     async def callback(self, interaction):
         v = self.view
-        ok, why = submit_nobody(v.ctx, v.user_id, v.party_id)
-        v.notice = "" if ok else f"⚠ {why} Nothing was saved."
+        _, why = check_rater(v.ctx.db, v.ctx.cfg, v.ctx.now(), v.user_id, v.party_id)
+        if why:
+            v.notice = f"⚠ {why} Nothing was saved."
+            return await v.redraw(interaction)
+        earlier = v.ctx.db.holdbacks_by(v.party_id, v.user_id)
+        if earlier:                                     # reports exist: ask before throwing them away
+            v.confirm_replace(len(earlier))
+            return await v.redraw(interaction)
+        await v.save_nobody(interaction)
+
+
+class ReplaceReportsButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Yes, replace my reports", style=discord.ButtonStyle.danger)
+
+    async def callback(self, interaction):
+        await self.view.save_nobody(interaction)
+
+
+class KeepReportsButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Keep my reports", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction):
+        v = self.view
+        v.reset_buttons()
+        v.notice = "Kept your reports. Nothing changed."
         await v.redraw(interaction)
 
 

@@ -69,8 +69,23 @@ def test_the_prompt_view_and_modal(ctx, make_run, clock):
         await view.children[1].callback(again)
         assert sorted(o.value for o in again.response.modals[0].players.options if o.default) == ["1", "2"]
         no = player(1)
-        await view.children[0].callback(no)
-        assert "nobody held it back" in no.response.edits[-1]["content"]
+        await view.children[0].callback(no)                                       # reports exist: asks first
+        assert "Replace them?" in no.response.edits[-1]["content"] and ctx.db.holdbacks_by(pa, 1)
+        assert [c.label for c in view.children] == ["Yes, replace my reports", "Keep my reports"]
+        keep = player(1)
+        await view.children[1].callback(keep)
+        assert "Kept your reports" in keep.response.edits[-1]["content"] and ctx.db.holdbacks_by(pa, 1)
+        await view.children[0].callback(player(1))
+        sure = player(1)
+        await view.children[0].callback(sure)
+        assert "✅ Saved: nobody held the party back" in sure.response.edits[-1]["content"]
+        assert [c.label for c in view.children] == ["No, all good", "Yes, someone did…"]
+        first = player(3)                                                         # no reports yet: saved straight away
+        await open_rating(ctx, first, pa)
+        v3 = first.response.sent[0]["view"]
+        done = player(3)
+        await v3.children[0].callback(done)
+        assert "✅ Saved" in done.response.edits[-1]["content"] and ctx.db.wrapup(pa, 3)["nobody"]
         assert await view.interaction_check(player(2)) is False
     run_async(scenario())
     assert ctx.db.holdbacks_by(pa, 1) == [] and ctx.db.wrapup(pa, 1)["nobody"]
