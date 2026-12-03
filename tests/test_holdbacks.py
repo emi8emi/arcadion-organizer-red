@@ -1,0 +1,168 @@
+"""Held-back reports: who may send them, the private prompt, organizer review and dismissal, scores, suggestions."""
+from datetime import timedelta
+
+from bot import handlers, hub, scores
+from bot.holdbacks import ReviewView
+from bot.views import HoldbackModal, open_rating
+from bot.votes import (holdback_counts, holdback_penalties, submit_holdbacks, submit_nobody, support_suggestions,
+                       votes_for_export)
+from conftest import NOW, organizer, player, run_async
+from test_votes import ENDED, at, two_parties
+
+
+def send(ctx, reporter, party, targets, reason, note=""):
+    return submit_holdbacks(ctx, reporter, party, targets, reason, note)
+
+
+def test_a_report_names_party_members_including_yourself_and_replaces_the_earlier_one(ctx, make_run, clock):
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    assert send(ctx, 1, pa, [2, 3], "not_ready", " new to it ") == (True, "")
+    assert send(ctx, 1, pa, [1], "tired") == (True, "")                       # naming yourself is fine
+    rows = ctx.db.holdbacks_by(pa, 1)
+    assert [(r["target_id"], r["reason"], r["note"]) for r in rows] == [
+        ("2", "not_ready", "new to it"), ("3", "not_ready", "new to it"), ("1", "tired", "")]
+    assert send(ctx, 1, pa, [2], "needed_helpers") == (True, "")              # the same player again replaces
+    assert sorted((r["target_id"], r["reason"]) for r in ctx.db.holdbacks_by(pa, 1)) == [
+        ("1", "tired"), ("2", "needed_helpers"), ("3", "not_ready")]
+    assert "not in your party" in send(ctx, 1, pa, [9], "tired")[1]
+    assert "not in that party" in send(ctx, 9, pa, [2], "tired")[1]
+    assert "Pick what" in send(ctx, 1, pa, [2], "rude")[1]
+    assert "Pick who" in send(ctx, 1, pa, [], "tired")[1]
+    at(clock, "2026-11-20T00:00")
+    assert "window closed" in send(ctx, 1, pa, [2], "tired")[1]
+    assert len(ctx.db.holdbacks_by(pa, 1)) == 3
+
+
+def test_nobody_clears_the_reporters_reports_and_records_the_answer(ctx, make_run, clock):
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    send(ctx, 1, pa, [2], "tired")
+    send(ctx, 3, pa, [2], "tired")
+    assert submit_nobody(ctx, 1, pa) == (True, "")
+    assert ctx.db.holdbacks_by(pa, 1) == [] and ctx.db.wrapup(pa, 1)["nobody"] is True
+    assert len(ctx.db.holdbacks_by(pa, 3)) == 1                              # others untouched
+    send(ctx, 1, pa, [2], "tired")                                           # answering yes later flips it back
+    assert ctx.db.wrapup(pa, 1)["nobody"] is False
+    assert "not in that party" in submit_nobody(ctx, 9, pa)[1]
+
+
+def test_the_prompt_view_and_modal(ctx, make_run, clock):
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+
+    async def scenario():
+        it = player(1)
+        await open_rating(ctx, it, pa)
+        view = it.response.sent[0]["view"]
+        assert "Did anyone hold the party back?" in it.text
+        yes = player(1)
+        await view.children[1].callback(yes)
+        [modal] = yes.response.modals
+        assert isinstance(modal, HoldbackModal) and len(modal.children) == 3
+        assert len(modal.players.options) == 8 and "(you)" in [o.label for o in modal.players.options if o.value == "1"][0]
+        modal.players._values, modal.reason._values, modal.note._value = ["2", "1"], ["tired"], "long day"
+        sub = player(1)
+        await modal.on_submit(sub)
+        assert "Thanks" in sub.text
+        again = player(1)
+        await view.children[1].callback(again)
+        assert sorted(o.value for o in again.response.modals[0].players.options if o.default) == ["1", "2"]
+        no = player(1)
+        await view.children[0].callback(no)
+        assert "nobody held it back" in no.response.edits[-1]["content"]
+        assert await view.interaction_check(player(2)) is False
+    run_async(scenario())
+    assert ctx.db.holdbacks_by(pa, 1) == [] and ctx.db.wrapup(pa, 1)["nobody"]
+
+
+def test_scores_need_several_other_players_and_ignore_self_reports_and_dismissed_ones(ctx, make_run, clock):
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    now = clock["now"]
+    send(ctx, 2, pa, [2], "not_ready")                                        # self report: never counts against you
+    send(ctx, 1, pa, [2], "not_ready")
+    assert holdback_penalties(ctx.db, ctx.cfg, now) == {}                     # only one other reporter so far
+    send(ctx, 3, pa, [2], "not_ready")
+    assert holdback_penalties(ctx.db, ctx.cfg, now)["2"]["skill"] == 0.2
+    send(ctx, 4, pa, [2], "tired")
+    send(ctx, 5, pa, [2], "late_noshow")
+    pen = holdback_penalties(ctx.db, ctx.cfg, now)["2"]
+    assert pen["skill"] == 0.2 and pen["consistency"] == 0.03 and pen["reliability"] == 0.1
+    got = scores.for_players(ctx.db, ["2", "1"], ctx.cfg, now)
+    assert got["2"]["skill"] == 0.3 and got["1"] == scores.neutral() | {"reliability": got["1"]["reliability"]}
+    assert scores.for_players(ctx.db, ["2"])["2"]["skill"] == 0.5             # no cfg: untouched
+    [row] = [r for r in ctx.db.holdback_rows(now) if r["reporter_id"] == "1"]
+    ctx.db.dismiss_holdback(row["id"], 99, now)
+    assert holdback_penalties(ctx.db, ctx.cfg, now)["2"]["skill"] == 0.1 or "skill" not in holdback_penalties(ctx.db, ctx.cfg, now)["2"]
+    ctx.db.restore_holdback(row["id"])
+    assert holdback_penalties(ctx.db, ctx.cfg, now)["2"]["skill"] == 0.2
+    later = now + timedelta(days=45)                                          # linear fade over 90 days
+    assert holdback_penalties(ctx.db, ctx.cfg, later)["2"]["skill"] == 0.1
+    assert holdback_penalties(ctx.db, ctx.cfg, now + timedelta(days=91)) == {}
+
+
+def test_old_ratings_are_not_exported_unless_switched_on(ctx, make_run, clock):
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    from bot.votes import submit_feedback
+    submit_feedback(ctx, 1, pa, [2], "toxic")
+    ids = [str(i) for i in range(1, 9)]
+    assert votes_for_export(ctx.db, ctx.cfg, ids, clock["now"]) == []
+    ctx.cfg["export_votes"] = True
+    assert votes_for_export(ctx.db, ctx.cfg, ids, clock["now"]) != []
+
+
+def test_summary_and_review_never_show_reporters_and_dismissal_works(ctx, make_run, clock):
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    now = clock["now"]
+    for who in (1, 2, 3):
+        ctx.db.upsert_player(who, f"P{who}", now=NOW)
+    send(ctx, 1, pa, [2], "not_ready", "kept dying to the first mechanic")
+    send(ctx, 3, pa, [2], "not_ready")
+    send(ctx, 2, pa, [2], "needed_helpers", "I need a guide")
+    assert holdback_counts(ctx.db, ctx.cfg, now)["2"] == {"not_ready": {"others": 2, "self": False},
+                                                         "needed_helpers": {"others": 0, "self": True}}
+    it = organizer()
+    run_async(handlers.feedback_summary(ctx, it))
+    assert "**P2**" in it.text and "not ready (didn't know the fight) ×2" in it.text and "said by themselves" in it.text
+    assert "P1" not in it.text.replace("P2", "") and "P3" not in it.text
+
+    async def scenario():
+        o = organizer()
+        await handlers.feedback_player(ctx, o, type("M", (), {"id": 2})())
+        view = o.response.sent[0]["view"]
+        assert isinstance(view, ReviewView) and "kept dying" in o.text and "said it themselves" in o.text
+        assert "P1" not in o.text and "P3" not in o.text
+        pick = organizer()
+        view.children[0]._values = [str(view.rows[-1]["id"])]
+        await view.children[0].callback(pick)
+        await view.children[1].callback(organizer())                          # dismiss the selected one
+        assert sum(1 for r in ctx.db.holdback_rows(now)) == 2
+        assert "dismissed" in view.text()
+        await view.children[1].callback(organizer())                          # now "Restore"
+        assert sum(1 for r in ctx.db.holdback_rows(now)) == 3
+    run_async(scenario())
+    stranger = player(9)
+    run_async(handlers.feedback_player(ctx, stranger, None))
+    assert "organizer" in stranger.text.lower() and "kept dying" not in stranger.text
+
+
+def test_the_hub_suggests_a_support_flag_after_enough_reports(ctx, make_run, clock):
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    now = clock["now"]
+    send(ctx, 1, pa, [2], "needed_helpers")
+    assert support_suggestions(ctx.db, ctx.cfg, now) == {}
+    send(ctx, 3, pa, [2], "early_wipes")
+    assert support_suggestions(ctx.db, ctx.cfg, now) == {"2": (2, False)}
+    send(ctx, 4, pa, [4], "not_ready")                                       # one self report is enough
+    assert support_suggestions(ctx.db, ctx.cfg, now)["4"] == (0, True)
+    send(ctx, 5, pa, [6], "tired")                                           # tired is not a support reason
+    assert "6" not in support_suggestions(ctx.db, ctx.cfg, now)
+    text = "\n".join(hub.support_suggestion_lines(ctx, run))
+    assert "<@2>" in text and "<@4>" in text and "they said so themselves" in text
+    ctx.db.set_support_need(run["fight_id"], "2", 1, False, "99", clock["now"])      # already flagged: not suggested again
+    text = "\n".join(hub.support_suggestion_lines(ctx, run))
+    assert "<@2>" not in text and "<@4>" in text

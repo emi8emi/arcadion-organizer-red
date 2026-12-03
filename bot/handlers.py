@@ -27,8 +27,7 @@ from .solver_io import DraftError, build_signups, fingerprint, import_draft, is_
 from .posting import post_day_parties
 from .parties import apply_swap, plan_import
 from .views import AvailabilityView, RateListView, RunPickerView, double_booking_lines
-from .votes import (FEEDBACK_CATEGORIES, feedback_counts, party_rating_counts, rateable_parties, slot_end,
-                    summary_counts)
+from .votes import rateable_parties, slot_end, summary_counts
 
 MAX_DRAFT_BYTES = 2_000_000
 
@@ -586,11 +585,11 @@ async def rate(ctx, interaction):
     """Fallback for a lost thread message: the parties this player can still rate."""
     parties = rateable_parties(ctx, interaction.user.id)
     if not parties:
-        return await say(interaction, "You have no finished party to rate right now. Ratings open when a slot ends "
-                                      f"and close {ctx.cfg['vote_window_hours']} hours later.")
+        return await say(interaction, "You have no finished party to answer for right now. It opens when a slot ends "
+                                      f"and closes {ctx.cfg['vote_window_hours']} hours later.")
     view = RateListView(ctx, parties)
     note = "\n(Showing the 20 most recent.)" if len(parties) > 20 else ""
-    await interaction.response.send_message("Pick a party to rate. Only you can see your ratings." + note,
+    await interaction.response.send_message("Pick a party. Only you can see your answer." + note,
                                             view=view, ephemeral=True)
 
 
@@ -738,34 +737,14 @@ def _name(ctx, pid):
 
 
 async def feedback_summary(ctx, interaction):
-    """Organizers: per player, how the parties they were in were rated and who reported what. Never names a reporter."""
+    """Organizers: per player, how many different players said they held a party back, and why. Names no reporter."""
     if not await require_organizer(ctx, interaction):
         return
-    now, floor = ctx.now(), ctx.cfg["vote_floor"]
-    ratings = party_rating_counts(ctx.db, ctx.cfg, now)
-    reports, general = feedback_counts(ctx.db, ctx.cfg, now)
-    lines, hidden = [], 0
-    for pid in sorted(set(ratings) | set(reports), key=lambda p: _name(ctx, p).lower()):
-        parts = []
-        likes, dislikes = ratings.get(pid, (0, 0))
-        if likes + dislikes >= floor:
-            parts.append(f"parties 👍 {likes} / 👎 {dislikes}")
-        elif likes + dislikes:
-            hidden += 1
-        cats = reports.get(pid, {})
-        if cats:
-            parts.append("reports: " + ", ".join(f"{FEEDBACK_CATEGORIES[c][0].lower()} ×{n}" for c, n in
-                                                 sorted(cats.items(), key=lambda kv: -kv[1])))
-        if parts:
-            lines.append(f"**{_name(ctx, pid)}**: " + " · ".join(parts))
-    days = ctx.cfg["vote_expiry_days"]
-    head = (f"Party ratings and feedback from the last {days} days. Ratings of players in fewer than {floor} rated "
-            "parties are hidden. ×N is the number of different players who reported it; names of reporters are never shown. "
-            "Use /feedback player to read the notes.")
-    if general:
-        head += f"\n{general} report(s) named nobody: /feedback player without a player lists them."
-    if hidden:
-        lines.append(f"({hidden} more with fewer than {floor} ratings not shown)")
+    from . import holdbacks
+    lines = holdbacks.summary_lines(ctx)
+    head = (f"Held-back reports from the last {ctx.cfg['vote_expiry_days']} days. ×N is the number of different players "
+            "who named them; names of reporters are never shown. Use /feedback player to read the notes and dismiss "
+            "a report that looks like misuse.")
     if not lines:
         return await say(interaction, head + "\nNothing to show yet.")
     first, *rest = _chunks([head, *lines])
@@ -775,25 +754,12 @@ async def feedback_summary(ctx, interaction):
 
 
 async def feedback_player(ctx, interaction, player=None):
-    """Organizers: the notes people sent about one player, or (no player) the ones that named nobody. Anonymous."""
+    """Organizers: the reports about one player (or the newest about everyone), with dismiss / restore. Anonymous."""
     if not await require_organizer(ctx, interaction):
         return
-    now = ctx.now()
-    since = now - timedelta(days=ctx.cfg["vote_expiry_days"])
-    target = None if player is None else str(player.id)
-    rows = [r for r in ctx.db.feedback_rows(now, since) if r["target_id"] == target][::-1]
-    who = "feedback that named nobody" if target is None else f"feedback about {_name(ctx, target)}"
-    if not rows:
-        return await say(interaction, f"No {who} in the last {ctx.cfg['vote_expiry_days']} days.")
-    lines = [f"**{who.capitalize()}**, newest first (reporters are not shown):"]
-    for r in rows[:30]:
-        note = r["note"] or "no details"
-        lines.append(f"• {day_label(r['slot_key'][:10])} party {r['party_index'] + 1} · "
-                     f"{FEEDBACK_CATEGORIES[r['category']][0]}: {note}")
-    first, *rest = _chunks(lines)
-    await say(interaction, first)
-    for msg in rest:
-        await interaction.followup.send(msg, ephemeral=True)
+    from .holdbacks import ReviewView
+    view = ReviewView(ctx, interaction.user.id, None if player is None else str(player.id))
+    await interaction.response.send_message(view.text(), view=view, ephemeral=True)
 
 
 # ---------------------------------------------------------------- /debug (testing only)

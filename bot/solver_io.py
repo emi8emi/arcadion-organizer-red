@@ -100,7 +100,7 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
             continue
         ticks.setdefault(r["discord_id"], {"row": r, "keys": []})["keys"].append(r["slot_key"])
 
-    score_of = scores.for_players(db, list(ticks))
+    score_of = scores.for_players(db, list(ticks), cfg, now or datetime.now(timezone.utc))
     players, warnings = [], []
     for did in sorted(ticks, key=_player_sort_key):
         row = ticks[did]["row"]

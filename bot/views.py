@@ -6,7 +6,7 @@ import discord
 from . import characters as ch
 from .config import ROLES, role_label
 from .db import parse_iso, split_roles
-from .votes import FEEDBACK_CATEGORIES, MAX_NOTE, cast_party_rating, check_rater, submit_feedback, time_reason
+from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_holdbacks, submit_nobody, time_reason)
 from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
                        profile_text, signup_open, snapshot_note, tick_lines, validate_limits)
 
@@ -501,35 +501,29 @@ async def open_rating(ctx, interaction, party_id):
     await interaction.response.send_message(view.render(), view=view, ephemeral=True)
 
 
-RATING_BUTTONS = {"like": ("Liked it", "👍", discord.ButtonStyle.success),
-                  "dislike": ("Didn't enjoy it", "👎", discord.ButtonStyle.danger)}
-
-
 class RateView(discord.ui.View):
-    """Ephemeral: rate the party as a whole (👍 / 👎), or give feedback about a problem or a player."""
+    """Ephemeral: "Did anyone hold the party back?" One tap for no, or a form naming who and why."""
 
     def __init__(self, ctx, party_id, user_id):
         super().__init__(timeout=900)
         self.ctx, self.party_id, self.user_id = ctx, party_id, str(user_id)
         self.notice = ""
         self.title = party_title(ctx.db.party(party_id))
-        self.rating = ctx.db.party_rating(party_id, self.user_id)
-        self.buttons = {r: PartyRatingButton(r) for r in RATING_BUTTONS}
-        for b in self.buttons.values():
-            self.add_item(b)
-        self.add_item(FeedbackButton())
-        self.sync()
-
-    def sync(self):
-        for rating, b in self.buttons.items():
-            b.style = RATING_BUTTONS[rating][2] if rating == self.rating else discord.ButtonStyle.secondary
+        self.add_item(NobodyButton())
+        self.add_item(HoldbackButton())
 
     def render(self):
-        lines = [f"**How was your party overall?** {self.title}",
-                 "Tap 👍 or 👎 for the group as a whole. Use **Give feedback** to point out a problem or a player. "
-                 "Only organizers ever see feedback, and never your name."]
-        if self.rating:
-            lines.append(f"Your rating: {RATING_BUTTONS[self.rating][1]} (tap the other one to change it)")
+        db = self.ctx.db
+        lines = [f"**Did anyone hold the party back?** {self.title}",
+                 "Tap **No, all good** if not. Otherwise say who and why: not ready, tired, late, needed more helpers, "
+                 "early wipes. You can name yourself too. Only organizers see answers, and never your name."]
+        mine = db.holdbacks_by(self.party_id, self.user_id)
+        if mine:
+            lines.append("Your answer: " + "; ".join(
+                f"<@{r['target_id']}> ({'you' if r['target_id'] == self.user_id else 'them'}) · "
+                f"{HOLDBACK_REASONS[r['reason']][0]}" for r in mine))
+        elif db.wrapup(self.party_id, self.user_id):
+            lines.append("Your answer: nobody held it back (you can still change it)")
         if self.notice:
             lines.append(self.notice)
         return "\n".join(lines)[:1990]
@@ -538,29 +532,23 @@ class RateView(discord.ui.View):
         return str(interaction.user.id) == self.user_id
 
     async def redraw(self, interaction):
-        self.sync()
         await interaction.response.edit_message(content=self.render(), view=self)
 
 
-class PartyRatingButton(discord.ui.Button):
-    def __init__(self, rating):
-        label, emoji, _ = RATING_BUTTONS[rating]
-        super().__init__(label=label, emoji=emoji, style=discord.ButtonStyle.secondary)
-        self.rating = rating
+class NobodyButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="No, all good", emoji="👍", style=discord.ButtonStyle.success)
 
     async def callback(self, interaction):
         v = self.view
-        ok, why = cast_party_rating(v.ctx, v.user_id, v.party_id, self.rating)
-        if ok:
-            v.rating, v.notice = self.rating, ""
-        else:
-            v.notice = f"⚠ {why} Nothing was saved."
+        ok, why = submit_nobody(v.ctx, v.user_id, v.party_id)
+        v.notice = "" if ok else f"⚠ {why} Nothing was saved."
         await v.redraw(interaction)
 
 
-class FeedbackButton(discord.ui.Button):
+class HoldbackButton(discord.ui.Button):
     def __init__(self):
-        super().__init__(label="Give feedback", style=discord.ButtonStyle.primary)
+        super().__init__(label="Yes, someone did…", style=discord.ButtonStyle.primary)
 
     async def callback(self, interaction):
         v = self.view
@@ -568,46 +556,44 @@ class FeedbackButton(discord.ui.Button):
         if why:
             v.notice = f"⚠ {why}"
             return await v.redraw(interaction)
-        await interaction.response.send_modal(FeedbackModal(v.ctx, v.party_id, v.user_id))
+        await interaction.response.send_modal(HoldbackModal(v, v.ctx, v.party_id, v.user_id))
 
 
-class FeedbackModal(discord.ui.Modal):
-    """Who it is about (optional), what happened, and details. Sent to organizers without the reporter's name."""
+class HoldbackModal(discord.ui.Modal):
+    """Who held it back (yourself included), why, and an optional note. Organizers see it without the reporter's name."""
 
-    def __init__(self, ctx, party_id, user_id):
-        super().__init__(title="Feedback about your party")
-        self.ctx, self.party_id, self.user_id = ctx, party_id, str(user_id)
-        others = [m for m in ctx.db.party_members(party_id) if m["discord_id"] != self.user_id][:25]
-        every = ctx.db.party_feedback_by(party_id, user_id)
-        last = max(every, key=lambda r: r["id"])["category"] if every else None   # start from the latest one sent;
-        earlier = [r for r in every if r["category"] == last]                      # the same category replaces it
-        named = {r["target_id"] for r in earlier}
+    def __init__(self, view, ctx, party_id, user_id):
+        super().__init__(title="Who held the party back?")
+        self.view, self.ctx, self.party_id, self.user_id = view, ctx, party_id, str(user_id)
+        members = ctx.db.party_members(party_id)[:25]
+        before = ctx.db.holdbacks_by(party_id, user_id)
+        named = {r["target_id"] for r in before}
         self.players = discord.ui.Select(
-            min_values=0, max_values=max(1, len(others)), required=False,
+            min_values=1, max_values=max(1, len(members)),
             options=[discord.SelectOption(
                 label=((ctx.db.get_player(m["discord_id"]) or {"display_name": "Player"})["display_name"]
-                       + " · " + role_label(m["role"]))[:100],
-                value=m["discord_id"], default=m["discord_id"] in named) for m in others]
-            or [discord.SelectOption(label="Nobody else", value="none")])
-        self.category = discord.ui.Select(
+                       + " · " + role_label(m["role"]) + (" (you)" if m["discord_id"] == self.user_id else ""))[:100],
+                value=m["discord_id"], default=m["discord_id"] in named) for m in members])
+        last = before[-1]["reason"] if before else None
+        self.reason = discord.ui.Select(
             min_values=1, max_values=1,
-            options=[discord.SelectOption(label=label, value=key, default=bool(earlier) and earlier[0]["category"] == key)
-                     for key, (label, _) in FEEDBACK_CATEGORIES.items()])
+            options=[discord.SelectOption(label=label, value=key, default=key == last)
+                     for key, (label, _) in HOLDBACK_REASONS.items()])
         self.note = discord.ui.TextInput(style=discord.TextStyle.paragraph, required=False, max_length=MAX_NOTE,
-                                         default=(earlier[0]["note"] if earlier else None) or None,
-                                         placeholder="What happened? Organizers read this.")
-        self.add_item(discord.ui.Label(text="Who is it about?", component=self.players,
-                                       description="Leave empty if it is about the party in general."))
-        self.add_item(discord.ui.Label(text="What happened?", component=self.category))
+                                         default=(before[-1]["note"] if before else None) or None,
+                                         placeholder="Anything organizers should know?")
+        self.add_item(discord.ui.Label(text="Who?", component=self.players))
+        self.add_item(discord.ui.Label(text="Why?", component=self.reason,
+                                       description="One reason per submit. Submit again for another reason."))
         self.add_item(discord.ui.Label(text="Details (optional)", component=self.note))
 
     async def on_submit(self, interaction):
-        targets = [v for v in self.players.values if v != "none"]
-        ok, why = submit_feedback(self.ctx, self.user_id, self.party_id, targets, self.category.values[0],
-                                  self.note.value)
+        ok, why = submit_holdbacks(self.ctx, self.user_id, self.party_id, self.players.values,
+                                   self.reason.values[0], self.note.value)
+        if ok:
+            self.view.notice = "✅ Saved. Organizers see it without your name."
         await interaction.response.send_message(
-            "Thanks, the organizers will see this (without your name). Sending the same category again replaces it; "
-            "another category is added next to it."
+            "Thanks. Naming the same player again replaces your earlier report on them."
             if ok else f"⚠ {why} Nothing was saved.", ephemeral=True)
 
 
