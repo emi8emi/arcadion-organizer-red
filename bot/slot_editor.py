@@ -155,7 +155,7 @@ class SlotEditView(discord.ui.View):
         if a in ("swap", "add"):
             obj = paged([discord.SelectOption(label=f"{name(d)} · {'prog ' + str(g) if g is not None else 'no prog'}"[:100],
                                               value=d, default=d == self.object) for d, g, _ in self.candidates()], 22)
-            if self.anyone:
+            if self.anyone and self.anyone[0] not in {o.value for o in obj}:     # Discord rejects repeated values
                 obj.append(discord.SelectOption(label=f"{self.anyone[1][:90]} (picked)", value=self.anyone[0],
                                                 default=self.object == self.anyone[0]))
             obj.append(discord.SelectOption(label="Someone else from the server…", value=ANYONE))

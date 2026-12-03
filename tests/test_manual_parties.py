@@ -181,3 +181,18 @@ def test_the_organizer_chooses_the_role_a_player_sits(ctx, make_run, clock):
     run_async(modal.on_submit(organizer(user_id=500)))
     run_async(view.stage(organizer(user_id=500), text="needed a caster"))
     assert view.ops[-1]["role"] == "caster"
+
+
+def test_a_player_picked_with_someone_else_is_not_listed_twice(ctx, make_run, clock):
+    run, slot, chan = setup(ctx, make_run)
+    view = editor(ctx, slot)
+    pick(view, view.action_select, "add")
+    view.anyone = ("3", "Player 3")                                              # already in the list as a ticked player
+    view.refresh()
+    values = [o.value for o in view.object_select.options]
+    assert len(values) == len(set(values))
+    view.f_scope = "run"
+    view.anyone = ("5", "Player 5")                                              # signed up for another slot
+    view.refresh()
+    values = [o.value for o in view.object_select.options]
+    assert len(values) == len(set(values)) and "5" in values
