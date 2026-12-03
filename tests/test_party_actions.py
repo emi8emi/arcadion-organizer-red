@@ -463,3 +463,23 @@ def test_a_user_discord_does_not_know_is_not_reported_as_a_problem(ctx, make_run
     _, problems = run_async(parties.apply_swap(ctx, 100, pid, "1", "30", "main_tank", 500, reason_code="no_show",
                                                reason_text=""))
     assert problems == []
+
+
+def test_the_change_notice_is_a_dm_first_and_falls_back_to_the_channel(ctx, make_run, clock):
+    from test_party_edit import two_parties, swap_op
+    from bot import party_edit
+    run, slot, parties, thread, chan = two_parties(ctx, make_run)
+    sent = []
+
+    async def dm(user_id, text, view=None):
+        if user_id == "2":
+            raise RuntimeError("Cannot send messages to this user")
+        sent.append((user_id, text, view))
+    ctx.send_dm = dm
+    chan.sent.clear()
+    ops = [swap_op(parties[0], "1", "17"), swap_op(parties[0], "2", "18")]
+    result, ids, problems = run_async(party_edit.apply(ctx, 100, slot, ops, 500))
+    assert [u for u, _, _ in sent] == ["1"] and "back in the standby pool" in sent[0][1] and sent[0][2] is not None
+    assert not any("<@1>" in (m["content"] or "") for m in chan.sent)                 # 1 got a DM, not a channel ping
+    assert any("<@2>" in (m["content"] or "") and m["view"] is not None for m in chan.sent)
+    assert any("<@2> has DMs closed" in p for p in problems)

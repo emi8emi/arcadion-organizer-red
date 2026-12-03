@@ -45,6 +45,7 @@ class RaidBot(discord.Client):
         super().__init__(intents=intents)
         self.ctx, self.guild_id = ctx, guild_id
         ctx.get_channel = self._get_channel
+        ctx.send_dm = self._send_dm
         ctx.role_members = self._role_members if intents.members else None
         self.tree = app_commands.CommandTree(self)
         register(self.tree, ctx)
@@ -71,6 +72,10 @@ class RaidBot(discord.Client):
         guild = self.get_guild(int(guild_id))
         role = guild.get_role(int(role_id)) if guild else None
         return [m.id for m in role.members] if role else None
+
+    async def _send_dm(self, user_id, text, view=None):
+        user = self.get_user(int(user_id)) or await self.fetch_user(int(user_id))
+        await user.send(text, **({"view": view} if view is not None else {}))
 
     async def _get_channel(self, channel_id):
         return self.get_channel(channel_id) or await self.fetch_channel(channel_id)

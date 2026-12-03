@@ -373,22 +373,28 @@ async def apply(ctx, guild_id, slot_id, ops, actor_id, *, warnings=None, names=N
         start = parse_iso(slot_party["start_utc"])
         for uid, info in result.leaving.items():
             n = result.before[info["party"]]["index"] + 1
-            if channel is None:
-                problems.append("No parties channel found (not set, deleted, or I lost access), so <@%s> was not "
-                                "notified. Tell them yourself." % uid)
-                continue
             change = result.changes[info["change"]]
             verb = "swapped out of" if change["kind"] == "swap" else "taken out of"
             if (change.get("detail") or {}).get("disband"):
                 verb = "taken out of party " + str(n) + ", which was cancelled,"
                 n = ""
-            try:
-                await channel.send(
-                    f"<@{uid}> you were {verb} {'party ' + str(n) + ' ' if n != '' else ''}on "
+            text = (f"you were {verb} {'party ' + str(n) + ' ' if n != '' else ''}on "
                     f"{discord.utils.format_dt(start, 'F')} and are back in the standby pool for that slot. "
-                    "Press the button to see why.",
-                    view=WhySwappedView(ids[info["change"]]),
-                    allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=int(uid))]))
+                    "Press the button to see why.")
+            if ctx.send_dm is not None:                    # DM first: it is private and the player sees it at once
+                try:
+                    await ctx.send_dm(uid, text[0].upper() + text[1:], WhySwappedView(ids[info["change"]]))
+                    continue
+                except Exception as e:
+                    log.info("could not DM %s the change notice, using the parties channel: %s", uid, e)
+                    problems.append(f"<@{uid}> has DMs closed, so their notice went to the parties channel.")
+            if channel is None:
+                problems.append("No parties channel found (not set, deleted, or I lost access), so <@%s> was not "
+                                "notified. Tell them yourself." % uid)
+                continue
+            try:
+                await channel.send(f"<@{uid}> {text}", view=WhySwappedView(ids[info["change"]]),
+                                   allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=int(uid))]))
             except Exception as e:
                 log.exception("could not post the change notice")
                 problems.append(f"Could not notify <@{uid}> in the parties channel ({e}).")
