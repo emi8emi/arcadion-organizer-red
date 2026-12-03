@@ -62,6 +62,13 @@ def render(ctx, fight, guild_id, notice=""):
         members = ctx.role_members(guild_id, role_id) if ctx.role_members else None
         lines.append(f"Helper role: <@&{role_id}> · " + (f"{len(members)} member(s)" if members is not None else
                      "⚠ the bot cannot read role members; turn on the Server Members Intent (MEMBERS_INTENT=1)"))
+    if role_id is not None and ctx.role_members:
+        holders = {str(d) for d in (ctx.role_members(guild_id, role_id) or ())}
+        lacking = [d for d in granted if d not in holders]
+        if lacking:
+            lines.append("⚠ Granted but without the role (they still count): " + ", ".join(f"<@{d}>" for d in lacking))
+        if holders - set(granted):
+            lines.append(f"{len(holders - set(granted))} role holder(s) are not granted by hand; they count as helpers anyway.")
     lines.append("Granted helpers: " + (", ".join(f"<@{d}>" for d in granted) or "nobody"))
     lines.append("Needs support: " + (", ".join(f"<@{d}> ×{n['helpers']}" + (" (required)" if n["required"] else "")
                                                for d, n in sorted(needs.items())) or "nobody"))

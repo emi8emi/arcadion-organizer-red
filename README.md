@@ -371,6 +371,25 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   the party done, logs the minutes played for burnout tracking and posts the rating button. An organizer can end it
   for everyone or undo an ended party. When a slot's length runs out, the minute loop ends its parties
   automatically.
+* **/run hub** (organizers): one private panel per event. Pick a day and a slot; the overview shows each day's
+  state and cutoff, every slot with who ticked (role counts, how many full parties the role mix could make),
+  approved and draft parties, and the next step. **Who signed up** lists the slot's players by prog with roles,
+  helper (⭐) and support-need (🆘) marks, and flags players missing roles or prog. Buttons open **Edit parties**
+  (the slot editor, even when the slot has no party), **Dashboard**, **Helpers** and **Edit event**.
+* **Change notices**: a player taken out of a party is DMed first (with the *Why was I swapped?* button); if their DMs are closed the notice goes to the parties channel instead, and the organizer is told which players that happened to.
+* **Request help**: every party message has a 🚩 *Request help* button (players in the party and organizers). It asks for
+  an optional note, flags the party (🚩 line on the party message, a line in `/run hub`, an urgent issue on the
+  dashboard) and pings the fight's helper role in the thread, or the organizer role when no helper role is set.
+  Pressing it again (now *Help received*) clears the flag. In the slot editor, **Role…** chooses the role a player
+  sits for the next swap or add (automatic by default).
+* **Helpers in parties**: the slot editor marks seated helpers (⭐) and players who need support (🆘 and the number),
+  and the hub and editor warn when a player who needs support has fewer helpers or higher-prog players in their
+  party than flagged (a warning for required needs, a note for preferred ones). `/helper` warns about granted
+  helpers who lack the helper role and counts role holders who were not granted by hand.
+* **Manual parties**: in the slot editor, **New party…** creates an empty approved party in any slot (it is posted
+  to the slot's thread) and **Delete a party** removes any approved party: an empty one at once, one with players after you give a reason (they are taken out with the usual notice, and the notice's button keeps working after the party is gone). Fill a new party with *Add a player*.
+  **Filter players…** narrows the pickers by role, prog range and party (the party filter applies to the lists of seated players), and can list everyone who signed up for the event
+  instead of only who ticked the slot.
 * **Edit composition** (organizers): opens a slot editor showing every party of the slot and the standby list.
   Pick an action, the player and the target, press **Stage**; nothing changes until **Apply**. Actions: swap a
   player for another, change a role, move a player to another party of the slot (it needs a free seat; use trade

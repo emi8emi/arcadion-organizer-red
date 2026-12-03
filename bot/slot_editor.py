@@ -10,10 +10,11 @@ from types import SimpleNamespace
 
 import discord
 
-from . import party_edit
-from .config import ROLES, role_label
+from . import party_edit, support
+from .config import ROLES, ROLE_SHORT, role_label
+from .db import split_roles
 from .parties import REASONS, dumps, name_of, party_json
-from .services import checkpoint_label
+from .services import checkpoint_label, find_channel, server_setting
 
 log = logging.getLogger("raidbot")
 
@@ -21,11 +22,12 @@ ACTIONS = {
     "swap": "Swap a player for someone else",
     "move": "Move a player to another party",
     "trade": "Trade two players between parties",
-    "remove": "Take a player out (leaves the party short)",
-    "add": "Add a player to a short party",
+    "remove": "Remove a player",
+    "add": "Add a player",
     "role": "Change a player's role",
     "pf_add": "Fill a seat from Party Finder",
     "pf_remove": "Free a Party Finder seat",
+    "delete_party": "Delete a party",
 }
 NEEDS_REASON = ("swap", "remove")
 ANYONE = "?"
@@ -44,11 +46,14 @@ class SlotEditView(discord.ui.View):
         self.action, self.subject, self.object = "swap", None, None
         self.reason_code = "no_show"
         self.anyone = None                                  # (discord_id, display name) picked with "Someone else"
+        self.f_role, self.f_min, self.f_max, self.f_scope = None, None, None, "slot"   # who the pickers list
+        self.f_party = None                                 # only the players of this party (id) in the member lists
+        self.role_pick = None                               # role the next swap/add puts the player in (None = automatic)
+        self.page, self.pages = 0, 1                        # Discord lists hold 25 options: the button turns pages
         self.action_select = ActionSelect()
         self.subject_select = SubjectSelect()
         self.object_select = ObjectSelect()
-        self.reason_select = ReasonSelect()
-        for item in (self.action_select, self.subject_select, self.object_select, self.reason_select,
+        for item in (self.action_select, self.subject_select, self.object_select, FilterButton(), NewPartyButton(), PageButton(), RoleButton(),
                      StageButton(), UndoButton(), ApplyButton(), ExportButton(), CloseButton()):
             self.add_item(item)
         self.refresh()
@@ -58,15 +63,72 @@ class SlotEditView(discord.ui.View):
     def preview(self):
         return party_edit.plan(self.ctx, self.slot_id, self.ops)
 
-    def members(self, state):
-        """[(party_id, discord_id, role)] of a plan state, in party order."""
-        return [(pid, did, m["role"]) for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])
-                for did, m in st["members"].items()]
+    def members(self, state, filtered=False):
+        """[(party_id, discord_id, role)] of a plan state, in party order. With `filtered`, only those the filters
+        let through (party, seat role, prog of the player); whoever is already picked always stays listed."""
+        out = [(pid, did, m["role"]) for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])
+               for did, m in st["members"].items()]
+        if not filtered:
+            return out
+        keep = []
+        for pid, did, role in out:
+            row = self.ctx.db.get_player(did)
+            prog = row["prog_index"] if row else None
+            ok = ((self.f_party is None or pid == self.f_party) and (not self.f_role or role == self.f_role)
+                  and (self.f_min is None or (prog is not None and prog >= self.f_min))
+                  and (self.f_max is None or (prog is not None and prog <= self.f_max)))
+            if ok or did in (self.subject, self.object):
+                keep.append((pid, did, role))
+        return keep
 
     def standby(self):
         db = self.ctx.db
         taken = {did for st in party_edit.load(self.ctx, self.slot_id).values() for did in st["members"]}
         return [d for d in db.standby_pool(self.slot_id) if d not in taken]
+
+    def run_id(self):
+        return self.ctx.db.conn.execute("SELECT run_id FROM slots WHERE id = ?", (self.slot_id,)).fetchone()[0]
+
+    def candidates(self):
+        """Players the pickers offer, after the filters: [(discord_id, prog index or None, roles)], best prog first.
+        Scope 'slot' = ticked this slot or on its standby list; 'run' = anyone who signed up for the event."""
+        db = self.ctx.db
+        ids = self.standby()
+        if self.f_scope == "run":
+            taken = {did for st in party_edit.load(self.ctx, self.slot_id).values() for did in st["members"]}
+            ids = sorted({r[0] for r in db.conn.execute("SELECT discord_id FROM availability WHERE run_id = ?",
+                                                        (self.run_id(),))} - taken)
+        out = []
+        for d in ids:
+            row = db.get_player(d)
+            roles = split_roles(row["roles"]) if row and row["roles"] else []
+            prog = row["prog_index"] if row else None
+            if self.f_role and self.f_role not in roles:
+                continue
+            if (self.f_min is not None or self.f_max is not None) and prog is None:
+                continue
+            if self.f_min is not None and prog < self.f_min:
+                continue
+            if self.f_max is not None and prog > self.f_max:
+                continue
+            out.append((d, prog, roles))
+        out.sort(key=lambda c: (-(c[1] if c[1] is not None else -1), name_of(db, c[0]).lower()))
+        return out
+
+    def filter_text(self):
+        bits = []
+        if self.f_role:
+            bits.append(role_label(self.f_role))
+        if self.f_min is not None:
+            bits.append(f"prog ≥ {self.f_min}")
+        if self.f_max is not None:
+            bits.append(f"prog ≤ {self.f_max}")
+        if self.f_party is not None:
+            st = party_edit.load(self.ctx, self.slot_id).get(self.f_party)
+            bits.append(f"Party {st['index'] + 1}" if st else "a deleted party")
+        if self.f_scope == "run":
+            bits.append("whole event")
+        return ", ".join(bits)
 
     def refresh(self):
         """Rebuild every dropdown for the current action and the staged edits."""
@@ -78,39 +140,52 @@ class SlotEditView(discord.ui.View):
         a = self.action
         for o in self.action_select.options:
             o.default = o.value == a
-        who = [discord.SelectOption(label=f"{label(p)} · {name(d)} · {role_label(r)}"[:100], value=d,
-                                    default=d == self.subject) for p, d, r in self.members(state)][:25]
-        if a in ("add", "pf_add"):
-            who = [discord.SelectOption(label=f"{label(pid)} · short by {party_edit.short_by(ctx, st)}"[:100],
-                                        value=str(pid), default=str(pid) == self.subject)
-                   for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])
-                   if party_edit.short_by(ctx, st) > 0][:25]
+        pages = 1
+
+        def paged(options, size=25):
+            nonlocal pages
+            n = max(1, -(-len(options) // size))
+            pages = max(pages, n)
+            at = min(self.page, n - 1)
+            return options[at * size:(at + 1) * size]
+
+        who = paged([discord.SelectOption(label=f"{label(p)} · {name(d)} · {role_label(r)}"[:100], value=d,
+                                          default=d == self.subject) for p, d, r in self.members(state, True)])
+        if a == "delete_party":
+            who = paged([discord.SelectOption(label=f"{label(pid)} · {party_edit.seats(st)} player(s)", value=str(pid),
+                                              default=str(pid) == self.subject)
+                         for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])])
+        elif a in ("add", "pf_add"):
+            who = paged([discord.SelectOption(label=f"{label(pid)} · short by {party_edit.short_by(ctx, st)}"[:100],
+                                              value=str(pid), default=str(pid) == self.subject)
+                         for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])
+                         if party_edit.short_by(ctx, st) > 0])
         elif a == "pf_remove":
-            who = [discord.SelectOption(label=f"{label(pid)} · {role_label(x['role'])}"
-                                        + (f" · {x['name']}" if x.get("name") else ""), value=f"{pid}:{i}",
-                                        default=f"{pid}:{i}" == self.subject)
-                   for pid, st in state.items() for i, x in enumerate(st["pf"])][:25]
+            who = paged([discord.SelectOption(label=f"{label(pid)} · {role_label(x['role'])}"
+                                              + (f" · {x['name']}" if x.get("name") else ""), value=f"{pid}:{i}",
+                                              default=f"{pid}:{i}" == self.subject)
+                         for pid, st in state.items() for i, x in enumerate(st["pf"])])
         self._set(self.subject_select, who, {
             "add": "Which party needs someone?", "pf_add": "Which party needs a seat filled?",
-            "pf_remove": "Which Party Finder seat?"}.get(a, "Who is this about?"))
+            "pf_remove": "Which Party Finder seat?", "delete_party": "Which party?"}.get(a, "Who is this about?"))
         obj, hint, off = [], "Nothing more to pick", False
         if a in ("swap", "add"):
-            pool = self.standby()[:23]
-            obj = [discord.SelectOption(label=f"{name(d)} (standby)", value=d, default=d == self.object) for d in pool]
-            if self.anyone:
+            obj = paged([discord.SelectOption(label=f"{name(d)} · {'prog ' + str(g) if g is not None else 'no prog'}"[:100],
+                                              value=d, default=d == self.object) for d, g, _ in self.candidates()], 22)
+            if self.anyone and self.anyone[0] not in {o.value for o in obj}:     # Discord rejects repeated values
                 obj.append(discord.SelectOption(label=f"{self.anyone[1][:90]} (picked)", value=self.anyone[0],
                                                 default=self.object == self.anyone[0]))
             obj.append(discord.SelectOption(label="Someone else from the server…", value=ANYONE))
             hint = "Replace with / add whom?" if a == "swap" else "Who joins?"
         elif a == "move":
-            obj = [discord.SelectOption(label=f"{label(pid)}"[:100], value=str(pid), default=str(pid) == self.object)
-                   for pid in state if not self.subject or pid != party_of(state, self.subject)][:25]
+            obj = paged([discord.SelectOption(label=f"{label(pid)}"[:100], value=str(pid), default=str(pid) == self.object)
+                         for pid in state if not self.subject or pid != party_of(state, self.subject)])
             hint = "Move to which party?"
         elif a == "trade":
             mine = party_of(state, self.subject)
-            obj = [discord.SelectOption(label=f"{label(p)} · {name(d)} · {role_label(r)}"[:100], value=d,
-                                        default=d == self.object)
-                   for p, d, r in self.members(state) if p != mine][:25]
+            obj = paged([discord.SelectOption(label=f"{label(p)} · {name(d)} · {role_label(r)}"[:100], value=d,
+                                              default=d == self.object)
+                         for p, d, r in self.members(state, True) if p != mine])
             hint = "Trade with whom?"
         elif a in ("role", "pf_add"):
             obj = [discord.SelectOption(label=role_label(r), value=r, default=r == self.object) for r in ROLES]
@@ -118,9 +193,10 @@ class SlotEditView(discord.ui.View):
         else:
             off = True
         self._set(self.object_select, obj, hint, disabled=off)
-        for o in self.reason_select.options:
-            o.default = o.value == self.reason_code
-        self.reason_select.disabled = a not in NEEDS_REASON
+        self.pages = pages
+        self.page = min(self.page, pages - 1)
+        turn = next(c for c in self.children if isinstance(c, PageButton))
+        turn.label, turn.disabled = (f"Page {self.page + 1}/{pages} ▶" if pages > 1 else "Page 1/1"), pages <= 1
 
     @staticmethod
     def _set(select, options, placeholder, disabled=False):
@@ -139,22 +215,36 @@ class SlotEditView(discord.ui.View):
         lines = [f"**Edit slot** · {slot['slot_key'].replace('T', ' ')}"
                  + (f" · {len(self.ops)} staged change(s), nothing applied yet" if self.ops else "")]
         parties = {p["id"]: p for p in db.active_slot_parties(self.slot_id)}
+        needs_marks = {d: f" 🆘{n['helpers']}" for d, n in db.support_needs(run["fight_id"]).items()}
         for pid, st in sorted(plan.after.items(), key=lambda kv: kv[1]["index"]):
             mark = "✏ " if pid in plan.changed else ""
             ended = " (ended)" if parties[pid]["ended_utc"] else ""
             lines.append(f"**{mark}Party {st['index'] + 1}** · {checkpoint_label(cps, parties[pid]['target_idx'])}{ended}")
-            lines += party_edit.party_lines(ctx, st)
+            lines += party_edit.party_lines(ctx, st, marks=needs_marks)
         pool = self.standby()
         lines.append("Standby: " + (", ".join(name_of(db, d) for d in pool[:12]) + (f" and {len(pool) - 12} more"
                                                                                        if len(pool) > 12 else "")
                                     if pool else "nobody"))
+        lines += support.gap_lines(self.ctx, run, support.slot_gaps(self.ctx, run, self.slot_id))[:4]
+        if self.action in ("swap", "add"):
+            lines.append("Role they sit: " + (f"**{role_label(self.role_pick)}**" if self.role_pick else
+                                              "automatic (swap keeps the role of who leaves; add takes the first role "
+                                              "the party is short of). Press Role… to choose."))
+        if self.filter_text() and self.action not in ("swap", "add"):
+            lines.append(f"**Filter: {self.filter_text()}** (the lists below only show these players)")
+        if self.action in ("swap", "add") and (self.filter_text() or self.f_scope == "run"):
+            cand = self.candidates()
+            shown = ", ".join(f"{name_of(db, d)} ({g if g is not None else '?'}"
+                              + (f" {'/'.join(ROLE_SHORT[r] for r in rs)}" if rs else "") + ")" for d, g, rs in cand[:10])
+            lines.append(f"**Filter: {self.filter_text()}** · {len(cand)} match" + (f": {shown}" if cand else "")
+                         + (f" and {len(cand) - 10} more (turn the page button for the rest)" if len(cand) > 10 else ""))
         if plan.lines:
             lines.append("**Staged:**")
             lines += [f"{n}. {t}" for n, t in enumerate(plan.lines, 1)]
         lines += ["⚠ " + e for e in plan.errors] + ["⚠ " + w for w in plan.warnings]
         if self.notice:
             lines.append(self.notice)
-        lines.append("Players taken out are told in the parties channel and can read the reason, so keep it polite.")
+        lines.append("Removed or swapped players are warned and can read the reason, so keep it polite.")
         return "\n".join(lines)[:1990]
 
     async def interaction_check(self, interaction):
@@ -172,10 +262,13 @@ class SlotEditView(discord.ui.View):
         a, s, o = self.action, self.subject, self.object
         state = self.preview().after
         reason = {"code": self.reason_code, "text": text}
+        if a == "delete_party":
+            return None, "Pick the party to delete."
         if a == "swap":
             if not (s and o and o != ANYONE):
                 return None, "Pick who goes out and who comes in."
-            return {"op": "swap", "party": party_of(state, s), "out": s, "in": o, "reason": reason}, ""
+            op = {"op": "swap", "party": party_of(state, s), "out": s, "in": o, "reason": reason}
+            return (op | {"role": self.role_pick} if self.role_pick else op), ""
         if a == "remove":
             if not s:
                 return None, "Pick who is taken out."
@@ -195,7 +288,7 @@ class SlotEditView(discord.ui.View):
         if a == "add":
             if not (s and o and o != ANYONE):
                 return None, "Pick the short party and who joins."
-            role = self.open_role(int(s))
+            role = self.role_pick or self.open_role(int(s))
             return {"op": "add", "party": int(s), "player": o, "role": role}, ""
         if a == "pf_add":
             if not (s and o):
@@ -224,8 +317,57 @@ class SlotEditView(discord.ui.View):
         if check.errors:
             self.ops.pop()
             return await self.redraw(interaction, "⚠ Not staged: " + " ".join(check.errors))
-        self.subject = self.object = None
+        self.subject = self.object = self.role_pick = None
         await self.redraw(interaction)
+
+    async def make_party(self, interaction, target_idx):
+        """Create an empty approved party now (nothing to stage: an empty party changes nobody) and announce it."""
+        from .posting import post_day_parties
+        await interaction.response.defer()
+        ctx = self.ctx
+        pid = ctx.db.create_manual_party(self.slot_id, interaction.user.id, ctx.now(), target_idx)
+        party = ctx.db.party(pid)
+        run = ctx.db.run(party["run_id"])
+        note = f"✅ Created party {party['party_index'] + 1}. Fill it with Add a player to a short party."
+        channel_id = server_setting(ctx, self.guild_id, "parties_channel_id")
+        channel = await find_channel(ctx, channel_id) if channel_id else None
+        if channel is None:
+            note += " ⚠ No parties channel found (use /settings set), so it was not posted."
+        else:
+            try:
+                _, errors = await post_day_parties(ctx, run, party["slot_key"][:10], channel)
+            except Exception as e:
+                log.exception("could not post the new party")
+                errors = [str(e)]
+            note += "".join(f"\n⚠ {e}" for e in errors[:3])
+        self.action, self.subject, self.object = "add", str(pid), None
+        self.notice = note
+        self.refresh()
+        await interaction.edit_original_response(content=self.render(), view=self)
+
+    async def delete_press(self, interaction):
+        """Delete the party picked: an empty one goes at once, one with players asks why first (they are told)."""
+        if self.ops:
+            return await self.redraw(interaction, "⚠ Apply or undo the staged changes first.")
+        if not self.subject:
+            return await self.redraw(interaction, "⚠ Pick the party to delete.")
+        state = party_edit.load(self.ctx, self.slot_id).get(int(self.subject))
+        if state is None:
+            return await self.redraw(interaction, "⚠ That party no longer exists.")
+        if party_edit.seats(state) or state["pf"]:
+            return await interaction.response.send_modal(ReasonModal(self, title="Delete this party and tell everyone?"))
+        await self.disband(interaction, "other", "")
+
+    async def disband(self, interaction, code, text):
+        await interaction.response.defer()
+        pid = int(self.subject)
+        index = (party_edit.load(self.ctx, self.slot_id).get(pid) or {}).get("index", 0) + 1
+        problems, error = await party_edit.disband(self.ctx, self.guild_id, self.slot_id, pid, interaction.user.id,
+                                                   reason_code=code, reason_text=text)
+        self.subject = None
+        self.notice = (f"⚠ {error}" if error else f"✅ Deleted party {index}." + "".join(f"\n⚠ {p}" for p in problems))
+        self.refresh()
+        await interaction.edit_original_response(content=self.render(), view=self)
 
     async def run_apply(self, interaction, warnings=None):
         await interaction.response.defer()          # the edit makes several Discord calls: answer within 3 s first
@@ -256,7 +398,7 @@ class ActionSelect(discord.ui.Select):
 
     async def callback(self, interaction):
         v = self.view
-        v.action, v.subject, v.object = self.values[0], None, None
+        v.action, v.subject, v.object, v.page, v.role_pick = self.values[0], None, None, 0, None
         await v.redraw(interaction)
 
 
@@ -285,15 +427,60 @@ class ObjectSelect(discord.ui.Select):
         await v.redraw(interaction)
 
 
-class ReasonSelect(discord.ui.Select):
+class FilterButton(discord.ui.Button):
     def __init__(self):
-        super().__init__(placeholder="Why is this needed?", min_values=1, max_values=1, row=3,
-                         options=[discord.SelectOption(label=label, value=code, default=code == "no_show")
-                                  for code, label in REASONS.items()])
+        super().__init__(label="Filter players…", style=discord.ButtonStyle.secondary, row=3)
 
     async def callback(self, interaction):
-        self.view.reason_code = self.values[0]
-        await self.view.redraw(interaction)
+        await interaction.response.send_modal(FilterModal(self.view))
+
+
+class PageButton(discord.ui.Button):
+    """Discord lists hold 25 options. When a list is longer this turns to the next 24 (and back to the first)."""
+
+    def __init__(self):
+        super().__init__(label="Page 1/1", style=discord.ButtonStyle.secondary, row=3, disabled=True)
+
+    async def callback(self, interaction):
+        v = self.view
+        v.page = (v.page + 1) % max(1, v.pages)
+        await v.redraw(interaction, "")
+
+
+class RoleButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Role…", style=discord.ButtonStyle.secondary, row=3)
+
+    async def callback(self, interaction):
+        await interaction.response.send_modal(RoleModal(self.view))
+
+
+class RoleModal(discord.ui.Modal):
+    """Choose the role the player sits for the next swap or add."""
+
+    def __init__(self, view):
+        super().__init__(title="Role they sit")
+        self.owner = view
+        self.role = discord.ui.Select(options=[discord.SelectOption(label="Automatic", value=ANY, default=view.role_pick is None)]
+                                      + [discord.SelectOption(label=role_label(r), value=r, default=view.role_pick == r)
+                                         for r in ROLES])
+        self.add_item(discord.ui.Label(text="Role", component=self.role))
+
+    async def on_submit(self, interaction):
+        v = self.owner
+        if self.role.values:
+            v.role_pick = None if self.role.values[0] == ANY else self.role.values[0]
+        await v.redraw(interaction)
+
+
+class NewPartyButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="New party…", style=discord.ButtonStyle.secondary, row=3)
+
+    async def callback(self, interaction):
+        if self.view.ops:
+            return await self.view.redraw(interaction, "⚠ Apply or undo the staged changes before creating a party.")
+        await interaction.response.send_modal(NewPartyModal(self.view))
 
 
 class StageButton(discord.ui.Button):
@@ -302,6 +489,8 @@ class StageButton(discord.ui.Button):
 
     async def callback(self, interaction):
         v = self.view
+        if v.action == "delete_party":
+            return await v.delete_press(interaction)
         if v.action == "pf_add":
             return await interaction.response.send_modal(PfModal(v))
         if v.action in NEEDS_REASON:
@@ -382,20 +571,113 @@ class ForceApplyView(discord.ui.View):
 
 
 class ReasonModal(discord.ui.Modal):
-    def __init__(self, view):
-        super().__init__(title="Why?")
+    def __init__(self, view, title="Why?"):
+        super().__init__(title=title)
         self.owner = view
-        self.text = discord.ui.TextInput(required=view.reason_code == "other", max_length=300,
+        self.code = discord.ui.Select(options=[discord.SelectOption(label=label, value=code, default=code == view.reason_code)
+                                               for code, label in REASONS.items()])
+        self.text = discord.ui.TextInput(required=False, max_length=300,
                                          style=discord.TextStyle.paragraph,
-                                         placeholder="Required for 'Other'. Be kind: they will see it.")
-        self.add_item(discord.ui.Label(text="Reason (the player can read this)", component=self.text))
+                                         placeholder="Needed when the reason is Other. Be kind: they will see it.")
+        self.add_item(discord.ui.Label(text="Why is this needed?", component=self.code))
+        self.add_item(discord.ui.Label(text="Details (the player can read this)", component=self.text))
 
     async def on_submit(self, interaction):
         v = self.owner
+        if self.code.values:
+            v.reason_code = self.code.values[0]
         text = (self.text.value or "").strip()
         if v.reason_code == "other" and not text:
             return await v.redraw(interaction, "⚠ 'Other' needs a written reason. Nothing was staged.")
+        if v.action == "delete_party":
+            return await v.disband(interaction, v.reason_code, text)
         await v.stage(interaction, text=text)
+
+
+ANY = "-"
+
+
+class FilterModal(discord.ui.Modal):
+    """Narrow the player lists by role and prog point, and choose who can be listed."""
+
+    def __init__(self, view):
+        super().__init__(title="Filter players")
+        self.owner = view
+        cps = view.ctx.db.checkpoints(view.ctx.db.run(view.run_id())["fight_id"])
+        points = lambda cur: [discord.SelectOption(label="Any", value=ANY, default=cur is None)] + [         # noqa: E731
+            discord.SelectOption(label=checkpoint_label(cps, c["idx"])[:100], value=str(c["idx"]),
+                                 default=cur == c["idx"]) for c in cps[:24]]
+        self.role = discord.ui.Select(options=[discord.SelectOption(label="Any role", value=ANY, default=view.f_role is None)]
+                                      + [discord.SelectOption(label=role_label(r), value=r, default=view.f_role == r)
+                                         for r in ROLES])
+        self.lo = discord.ui.Select(options=points(view.f_min))
+        self.hi = discord.ui.Select(options=points(view.f_max))
+        self.scope = discord.ui.Select(options=[
+            discord.SelectOption(label="Ticked this slot, or on its standby", value="slot", default=view.f_scope == "slot"),
+            discord.SelectOption(label="Anyone who signed up for the event", value="run", default=view.f_scope == "run")])
+        state = party_edit.load(view.ctx, view.slot_id)
+        ordered = sorted(state.items(), key=lambda kv: kv[1]["index"])
+        self.by_number = len(ordered) > 24                  # a dropdown holds 25 options: past that, type the number
+        if self.by_number:
+            now = state.get(view.f_party)
+            self.party = discord.ui.TextInput(required=False, max_length=3, placeholder=f"1 to {len(ordered)}, empty = any",
+                                              default=str(now["index"] + 1) if now else None)
+        else:
+            self.party = discord.ui.Select(options=[discord.SelectOption(label="Any party", value=ANY,
+                                                                         default=view.f_party is None)]
+                                           + [discord.SelectOption(label=f"Party {st['index'] + 1}", value=str(pid),
+                                                                   default=view.f_party == pid) for pid, st in ordered])
+        for text, comp in (("Role", self.role), ("Prog at least", self.lo), ("Prog at most", self.hi),
+                           ("Party (for lists of seated players)", self.party), ("Who to list", self.scope)):
+            self.add_item(discord.ui.Label(text=text, component=comp))
+
+    async def on_submit(self, interaction):
+        v = self.owner
+        one = lambda sel, cur: cur if not sel.values else (None if sel.values[0] == ANY else sel.values[0])   # noqa: E731
+        v.f_role = one(self.role, v.f_role)
+        lo, hi = one(self.lo, v.f_min), one(self.hi, v.f_max)
+        v.f_min = None if lo is None else int(lo)
+        v.f_max = None if hi is None else int(hi)
+        notice = ""
+        if self.by_number:
+            typed = (self.party.value or "").strip()
+            by_index = {st["index"] + 1: pid for pid, st in party_edit.load(v.ctx, v.slot_id).items()}
+            v.f_party = by_index.get(int(typed)) if typed.isdigit() else None
+            if typed and v.f_party is None:
+                notice = f"⚠ There is no party {typed}, so the party filter was cleared. "
+        else:
+            pick = one(self.party, None if v.f_party is None else str(v.f_party))
+            v.f_party = None if pick is None else int(pick)
+        if self.scope.values:
+            v.f_scope = self.scope.values[0]
+        if v.f_min is not None and v.f_max is not None and v.f_min > v.f_max:
+            v.f_min = v.f_max = None
+            notice += "⚠ 'At least' was above 'at most', so the prog filter was cleared."
+        v.object, v.page = None, 0
+        await v.redraw(interaction, notice)
+
+
+class NewPartyModal(discord.ui.Modal):
+    """Create an empty approved party in this slot: pick the checkpoint it is built around."""
+
+    def __init__(self, view):
+        super().__init__(title="New party")
+        self.owner = view
+        db = view.ctx.db
+        cps = db.checkpoints(db.run(view.run_id())["fight_id"])
+        ticked = [db.get_player(d) for d in view.standby()]
+        progs = sorted(p["prog_index"] for p in ticked if p and p["prog_index"] is not None)
+        mid = progs[len(progs) // 2] if progs else (cps[0]["idx"] if cps else 0)
+        self.target = discord.ui.Select(options=[
+            discord.SelectOption(label=checkpoint_label(cps, c["idx"])[:100], value=str(c["idx"]), default=c["idx"] == mid)
+            for c in cps[:25]] or [discord.SelectOption(label="not set", value="0")])
+        self.add_item(discord.ui.Label(text="Target checkpoint",
+                                       component=self.target))
+
+    async def on_submit(self, interaction):
+        v = self.owner
+        target = int(self.target.values[0]) if self.target.values else int(self.target.options[0].value)
+        await v.make_party(interaction, target)
 
 
 class PfModal(discord.ui.Modal):
@@ -435,6 +717,16 @@ async def open_edit_panel(ctx, interaction, party_id):
         return await _reply(interaction, "That party is not active.")
     view = SlotEditView(ctx, party["slot_id"], interaction.user.id, interaction.guild_id)
     view.subject = None
+    await interaction.response.send_message(view.render(), view=view, ephemeral=True)
+
+
+async def open_slot_panel(ctx, interaction, slot_id):
+    """The editor for one slot, whether or not it has parties yet (the organizer can create one from it)."""
+    if not _is_organizer(ctx, interaction.user):
+        return await _reply(interaction, "Only organizers can edit parties.")
+    view = SlotEditView(ctx, slot_id, interaction.user.id, interaction.guild_id)
+    view.action = "add" if ctx.db.active_slot_parties(slot_id) else "swap"
+    view.refresh()
     await interaction.response.send_message(view.render(), view=view, ephemeral=True)
 
 

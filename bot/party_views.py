@@ -4,6 +4,7 @@
 The buttons are DynamicItems: the party (or change) id is in the custom_id, so they work after a restart.
 The logic lives in plain async functions that take `ctx`, so tests can call them with fake interactions.
 """
+import json
 import logging
 
 import discord
@@ -56,10 +57,27 @@ class PartyEditButton(discord.ui.DynamicItem[discord.ui.Button], template=r"pedi
         await open_edit_panel(interaction.client.ctx, interaction, self.party_id)
 
 
+class PartyHelpButton(discord.ui.DynamicItem[discord.ui.Button], template=r"phelp:(?P<party>[0-9]+)"):
+    """Ask for help with the party (flags it for the organizers and pings the helpers), or say help arrived."""
+
+    def __init__(self, party_id, asked=False):
+        super().__init__(discord.ui.Button(label="✅ Help received" if asked else "🚩 Request help",
+                                           style=discord.ButtonStyle.secondary, custom_id=f"phelp:{party_id}"))
+        self.party_id = int(party_id)
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["party"]))
+
+    async def callback(self, interaction):
+        await press_help(interaction.client.ctx, interaction, self.party_id)
+
+
 class PartyActionsView(discord.ui.View):
-    def __init__(self, party_id):
+    def __init__(self, party_id, asked=False):
         super().__init__(timeout=None)
         self.add_item(PartyEndedButton(party_id))
+        self.add_item(PartyHelpButton(party_id, asked))
         self.add_item(PartyEditButton(party_id))
 
 
@@ -84,14 +102,18 @@ class WhySwappedView(discord.ui.View):
 
 
 async def show_reason(ctx, interaction, change_id):
-    """Ephemeral: the reason an organizer gave. Only the swapped player (and organizers) can read it."""
+    """Ephemeral: the reason an organizer gave. Only the player who was taken out (and organizers) can read it.
+    The log outlives the party, so this still works after the party was deleted."""
     change = ctx.db.change(change_id)
     me = str(interaction.user.id)
-    if change is None or change["kind"] not in ("swap", "remove") or not (
-            me == change["player_id"] or _is_organizer(ctx, interaction.user)):
+    organizer = _is_organizer(ctx, interaction.user)
+    if change is None or change["kind"] not in ("swap", "remove") or not (me == change["player_id"] or organizer):
         return await _reply(interaction, "This notice is not about you.")
     verb = "swapped out" if change["kind"] == "swap" else "taken out of the party"
-    await _reply(interaction, f"You were {verb} by <@{change['actor_id']}>.\n"
+    if (json.loads(change["detail_json"]) if change["detail_json"] else {}).get("disband"):
+        verb = "taken out because the party was cancelled"
+    who = "You were" if me == change["player_id"] else f"<@{change['player_id']}> was"
+    await _reply(interaction, f"{who} {verb} by <@{change['actor_id']}>.\n"
                               f"**Reason:** {reason_label(change['reason_code'], change['reason_text'])}")
 
 
@@ -173,6 +195,69 @@ class UndoEndView(discord.ui.View):
             await refresh_party_message(self.ctx, self.party_id)
         else:
             await interaction.response.edit_message(content="Nothing to undo.", view=None)
+
+
+# ---------------------------------------------------------------- help requests
+
+def _can_ask_help(ctx, interaction, party_id):
+    me = str(interaction.user.id)
+    return (me in {m["discord_id"] for m in ctx.db.party_members(party_id)} or _is_organizer(ctx, interaction.user))
+
+
+async def press_help(ctx, interaction, party_id):
+    party = ctx.db.party(party_id)
+    if party is None or party["status"] not in ("confirmed", "done"):
+        return await _reply(interaction, "That party is not active.")
+    if not _can_ask_help(ctx, interaction, party_id):
+        return await _reply(interaction, "Only the players in this party (or organizers) can ask for help.")
+    if party["help_requested_utc"]:
+        ctx.db.clear_party_help(party_id)
+        await _reply(interaction, "✅ Marked as helped. The flag is gone.")
+        await refresh_party_message(ctx, party_id)
+        return await _say_in_thread(ctx, party, f"✅ <@{interaction.user.id}> says Party {party['party_index'] + 1} got help.")
+    await interaction.response.send_modal(HelpModal(ctx, party_id))
+
+
+class HelpModal(discord.ui.Modal):
+    def __init__(self, ctx, party_id):
+        super().__init__(title="Request help")
+        self.ctx, self.party_id = ctx, party_id
+        self.note = discord.ui.TextInput(label="What is wrong? (optional)", required=False, max_length=200,
+                                         style=discord.TextStyle.paragraph,
+                                         placeholder="e.g. someone is late, you're in the wrong party, someone is being a bad noodle")
+        self.add_item(self.note)
+
+    async def on_submit(self, interaction):
+        ctx = self.ctx
+        party = ctx.db.party(self.party_id)
+        if party is None or party["status"] not in ("confirmed", "done"):
+            return await _reply(interaction, "That party is not active.")
+        note = (self.note.value or "").strip()
+        ctx.db.set_party_help(self.party_id, interaction.user.id, note, ctx.now())
+        await _reply(interaction, "🚩 Help requested. The helpers and organizers were pinged in the thread.")
+        await refresh_party_message(ctx, self.party_id)
+        run = ctx.db.run(party["run_id"])
+        role = ctx.db.helper_role(run["fight_id"], run["guild_id"])
+        if role is None and run["guild_id"]:
+            from .services import server_setting
+            org = server_setting(ctx, run["guild_id"], "organizer_role_id")
+            role = int(org) if org else None
+        ping = f"<@&{role}> " if role else ""
+        await _say_in_thread(ctx, party, f"{ping}🚩 <@{interaction.user.id}> asks for help with "
+                                         f"**Party {party['party_index'] + 1}**" + (f": {note}" if note else "."),
+                             roles=True)
+
+
+async def _say_in_thread(ctx, party, text, roles=False):
+    from .services import find_channel
+    slot = ctx.db.conn.execute("SELECT thread_id FROM slots WHERE id = ?", (party["slot_id"],)).fetchone()
+    thread = await find_channel(ctx, slot["thread_id"]) if slot and slot["thread_id"] else None
+    if thread is None:
+        return
+    try:
+        await thread.send(text, allowed_mentions=discord.AllowedMentions(users=False, roles=roles, everyone=False))
+    except Exception:
+        log.exception("could not post the help message for party %s", party["id"])
 
 
 # ---------------------------------------------------------------- edit composition (organizers)

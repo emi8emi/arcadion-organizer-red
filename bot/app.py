@@ -18,7 +18,7 @@ from .snapshots import take_due_snapshots
 from .panel import PanelButton
 from .views import RatePartyButton
 from .parties import auto_end_parties
-from .party_views import PartyEditButton, PartyEndedButton, WhySwappedButton
+from .party_views import PartyEditButton, PartyEndedButton, PartyHelpButton, WhySwappedButton
 from .confirm_views import CancelButton, ConfirmButton
 from .confirmations import send_confirmation_reminders
 from .services import Ctx
@@ -45,6 +45,7 @@ class RaidBot(discord.Client):
         super().__init__(intents=intents)
         self.ctx, self.guild_id = ctx, guild_id
         ctx.get_channel = self._get_channel
+        ctx.send_dm = self._send_dm
         ctx.role_members = self._role_members if intents.members else None
         self.tree = app_commands.CommandTree(self)
         register(self.tree, ctx)
@@ -63,7 +64,7 @@ class RaidBot(discord.Client):
             log.warning("ORGANIZER_ROLE_ID / REMINDER_CHANNEL_ID / PARTIES_CHANNEL_ID are set but GUILD_ID is not, so "
                         "they belong to no server and are ignored. Set GUILD_ID (your home server) or configure "
                         "each server with /settings.")
-        self.add_dynamic_items(RatePartyButton, PartyEndedButton, PartyEditButton, WhySwappedButton,
+        self.add_dynamic_items(RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, WhySwappedButton,
                                ConfirmButton, CancelButton, PanelButton)           # the thread buttons keep working after a restart
         self.reminder_loop.start()
 
@@ -71,6 +72,10 @@ class RaidBot(discord.Client):
         guild = self.get_guild(int(guild_id))
         role = guild.get_role(int(role_id)) if guild else None
         return [m.id for m in role.members] if role else None
+
+    async def _send_dm(self, user_id, text, view=None):
+        user = self.get_user(int(user_id)) or await self.fetch_user(int(user_id))
+        await user.send(text, **({"view": view} if view is not None else {}))
 
     async def _get_channel(self, channel_id):
         return self.get_channel(channel_id) or await self.fetch_channel(channel_id)
