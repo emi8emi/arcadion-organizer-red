@@ -48,6 +48,11 @@ DEFAULTS = {
     # How strongly tagged feedback counts as a dislike from the reporter towards the player named (0 = not at all);
     # lateness and no-shows belong mostly to reliability, performance to skill. Missing keys use these numbers.
     "feedback_weights": {"toxic": 1.0, "communication": 0.5, "late_no_show": 0.2, "performance": 0.0, "other": 0.0},
+    "holdback_weights": {"not_ready": 1.0, "early_wipes": 1.0, "needed_helpers": 0.5, "tired": 0.3, "late_noshow": 1.0,
+                         "other": 0.0},   # how much one report counts towards the reporter-neutral score of the player
+    "holdback_min_reporters": 2,     # a report only changes scores once this many different OTHER players made it
+    "holdback_suggest_reporters": 2, # the hub suggests a support flag after this many different other reporters (1 if self)
+    "export_votes": False,           # the old like/dislike compatibility is kept but no longer sent to the solver
     "compat_min_parties": 3,         # a like/dislike is inferred for a pair only after this many rated parties together
     "compat_prior": 2,               # shrinks inferred scores towards 0: score = diff * n / (n + prior)
     "confirm_reminder_hours": 3,     # unconfirmed players in an approved party are pinged again this long before the slot

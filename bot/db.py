@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 13
+REQUIRED_SCHEMA_VERSION = 14
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -830,6 +830,61 @@ class DB:
                JOIN parties p ON p.id = f.party_id JOIN slots s ON s.id = f.slot_id
                WHERE f.created_utc <= ? ORDER BY f.created_utc, f.id""", (iso(as_of),)).fetchall()
         return [r for r in rows if since is None or r["created_utc"] >= iso(since)]
+
+    # ------------------------------------------------------------ held-back reports
+
+    def replace_holdbacks(self, party, reporter_id, rows, now):
+        """Save this reporter's reports for a party. `rows`: [(target_id, reason, note)]. A target named again replaces
+        the earlier report (and is no longer dismissed); other targets stay. Marks the reporter as having answered."""
+        with self.conn:
+            for target, reason, note in rows:
+                self.conn.execute("DELETE FROM party_holdbacks WHERE party_id = ? AND reporter_id = ? AND target_id = ?",
+                                  (party["id"], str(reporter_id), str(target)))
+                self.conn.execute(
+                    "INSERT INTO party_holdbacks (run_id, slot_id, party_id, reporter_id, target_id, reason, note, "
+                    "created_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (party["run_id"], party["slot_id"], party["id"], str(reporter_id), str(target), reason, note, iso(now)))
+            self._wrapup(party["id"], reporter_id, False, now)
+
+    def clear_holdbacks(self, party, reporter_id, now):
+        """'Nobody held the party back': drop this reporter's reports for the party and record the answer."""
+        with self.conn:
+            self.conn.execute("DELETE FROM party_holdbacks WHERE party_id = ? AND reporter_id = ?",
+                              (party["id"], str(reporter_id)))
+            self._wrapup(party["id"], reporter_id, True, now)
+
+    def _wrapup(self, party_id, reporter_id, nobody, now):
+        self.conn.execute(
+            "INSERT INTO party_wrapups (party_id, reporter_id, nobody, created_utc) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (party_id, reporter_id) DO UPDATE SET nobody = EXCLUDED.nobody, created_utc = EXCLUDED.created_utc",
+            (party_id, str(reporter_id), bool(nobody), iso(now)))
+
+    def holdbacks_by(self, party_id, reporter_id):
+        return self.conn.execute("SELECT * FROM party_holdbacks WHERE party_id = ? AND reporter_id = ? ORDER BY id",
+                                 (party_id, str(reporter_id))).fetchall()
+
+    def wrapup(self, party_id, reporter_id):
+        return self.conn.execute("SELECT * FROM party_wrapups WHERE party_id = ? AND reporter_id = ?",
+                                 (party_id, str(reporter_id))).fetchone()
+
+    def holdback_rows(self, as_of, since=None, include_dismissed=False):
+        """Reports created in (since, as_of] with the slot and party number, oldest first."""
+        rows = self.conn.execute(
+            """SELECT h.*, s.slot_key, p.party_index FROM party_holdbacks h
+               JOIN slots s ON s.id = h.slot_id LEFT JOIN parties p ON p.id = h.party_id
+               WHERE h.created_utc <= ? ORDER BY h.created_utc, h.id""", (iso(as_of),)).fetchall()
+        return [r for r in rows if (since is None or r["created_utc"] >= iso(since))
+                and (include_dismissed or r["dismissed_utc"] is None)]
+
+    def dismiss_holdback(self, holdback_id, by, now, note=""):
+        with self.conn:
+            self.conn.execute("UPDATE party_holdbacks SET dismissed_by = ?, dismissed_utc = ?, dismissed_note = ? "
+                              "WHERE id = ?", (str(by), iso(now), note or None, holdback_id))
+
+    def restore_holdback(self, holdback_id):
+        with self.conn:
+            self.conn.execute("UPDATE party_holdbacks SET dismissed_by = NULL, dismissed_utc = NULL, "
+                              "dismissed_note = NULL WHERE id = ?", (holdback_id,))
 
     def move_slot_start(self, slot_id, start_utc):
         """Debug only: move a slot's start (used by /debug complete to make a slot count as ended)."""

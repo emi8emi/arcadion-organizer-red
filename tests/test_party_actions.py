@@ -98,7 +98,7 @@ def test_a_member_confirms_and_the_party_is_done_with_play_time_and_a_rate_butto
     logs = {r["discord_id"]: r["minutes"] for r in ctx.db.conn.execute("SELECT * FROM play_log")}
     assert logs == {str(i): 40 for i in range(1, 9)}
     assert "✅ Ended" in thread.edits[-1]["content"]
-    assert "Rate your party" in thread.sent[-1]["content"] and thread.sent[-1]["view"] is not None
+    assert "hold the party back" in thread.sent[-1]["content"] and thread.sent[-1]["view"] is not None
     assert time_reason(p, ctx.cfg, clock["now"]) == ""                  # ratings open before the slot would end
 
 

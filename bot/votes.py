@@ -21,6 +21,15 @@ FEEDBACK_CATEGORIES = {"toxic": ("Toxic or hostile behaviour", 1.0),
                        "late_no_show": ("Late or no-show", 0.2),
                        "performance": ("Mechanics or performance", 0.0),
                        "other": ("Something else", 0.0)}
+# Held-back reports: (label, score axis it feeds). Anyone in a party may say who held it back, themselves included.
+HOLDBACK_REASONS = {"not_ready": ("Not ready (didn't know the fight)", "skill"),
+                    "tired": ("Tired / not focused", "consistency"),
+                    "late_noshow": ("Late, left early or no-show", "reliability"),
+                    "needed_helpers": ("Needed more helpers", "skill"),
+                    "early_wipes": ("Caused a lot of early wipes", "skill"),
+                    "other": ("Something else", None)}
+SUPPORT_REASONS = ("not_ready", "needed_helpers", "early_wipes")    # what could mean "put them with more helpers"
+HOLDBACK_STEP, HOLDBACK_CAPS = 0.1, {"skill": 0.35, "consistency": 0.3, "reliability": 0.3}
 PARTY_RATINGS = ("like", "dislike")
 MAX_NOTE = 800
 LIKE_CAP, DISLIKE_CAP = 1.0, 3.0     # largest weight one exported entry can carry
@@ -166,6 +175,8 @@ def votes_for_export(db, cfg, player_ids, as_of):
     one side is not in this export. Everything is read as of `as_of`. Sorted by player id, so the same data
     always gives the same list.
     """
+    if not cfg.get("export_votes"):                               # like/dislike compatibility is parked for now
+        return []
     ids = {str(i) for i in player_ids}
     since = as_of - timedelta(days=cfg["vote_expiry_days"])
     net = defaultdict(float)
@@ -230,3 +241,94 @@ def feedback_counts(db, cfg, now):
         else:
             who[r["target_id"]][r["category"]].add(r["reporter_id"])
     return {t: {c: len(rs) for c, rs in cats.items()} for t, cats in who.items()}, general
+
+
+# ---------------------------------------------------------------- held-back reports
+
+def submit_holdbacks(ctx, reporter_id, party_id, targets, reason, note=""):
+    """Save this reporter's "held back" reports for a party: one per player named (themselves allowed). A player named
+    again replaces the earlier report. Returns (ok, message)."""
+    if reason not in HOLDBACK_REASONS:
+        return False, "Pick what held the party back."
+    party, why = check_rater(ctx.db, ctx.cfg, ctx.now(), reporter_id, party_id)
+    if party is None:
+        return False, why
+    members = {m["discord_id"] for m in ctx.db.party_members(party_id)}
+    targets = sorted({str(t) for t in targets})
+    if not targets:
+        return False, "Pick who held the party back."
+    if any(t not in members for t in targets):
+        return False, "That player was not in your party."
+    note = (note or "").strip()[:MAX_NOTE]
+    ctx.db.replace_holdbacks(party, reporter_id, [(t, reason, note) for t in targets], ctx.now())
+    return True, ""
+
+
+def submit_nobody(ctx, reporter_id, party_id):
+    """'No, all good': clears this reporter's reports for the party and records that they answered."""
+    party, why = check_rater(ctx.db, ctx.cfg, ctx.now(), reporter_id, party_id)
+    if party is None:
+        return False, why
+    ctx.db.clear_holdbacks(party, reporter_id, ctx.now())
+    return True, ""
+
+
+def _fade(cfg, as_of, created):
+    days = cfg["vote_expiry_days"]
+    age = (as_of - parse_iso(created)).total_seconds() / 86400
+    return max(0.0, 1 - age / days) if days else 1.0
+
+
+def holdback_counts(db, cfg, now):
+    """{target: {reason: {"others": different other reporters, "self": reported themselves}}} for live reports
+    inside the expiry window. Dismissed reports are left out."""
+    since = now - timedelta(days=cfg["vote_expiry_days"])
+    who = defaultdict(lambda: defaultdict(lambda: {"others": set(), "self": False}))
+    for r in db.holdback_rows(now, since):
+        slot = who[r["target_id"]][r["reason"]]
+        if r["reporter_id"] == r["target_id"]:
+            slot["self"] = True
+        else:
+            slot["others"].add(r["reporter_id"])
+    return {t: {rs: {"others": len(v["others"]), "self": v["self"]} for rs, v in reasons.items()}
+            for t, reasons in who.items()}
+
+
+def holdback_penalties(db, cfg, as_of):
+    """{target: {"skill"|"consistency"|"reliability": penalty 0..cap}} to subtract from the neutral score.
+
+    Only reports from OTHER players count (a self-report never lowers your own score), a player needs reports from
+    at least `holdback_min_reporters` different players first, each report counts its reason's weight, fading
+    linearly to nothing over `vote_expiry_days`, and dismissed reports are ignored."""
+    since = as_of - timedelta(days=cfg["vote_expiry_days"])
+    weights = cfg.get("holdback_weights") or {}
+    rows = [r for r in db.holdback_rows(as_of, since) if r["reporter_id"] != r["target_id"]]
+    reporters = defaultdict(set)
+    for r in rows:
+        reporters[r["target_id"]].add(r["reporter_id"])
+    raw = defaultdict(lambda: defaultdict(float))
+    for r in rows:
+        axis = HOLDBACK_REASONS[r["reason"]][1]
+        if axis and len(reporters[r["target_id"]]) >= cfg.get("holdback_min_reporters", 2):
+            raw[r["target_id"]][axis] += float(weights.get(r["reason"], 0)) * _fade(cfg, as_of, r["created_utc"])
+    return {t: {a: round(min(HOLDBACK_CAPS[a], HOLDBACK_STEP * v), 3) for a, v in axes.items() if v > 0}
+            for t, axes in raw.items()}
+
+
+def support_suggestions(db, cfg, now):
+    """{player_id: (other reporters, reported themselves)} for players the hub may suggest flagging as needing support:
+    enough different other players named them for a support reason, or they said so themselves."""
+    need = cfg.get("holdback_suggest_reporters", 2)
+    out = {}
+    for t, reasons in holdback_counts(db, cfg, now).items():
+        others, mine = set(), False
+        since = now - timedelta(days=cfg["vote_expiry_days"])
+        for r in db.holdback_rows(now, since):
+            if r["target_id"] == t and r["reason"] in SUPPORT_REASONS:
+                if r["reporter_id"] == t:
+                    mine = True
+                else:
+                    others.add(r["reporter_id"])
+        if mine or len(others) >= need:
+            out[t] = (len(others), mine)
+    return out

@@ -11,7 +11,7 @@ from bot import handlers
 from bot.posting import post_rating_prompts
 from bot.snapshots import take_due_snapshots
 from bot.solver_io import build_signups, fingerprint, import_draft
-from bot.views import FeedbackModal, RateListView, RatePartyButton, RatePromptView, RateView, open_rating
+from bot.views import RateListView, RatePartyButton, RatePromptView, RateView, open_rating
 from bot.votes import (cast_party_rating, check_rater, feedback_counts, inferred_scores, party_rating_counts,
                        rateable_parties, submit_feedback, summary_counts, votes_for_export)
 from conftest import NOW, S2, add_party_players, at, confirm, draft_for_day, organizer, player, run_async
@@ -23,6 +23,12 @@ S2B = "2026-11-02T20:00"
 SOLVER_DIR = Path(__file__).resolve().parent.parent.parent / "raid-solver"
 # S2 = Mon 17:00 EST = 22:00Z, 90 minutes: it ends 23:30Z. S2B ends 02:30Z the next day.
 ENDED = "2026-11-02T23:31"
+
+
+@pytest.fixture(autouse=True)
+def _old_votes_exported(ctx):
+    """The like/dislike compatibility is parked by default; these tests cover it, so switch it on."""
+    ctx.cfg["export_votes"] = True
 
 
 def two_parties(ctx, make_run):
@@ -279,38 +285,12 @@ def test_pressing_the_thread_button_opens_a_private_rating_view(ctx, make_run, c
     it = pressed(ctx, 1, pa)
     sent = it.response.sent[0]
     assert sent["ephemeral"] is True and isinstance(sent["view"], RateView)
-    assert "How was your party overall" in sent["content"]
-    assert [c.label for c in sent["view"].children] == ["Liked it", "Didn't enjoy it", "Give feedback"]
+    assert "Did anyone hold the party back?" in sent["content"]
+    assert [c.label for c in sent["view"].children] == ["No, all good", "Yes, someone did…"]
     assert "You were not in that party." in pressed(ctx, 9, pa).text
     assert "not ended" in pressed(ctx, 9, pb).text
     at(clock, "2026-11-20T00:00")
     assert "window closed" in pressed(ctx, 1, pa).text
-
-
-def test_the_buttons_save_the_party_rating_and_show_the_current_one(ctx, make_run, clock):
-    import discord
-    run, pa, _ = two_parties(ctx, make_run)
-    at(clock, ENDED)
-
-    async def scenario():
-        it = player(1)
-        await open_rating(ctx, it, pa)
-        view = it.response.sent[0]["view"]
-        like, dislike, _ = view.children
-        assert like.style == dislike.style == discord.ButtonStyle.secondary and "Your rating" not in view.render()
-        click = player(1)
-        await like.callback(click)
-        assert ctx.db.party_rating(pa, 1) == "like" and like.style == discord.ButtonStyle.success
-        assert "Your rating: 👍" in click.response.edits[-1]["content"]
-        await dislike.callback(player(1))
-        assert ctx.db.party_rating(pa, 1) == "dislike" and dislike.style == discord.ButtonStyle.danger
-        assert like.style == discord.ButtonStyle.secondary
-        assert await view.interaction_check(player(2)) is False
-        again = player(1)                                                 # reopening shows the saved rating
-        await open_rating(ctx, again, pa)
-        assert again.response.sent[0]["view"].rating == "dislike"
-    run_async(scenario())
-    assert ctx.db.conn.execute("SELECT COUNT(*) FROM party_ratings").fetchone()[0] == 2
 
 
 def test_a_click_after_the_window_closed_saves_nothing(ctx, make_run, clock):
@@ -326,10 +306,10 @@ def test_a_click_after_the_window_closed_saves_nothing(ctx, make_run, clock):
         await view.children[0].callback(click)
         assert "Nothing was saved" in click.response.edits[-1]["content"]
         fb = player(1)
-        await view.children[2].callback(fb)                                         # no form once it is closed
+        await view.children[1].callback(fb)                                         # no form once it is closed
         assert not fb.response.modals and "window closed" in fb.response.edits[-1]["content"]
     run_async(scenario())
-    assert ctx.db.conn.execute("SELECT COUNT(*) FROM party_ratings").fetchone()[0] == 0
+    assert ctx.db.wrapup(pa, 1) is None
 
 
 # ---------------------------------------------------------------- feedback
@@ -359,40 +339,6 @@ def test_feedback_names_players_of_the_same_party_and_replaces_the_earlier_one(c
     at(clock, "2026-11-20T00:00")
     assert "window closed" in send(ctx, 1, pa, [2], "toxic")[1]
     assert len(ctx.db.party_feedback_by(pa, 1)) == 3                              # nothing changed
-
-
-def test_the_feedback_modal_collects_players_category_and_details(ctx, make_run, clock):
-    run, pa, _ = two_parties(ctx, make_run)
-    at(clock, ENDED)
-
-    async def scenario():
-        it = player(1)
-        await open_rating(ctx, it, pa)
-        view = it.response.sent[0]["view"]
-        click = player(1)
-        await view.children[2].callback(click)
-        [modal] = click.response.modals
-        assert isinstance(modal, FeedbackModal) and len(modal.children) == 3
-        assert "1" not in [o.value for o in modal.players.options] and len(modal.players.options) == 7
-        assert modal.players.required is False and modal.note.required is False
-        modal.players._values, modal.category._values, modal.note._value = ["2"], ["communication"], "never spoke"
-        sub = player(1)
-        await modal.on_submit(sub)
-        assert "without your name" in sub.text
-        again = player(1)                                                        # reopening starts from what was sent
-        await view.children[2].callback(again)
-        [modal2] = again.response.modals
-        assert [o.value for o in modal2.players.options if o.default] == ["2"]
-        assert [o.value for o in modal2.category.options if o.default] == ["communication"]
-        assert modal2.note.default == "never spoke"
-        modal2.players._values, modal2.category._values, modal2.note._value = ["3"], ["late_no_show"], ""
-        await modal2.on_submit(player(1))                                         # a second category sits next to it
-        third = player(1)
-        await view.children[2].callback(third)
-        assert [o.value for o in third.response.modals[0].category.options if o.default] == ["late_no_show"]
-    run_async(scenario())
-    assert [(r["target_id"], r["category"], r["note"]) for r in ctx.db.party_feedback_by(pa, 1)] == [
-        ("2", "communication", "never spoke"), ("3", "late_no_show", "")]
 
 
 def test_a_swapped_out_players_ratings_and_feedback_go_with_them(ctx, make_run, clock):
@@ -522,46 +468,6 @@ def test_the_solver_entries_are_sorted_and_repeatable(ctx, make_run):
     assert ids == sorted(ids)
 
 
-def test_organizer_summaries_never_show_reporters(ctx, make_run, clock):
-    run, pa, _ = two_parties(ctx, make_run)
-    at(clock, ENDED)
-    for voter in (1, 3, 4):
-        cast_party_rating(ctx, voter, pa, "like")
-    cast_party_rating(ctx, 5, pa, "dislike")
-    send(ctx, 1, pa, [2], "toxic", "screamed at the healer")
-    send(ctx, 3, pa, [2], "toxic")
-    send(ctx, 4, pa, [2], "late_no_show", "ten minutes late")
-    send(ctx, 5, pa, [], "other", "voice chat was broken")
-    now = clock["now"]
-    assert party_rating_counts(ctx.db, ctx.cfg, now)["2"] == (3, 1)                # the player's own rating is not counted
-    assert party_rating_counts(ctx.db, ctx.cfg, now)["1"] == (2, 1)
-    reports, general = feedback_counts(ctx.db, ctx.cfg, now)
-    assert reports == {"2": {"toxic": 2, "late_no_show": 1}} and general == 1
-    for who in (1, 2, 5):
-        ctx.db.upsert_player(who, f"P{who}", now=NOW)
-
-    it = organizer()
-    run_async(handlers.feedback_summary(ctx, it))
-    text = it.text
-    assert "P2" in text and "toxic or hostile behaviour ×2" in text and "late or no-show ×1" in text and "parties 👍 3 / 👎 1" in text
-    assert "**P1**: parties 👍 2 / 👎 1" in text and "1 report(s) named nobody" in text
-    ctx.cfg["vote_floor"] = 4                                                    # P1 has 3 ratings: hidden, P2 has 4: shown
-    floor = organizer()
-    run_async(handlers.feedback_summary(ctx, floor))
-    assert "**P1**" not in floor.text and "parties 👍 3 / 👎 1" in floor.text and "fewer than 4 ratings not shown" in floor.text
-    ctx.cfg["vote_floor"] = 3
-    note = organizer()
-    run_async(handlers.feedback_player(ctx, note, type("M", (), {"id": 2})()))
-    assert "screamed at the healer" in note.text and "ten minutes late" in note.text
-    assert "P1" not in note.text and "P3" not in note.text and "P4" not in note.text      # nobody who reported
-    general_notes = organizer()
-    run_async(handlers.feedback_player(ctx, general_notes, None))
-    assert "voice chat was broken" in general_notes.text and "P5" not in general_notes.text
-    stranger = player(9)
-    run_async(handlers.feedback_summary(ctx, stranger))
-    assert "organizer" in stranger.text.lower() and "screamed" not in stranger.text
-
-
 def test_the_rate_command_lists_rateable_parties_and_opens_the_same_view(ctx, make_run, clock):
     run, pa, pb = two_parties(ctx, make_run)
     at(clock, "2026-11-02T12:00")
@@ -601,11 +507,11 @@ def test_the_loop_posts_the_rate_buttons_once_when_a_slot_ends(ctx, make_run, cl
     assert run_async(post_rating_prompts(ctx)) == 1                                  # S2 only
     thread = chan.threads[7000]
     msg = thread.sent[-1]
-    assert isinstance(msg["view"], RatePromptView) and "Rate your party" in msg["content"]
+    assert isinstance(msg["view"], RatePromptView) and "hold your party back" in msg["content"]
     assert [c.item.label for c in msg["view"].children] == ["Rate party 1"]
     assert [c.item.custom_id for c in msg["view"].children] == [f"rate:{pa}"]
     assert run_async(post_rating_prompts(ctx)) == 0                                  # once only
-    assert not [m for m in chan.threads[7001].sent if "Rate your party" in (m["content"] or "")]   # S2B had no prompt yet
+    assert not [m for m in chan.threads[7001].sent if "hold your party back" in (m["content"] or "")]   # S2B had no prompt yet
     at(clock, "2026-11-03T03:00")
     assert run_async(post_rating_prompts(ctx)) == 1
 
@@ -619,7 +525,7 @@ def test_the_prompt_says_nothing_about_votes_and_a_failed_post_is_retried(ctx, m
     ctx.db.add_vote(run["id"], 1, 1, 2, "like", clock["now"])
     assert run_async(post_rating_prompts(ctx)) == 1
     text = chan.threads[7000].sent[-1]["content"]
-    assert "like" not in text.lower().replace("rate your party", "") and "<@" not in text and "0" not in text
+    assert "<@" not in text and "0" not in text
 
 
 def test_no_prompt_after_the_window_and_none_without_a_thread(ctx, make_run, clock):
@@ -669,10 +575,10 @@ def test_rating_strings_and_components_respect_discords_limits(ctx, make_run, cl
         for b in view.children:
             assert 1 <= len(b.label) <= 80
         fb = player(1)                                              # the feedback form: 32-character names, 8 players
-        await view.children[2].callback(fb)
+        await view.children[1].callback(fb)
         [modal] = fb.response.modals
         assert len(modal.title) <= 45 and len(modal.children) <= 5
-        for o in [*modal.players.options, *modal.category.options]:
+        for o in [*modal.players.options, *modal.reason.options]:
             assert 1 <= len(o.label) <= 100 and len(o.value) <= 100
         assert len(modal.players.options) <= 25 and len(modal.note.placeholder) <= 100
         for label in modal.children:
