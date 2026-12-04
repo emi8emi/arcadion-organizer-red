@@ -281,6 +281,20 @@ def record_result(db, char_id, encounter, chosen, mode, state, now):
     return get_scores(db, char_id, encounter), raised
 
 
+def store_reached(ctx, char, doc, state, mode=None):
+    """Store the highest point `state` shows under `mode` as this character's reached prog (it only ever goes up).
+    Returns (prog_scores row, raised). The prog the player selected when signing up is never touched."""
+    enc = doc["encounter_id"]
+    stored = get_scores(ctx.db, char["id"], enc)
+    if stored is None:
+        with ctx.db.conn:
+            ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc) VALUES (?, ?, ?, ?) "
+                                "ON CONFLICT DO NOTHING", (char["id"], enc, json.dumps(state), iso(ctx.now())))
+        stored = get_scores(ctx.db, char["id"], enc)
+    chosen = effective_highest(doc, state, mode or ctx.cfg.get("prog_mode", "normal"), stored["confirmed_idx"])
+    return record_result(ctx.db, char["id"], enc, chosen, mode or ctx.cfg.get("prog_mode", "normal"), state, ctx.now())
+
+
 # ------------------------------------------------------------------ scoring
 
 async def recent_codes(ctx, char, count, hours):
@@ -312,7 +326,7 @@ async def recent_codes(ctx, char, count, hours):
     return codes[:count]
 
 
-async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, progress=None):
+async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, progress=None, codes=None):
     """Score a character's recent logs, keeping the stored state up to date after every report.
 
     Only reports from the last `hours` hours are read (0 = no limit; `count` always applies). Returns
@@ -326,7 +340,8 @@ async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, pr
             state, restarted = None, str(e)
     if state is None:
         state = prog_scorer.new_state(doc, char["name"], enc)
-    codes = await recent_codes(ctx, char, count, hours)
+    if codes is None:                              # a caller scoring several fights lists the reports once and passes them
+        codes = await recent_codes(ctx, char, count, hours)
     if codes:                                     # (an empty list would make the scorer fetch its own)
         state = await prog_scorer.score_player_async(
             ctx.fflogs.query, doc, state, char["name"], enc, reports=codes, progress=progress,

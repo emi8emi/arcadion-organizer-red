@@ -14,7 +14,7 @@ from .confirmations import MARKS
 from .db import parse_iso
 from .config import ROLES, role_label
 from .services import checkpoint_label, day_label
-from .votes import party_furthest, slot_end
+from .votes import party_furthest, party_validation, slot_end
 
 log = logging.getLogger("raidbot")
 
@@ -80,7 +80,7 @@ async def collect(ctx, run, day):
             ids = [m["discord_id"] for m in members]
             rows.append({"slot": slot, "party": party, "members": members, "have": have, "issues": issues,
                          "pf": ctx.db.party_pf(party["id"]), "reached": ctx.db.reached_counts(party["id"]),
-                         "furthest": party_furthest(ctx.db, party["id"]),
+                         "furthest": party_furthest(ctx.db, party["id"]), "validation": party_validation(ctx.db, party["id"]),
                          "checkpoints": ctx.db.checkpoints(run["fight_id"]),
                          "level": max((lvl for lvl, _ in issues), default=0),
                          "counts": cf.counts(ctx.db, slot["id"], ids),
@@ -140,6 +140,17 @@ def detail_text(run, row):
         spread = ", ".join(f"#{i}×{n}" for i, n in far["counts"].items())
         lines.append(f"📍 Furthest reached (players): "
                      f"{checkpoint_label(cps, far['idx']) if cps else '#' + str(far['idx'])} · {spread} · {tag}")
+    val = row.get("validation")
+    if val:
+        cps = row.get("checkpoints") or []
+        show = lambda i: checkpoint_label(cps, i) if cps else f"#{i}"          # noqa: E731
+        if val["status"] == "no_logs":
+            lines.append("🔎 FFLogs: no logs found for this slot (private, not uploaded, or members without a verified character)")
+        else:
+            verdict = {"match": "✅ players were right", "unchecked": "", "players_higher": "⚠ players said more than FFLogs shows",
+                       "players_lower": "players said less than FFLogs shows"}[val["verdict"]]
+            lines.append(f"🔎 FFLogs: {show(val['fflogs'])} ({val['members'][0]} of {val['members'][1]} members checked)"
+                         + (f" · {verdict}" if verdict else ""))
     lines += [f"🎮 Party Finder · {role_label(x['role'])}" + (f" · {x['name']}" if x["name"] else "")
               for x in row.get("pf", [])]
     lines += [f"{DOT[lvl]} {text}" for lvl, text in sorted(row["issues"], reverse=True)]

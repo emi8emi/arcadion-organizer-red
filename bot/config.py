@@ -60,6 +60,14 @@ DEFAULTS = {
     "fflogs_stale_days": 3,           # FFLogs data older than this is shown as stale in /feedback prog
     "fflogs_alert_minutes": 60,       # FFLogs failing this long: tell the organizers in the reminder channel once
     "fflogs_probe_minutes": 10,       # while it is failing, try it again this often to notice when it is back
+    "prog_jobs_enabled": True,          # look characters up on FFLogs by themselves (needs the FFLogs client id and secret)
+    "prog_register_count": 30,          # a newly verified character: read this many recent reports...
+    "prog_register_hours": 24 * 90,     # ...from the last this many hours (0 = no limit), for every fight with a prog point file
+    "prog_register_per_minute": 1,      # characters looked up per minute, so a burst of registrations is spread out
+    "prog_party_delay_minutes": 15,     # a party's members are looked up this long after it ended (logs get uploaded late)
+    "prog_party_retry_minutes": [120, 720],   # no logs for the slot yet: try again after these delays, then give up
+    "prog_window_margin_minutes": 30,   # pulls this close to the slot's start / end still count as the party's
+    "prog_mode": "normal",              # cleanup-tag handling for reached prog (see progscore.MODES)
     "export_votes": False,           # the old like/dislike compatibility is kept but no longer sent to the solver
     "compat_min_parties": 3,         # a like/dislike is inferred for a pair only after this many rated parties together
     "compat_prior": 2,               # shrinks inferred scores towards 0: score = diff * n / (n + prior)

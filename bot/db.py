@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 16
+REQUIRED_SCHEMA_VERSION = 17
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -879,6 +879,67 @@ class DB:
         return [r["reached_idx"] for r in self.conn.execute(
             "SELECT reached_idx FROM party_wrapups WHERE party_id = ? AND reached_idx IS NOT NULL ORDER BY reporter_id",
             (party_id,)).fetchall()]
+
+    # ------------------------------------------------------------ FFLogs jobs
+
+    def enqueue_prog_job(self, character_id, reason, due, now, fight_id=None, party_id=None, window=None):
+        """Queue one lookup unless an identical one is already waiting. Returns the job id or None."""
+        dup = self.conn.execute(
+            "SELECT id FROM prog_jobs WHERE status = 'queued' AND character_id = ? AND reason = ? "
+            "AND fight_id IS NOT DISTINCT FROM ? AND party_id IS NOT DISTINCT FROM ?",
+            (character_id, reason, fight_id, party_id)).fetchone()
+        if dup:
+            return None
+        with self.conn:
+            return self.conn.execute(
+                "INSERT INTO prog_jobs (character_id, fight_id, reason, party_id, window_start_utc, window_end_utc, "
+                "due_utc, created_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                (character_id, fight_id, reason, party_id, iso(window[0]) if window else None,
+                 iso(window[1]) if window else None, iso(due), iso(now))).fetchone()["id"]
+
+    def due_prog_jobs(self, reason, now, limit):
+        return self.conn.execute(
+            "SELECT * FROM prog_jobs WHERE status = 'queued' AND reason = ? AND due_utc <= ? ORDER BY due_utc, id LIMIT ?",
+            (reason, iso(now), limit)).fetchall()
+
+    def prog_job(self, job_id):
+        return self.conn.execute("SELECT * FROM prog_jobs WHERE id = ?", (job_id,)).fetchone()
+
+    def finish_prog_job(self, job_id, status, now, error=None):
+        with self.conn:
+            self.conn.execute("UPDATE prog_jobs SET status = ?, finished_utc = ?, last_error = ? WHERE id = ?",
+                              (status, iso(now), (error or "")[:300] or None, job_id))
+
+    def retry_prog_job(self, job_id, due, error=None):
+        with self.conn:
+            self.conn.execute("UPDATE prog_jobs SET attempts = attempts + 1, due_utc = ?, last_error = ? WHERE id = ?",
+                              (iso(due), (error or "")[:300] or None, job_id))
+
+    def queued_prog_jobs_of_party(self, party_id):
+        return self.conn.execute("SELECT id FROM prog_jobs WHERE party_id = ? AND status = 'queued'", (party_id,)).fetchall()
+
+    def prog_job_counts(self):
+        return {r["status"]: r["n"] for r in self.conn.execute(
+            "SELECT status, COUNT(*) AS n FROM prog_jobs GROUP BY status").fetchall()}
+
+    def set_party_fflogs(self, party_id, status, reached_idx, checked, total, now):
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO party_fflogs (party_id, status, reached_idx, members_checked, members_total, checked_utc) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (party_id) DO UPDATE SET status = EXCLUDED.status, "
+                "reached_idx = EXCLUDED.reached_idx, members_checked = EXCLUDED.members_checked, "
+                "members_total = EXCLUDED.members_total, checked_utc = EXCLUDED.checked_utc",
+                (party_id, status, reached_idx, checked, total, iso(now)))
+
+    def party_fflogs(self, party_id):
+        return self.conn.execute("SELECT * FROM party_fflogs WHERE party_id = ?", (party_id,)).fetchone()
+
+    def characters_missing_scores(self, fight_id, encounter):
+        """Verified characters with no prog_scores row for this fight yet and no waiting registration job."""
+        return self.conn.execute(
+            """SELECT c.* FROM characters c WHERE NOT EXISTS (SELECT 1 FROM prog_scores s WHERE s.character_id = c.id
+                 AND s.encounter = ?) AND NOT EXISTS (SELECT 1 FROM prog_jobs j WHERE j.character_id = c.id
+                 AND j.reason = 'register' AND j.status = 'queued')""", (encounter,)).fetchall()
 
     # ------------------------------------------------------------ service status (FFLogs)
 

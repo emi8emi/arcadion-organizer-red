@@ -168,7 +168,9 @@ async def auto_end_parties(ctx):
         end = slot_end(row)
         if end <= ctx.now() and ctx.db.end_party(row["id"], end, "auto", row["actual_minutes"] or row["minutes"]):
             ended.append(row["id"])
+    from .prog_queue import enqueue_party_end
     for party_id in ended:
+        enqueue_party_end(ctx, party_id)
         await refresh_party_message(ctx, party_id)
     return ended
 

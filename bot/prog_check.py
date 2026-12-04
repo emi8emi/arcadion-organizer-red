@@ -7,7 +7,7 @@ from . import progscore
 from .holdbacks import _name
 from .services import checkpoint_label
 from .db import parse_iso
-from .votes import demoted_players, holdback_counts, party_furthest
+from .votes import demoted_players, holdback_counts, party_furthest, party_validation
 
 
 def _encounter(ctx, fight):
@@ -92,6 +92,9 @@ def report_lines(ctx, player_id, fight):
     if far:
         tag = {"mixed": "⚠ answers differ, not trusted", "single": "one answer, unchecked", "agreed": "players agree, unchecked"}
         lines.append(f"Their latest party: players reported furthest {show(far['idx'])} ({tag[far['trust']]})")
+    val = party_validation(ctx.db, last) if last else None
+    if val and val["status"] == "checked" and val["fflogs"] is not None:
+        lines.append(f"Their latest party, by FFLogs: {show(val['fflogs'])} ({val['members'][0]} of {val['members'][1]} members checked)")
     if claimed is not None and best is not None and stale:
         lines.append("ℹ FFLogs data is stale, so the selection is unverified for now"
                      + (" (the latest party's player-reported progress is shown above)." if far else "."))

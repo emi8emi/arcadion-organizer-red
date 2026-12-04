@@ -402,3 +402,23 @@ def submit_furthest(ctx, reporter_id, party_id, idx):
         return False, "That checkpoint is not part of this fight."
     ctx.db.set_reached_idx(party, reporter_id, idx, ctx.now())
     return True, ""
+
+
+def party_validation(db, party_id):
+    """FFLogs' view of how far the party got next to what the players said, or None before FFLogs was checked.
+
+    {"status": "checked" | "no_logs", "fflogs": idx | None, "members": (checked, total), "players": party_furthest or None,
+     "verdict": "match" | "players_higher" | "players_lower" | "unchecked", "answers": {idx: "ok" | "high" | "low"}}.
+    A player answer above FFLogs is the one to watch for misuse; an answer below it is just modest or unsure."""
+    row = db.party_fflogs(party_id)
+    if row is None:
+        return None
+    players = party_furthest(db, party_id)
+    out = {"status": row["status"], "fflogs": row["reached_idx"], "members": (row["members_checked"], row["members_total"]),
+           "players": players, "verdict": "unchecked", "answers": {}}
+    if row["reached_idx"] is not None:
+        mark = lambda i: "ok" if i == row["reached_idx"] else ("high" if i > row["reached_idx"] else "low")   # noqa: E731
+        out["answers"] = {i: mark(i) for i in (players["counts"] if players else {})}
+        if players:
+            out["verdict"] = {"ok": "match", "high": "players_higher", "low": "players_lower"}[mark(players["idx"])]
+    return out
