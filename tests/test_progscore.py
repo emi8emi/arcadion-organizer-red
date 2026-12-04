@@ -218,20 +218,21 @@ def test_score_sets_prog_in_each_mode(ctx, monkeypatch):
     stub_scorer(monkeypatch, [UP_TO_GAOLS] + [UP_TO_TITAN] * 4)
     it = organizer()
     run_async(handlers.debug_score(ctx, it, member(), mode="normal"))
-    assert ctx.db.get_player(7)["prog_index"] == 9 and "Gaols" in it.text
+    assert progscore.get_scores(ctx.db, 1, 1074)["confirmed_idx"] == 9 and "Gaols" in it.text
+    assert ctx.db.get_player(7)["prog_index"] is None                   # what they selected is never touched
     it = organizer()
     run_async(handlers.debug_score(ctx, it, member(), mode="consistent"))
-    assert ctx.db.get_player(7)["prog_index"] == 9                      # never goes down
+    assert progscore.get_scores(ctx.db, 1, 1074)["confirmed_idx"] == 9  # never goes down
     assert "❌" in it.text                                             # the failed cleanup point is shown
 
 
-def test_consistent_mode_alone_sets_the_lower_prog(ctx, monkeypatch):
+def test_consistent_mode_alone_stores_the_lower_reached_prog(ctx, monkeypatch):
     synced(ctx)
     ctx.fflogs = FakeLogs()
     add_char(ctx)
     stub_scorer(monkeypatch, [UP_TO_GAOLS] + [UP_TO_TITAN] * 4)
     run_async(handlers.debug_score(ctx, organizer(), member(), mode="consistent"))
-    assert ctx.db.get_player(7)["prog_index"] == 8
+    assert progscore.get_scores(ctx.db, 1, 1074)["confirmed_idx"] == 8
 
 
 def test_confirmed_prog_is_kept_and_latest_is_tracked(ctx, monkeypatch):
@@ -246,10 +247,10 @@ def test_confirmed_prog_is_kept_and_latest_is_tracked(ctx, monkeypatch):
     row = progscore.get_scores(ctx.db, 1, 1074)
     assert (row["confirmed_idx"], row["latest_idx"]) == (9, 3)
     assert row["confirmed_utc"] and row["latest_utc"]
-    assert ctx.db.get_player(7)["prog_index"] == 9 and "stays at" in it.text
+    assert ctx.db.get_player(7)["prog_index"] is None and "selected is unchanged: unset" in it.text
 
 
-def test_manual_prog_above_the_scored_one_is_not_lowered(ctx, monkeypatch):
+def test_scoring_never_changes_the_selected_prog(ctx, monkeypatch):
     synced(ctx)
     ctx.fflogs = FakeLogs()
     add_char(ctx)
@@ -324,7 +325,7 @@ def test_score_with_no_pulls_leaves_prog_alone(ctx, monkeypatch):
     stub_scorer(monkeypatch, [])
     it = organizer()
     run_async(handlers.debug_score(ctx, it, member()))
-    assert ctx.db.get_player(7)["prog_index"] == 4 and "stays at" in it.text
+    assert ctx.db.get_player(7)["prog_index"] == 4 and "selected is unchanged" in it.text
 
 
 def test_score_reports_fflogs_errors(ctx, monkeypatch):

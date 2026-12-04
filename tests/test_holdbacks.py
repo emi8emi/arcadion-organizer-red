@@ -1,10 +1,10 @@
-"""Held-back reports: who may send them, the private prompt, organizer review and dismissal, scores, suggestions."""
+"""Expectation reports: who may send them, the private prompt, organizer review and dismissal, scores, suggestions."""
 from datetime import timedelta
 
 from bot import handlers, hub, scores
 from bot.holdbacks import ReviewView
 from bot.views import HoldbackModal, open_rating
-from bot.votes import (holdback_counts, holdback_penalties, submit_holdbacks, submit_nobody, support_suggestions,
+from bot.votes import (holdback_counts, holdback_penalties, submit_holdbacks, submit_nobody, submit_reached, support_suggestions,
                        votes_for_export)
 from conftest import NOW, organizer, player, run_async
 from test_votes import ENDED, at, two_parties
@@ -55,7 +55,7 @@ def test_the_prompt_view_and_modal(ctx, make_run, clock):
         it = player(1)
         await open_rating(ctx, it, pa)
         view = it.response.sent[0]["view"]
-        assert "Did anyone hold the party back?" in it.text
+        assert "Did the party meet your expectations?" in it.text
         yes = player(1)
         await view.children[1].callback(yes)
         [modal] = yes.response.modals
@@ -78,8 +78,8 @@ def test_the_prompt_view_and_modal(ctx, make_run, clock):
         await view.children[0].callback(player(1))
         sure = player(1)
         await view.children[0].callback(sure)
-        assert "✅ Saved: nobody held the party back" in sure.response.edits[-1]["content"]
-        assert [c.label for c in view.children] == ["No, all good", "Yes, someone did…"]
+        assert "✅ Saved: the party met your expectations" in sure.response.edits[-1]["content"]
+        assert [c.label for c in view.children][:2] == ["Yes, it did", "Not quite…"]
         first = player(3)                                                         # no reports yet: saved straight away
         await open_rating(ctx, first, pa)
         v3 = first.response.sent[0]["view"]
@@ -181,3 +181,170 @@ def test_the_hub_suggests_a_support_flag_after_enough_reports(ctx, make_run, clo
     ctx.db.set_support_need(run["fight_id"], "2", 1, False, "99", clock["now"])      # already flagged: not suggested again
     text = "\n".join(hub.support_suggestion_lines(ctx, run))
     assert "<@2>" not in text and "<@4>" in text
+
+
+def test_the_target_question_is_saved_apart_from_the_held_back_answer(ctx, make_run, clock):
+    from bot.dashboard import detail_text
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+
+    async def scenario():
+        it = player(1)
+        await open_rating(ctx, it, pa)
+        view = it.response.sent[0]["view"]
+        labels = [c.label for c in view.children]
+        assert labels == ["Yes, it did", "Not quite…", "We reached the target", "We didn't reach the target"]
+        yes = player(1)
+        await view.children[2].callback(yes)
+        assert "✅ Saved." in yes.response.edits[-1]["content"] and "Reached the target: yes" in yes.response.edits[-1]["content"]
+        assert ctx.db.wrapup(pa, 1)["nobody"] is None                          # the other question is still open
+        await view.children[3].callback(player(1))                             # changing the answer replaces it
+        await view.children[1].callback(player(1))
+        other = player(3)
+        await open_rating(ctx, other, pa)
+        await other.response.sent[0]["view"].children[2].callback(player(3))
+    run_async(scenario())
+    assert ctx.db.reached_counts(pa) == (1, 1)
+    send(ctx, 1, pa, [2], "tired")                                             # a held-back answer keeps the target one
+    assert ctx.db.wrapup(pa, 1)["reached_target"] is False and ctx.db.wrapup(pa, 1)["nobody"] is False
+    at(clock, "2026-11-20T00:00")
+    assert submit_reached(ctx, 1, pa, True)[0] is False
+
+
+def test_the_review_can_flag_a_player_for_support_after_the_organizer_decides(ctx, make_run, clock):
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    send(ctx, 1, pa, [2], "needed_helpers")
+
+    async def scenario():
+        o = organizer()
+        await handlers.feedback_player(ctx, o, type("M", (), {"id": 2})())
+        view = o.response.sent[0]["view"]
+        flag = view.children[-1]
+        assert flag.label == "Flag as needing support" and not flag.disabled
+        await flag.callback(organizer())
+        assert view.children[-1].label == "Already flagged for support" and view.children[-1].disabled
+        everyone = organizer()
+        await handlers.feedback_player(ctx, everyone, None)
+        assert all(getattr(c, "label", "") != "Flag as needing support" for c in everyone.response.sent[0]["view"].children)
+    run_async(scenario())
+    assert ctx.db.support_needs(run["fight_id"])["2"] == {"helpers": 1, "required": False}
+
+
+# ---------------------------------------------------------------- temporary demotion
+
+def progs(ctx, run, now):
+    from bot.solver_io import build_signups
+    data, warnings = build_signups(ctx.db, run, ctx.cfg, None, now)
+    return {p["id"]: p["prog"] for p in data["players"]}, warnings
+
+
+def party_row(ctx, party_id):
+    return ctx.db.conn.execute("SELECT * FROM parties WHERE id = ?", (party_id,)).fetchone()
+
+
+def test_four_reporters_in_one_party_place_a_player_one_checkpoint_lower_until_dismissed(ctx, make_run, clock):
+    from bot.votes import demoted_players
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    now = clock["now"]
+    ctx.db.upsert_player(2, "Player 2", prog_index=2, now=NOW)
+    before, _ = progs(ctx, run, now)
+    assert before["2"] == 2
+    for who in (1, 3, 4):
+        send(ctx, who, pa, [2], "not_ready")
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {}          # three reporters are not enough
+    send(ctx, 5, pa, [2], "early_wipes")
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {"2": {"reporters": 4, "parties": 1, "clean": 0, "need": 2}}
+    after, warnings = progs(ctx, run, now)
+    assert after["2"] == before["2"] - 1 and all(after[k] == before[k] for k in before if k != "2")
+    assert any("<@" not in w and "(2) is placed one checkpoint below" in w and "4 players" in w for w in warnings)
+    row = [r for r in ctx.db.holdback_rows(now) if r["reporter_id"] == "5"][0]
+    ctx.db.dismiss_holdback(row["id"], 99, now)                                   # an organizer dismisses one report
+    assert progs(ctx, run, now)[0]["2"] == before["2"]
+
+
+def test_other_reasons_self_reports_and_helpers_do_not_demote(ctx, make_run, clock):
+    from bot.votes import demoted_players
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    now = clock["now"]
+    for who in (1, 3, 4, 5):
+        send(ctx, who, pa, [2], "tired")                                          # not about the mechanics
+    for who in (1, 3, 4, 5, 2):
+        send(ctx, who, pa, [6], "late_noshow")
+    for who in (6,):
+        send(ctx, who, pa, [7], "not_ready")
+    send(ctx, 7, pa, [7], "not_ready")                                            # self-reports never count
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {}
+
+
+def test_two_reporters_in_each_of_two_parties_demote_and_clean_parties_lift_it(ctx, make_run, clock):
+    from bot.votes import demoted_players
+    run, pa, pb = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    now = clock["now"]
+    pa_row, pb_row = party_row(ctx, pa), party_row(ctx, pb)
+    for who in (1, 3):
+        ctx.db.replace_holdbacks(pa_row, who, [("2", "not_ready", "")], now)
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {}          # only one party has two reporters
+    for who in (9, 10):
+        ctx.db.replace_holdbacks(pb_row, who, [("2", "early_wipes", "")], now)
+    assert demoted_players(ctx.db, ctx.cfg, now, run["fight_id"]) == {"2": {"reporters": 4, "parties": 2, "clean": 0, "need": 2}}
+    later = now + timedelta(days=3)                                               # two clean parties of the same fight
+    for i in range(2):
+        with ctx.db.conn:
+            ctx.db.conn.execute(
+                "INSERT INTO parties (run_id, slot_id, party_index, status, target_idx, ended_utc) "
+                "SELECT run_id, slot_id, ?, 'done', 0, ? FROM parties WHERE id = ?",
+                (5 + i, (now + timedelta(days=1, hours=i)).strftime("%Y-%m-%dT%H:%M:%S+00:00"), pa))
+        new = ctx.db.conn.execute("SELECT max(id) AS m FROM parties").fetchone()["m"]
+        with ctx.db.conn:
+            ctx.db.conn.execute("INSERT INTO party_members (party_id, discord_id, role) VALUES (?, '2', 'main_tank')", (new,))
+        if i == 0:
+            assert "2" in demoted_players(ctx.db, ctx.cfg, later, run["fight_id"])   # one clean party is not enough yet
+    assert demoted_players(ctx.db, ctx.cfg, later, run["fight_id"]) == {}
+
+
+def add_reached(ctx, fight, player_id, confirmed, latest=None):
+    from bot.prog_check import _encounter
+    enc = _encounter(ctx, fight) or 1
+    with ctx.db.conn:
+        cid = ctx.db.conn.execute(
+            "INSERT INTO characters (discord_id, lodestone_id, name, world, verified_utc) VALUES (?, ?, 'Alt Name', 'Odin', ?) "
+            "RETURNING id", (str(player_id), f"lode{player_id}", "2026-11-01T00:00:00+00:00")).fetchone()["id"]
+        ctx.db.conn.execute(
+            "INSERT INTO prog_scores (character_id, encounter, state, updated_utc, confirmed_idx, latest_idx) "
+            "VALUES (?, ?, '{}', ?, ?, ?)", (cid, enc, "2026-11-01T00:00:00+00:00", confirmed, latest))
+
+
+def test_the_hub_lists_demoted_players_and_the_prog_check_shows_selected_reached_and_expected(ctx, make_run, clock):
+    from bot.prog_check import report_lines
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    now = clock["now"]
+    fight = ctx.db.fight(run["fight_id"])
+    ctx.db.upsert_player(2, "Player 2", prog_index=2, now=NOW)
+    add_reached(ctx, fight, 2, confirmed=1)
+    assert hub.demotion_lines(ctx, run) == []
+    before = "\n".join(report_lines(ctx, 2, fight))
+    assert "Selected:" in before and "Reached (FFLogs) Alt Name @ Odin: highest" in before
+    assert "Expected (what the solver uses):" in before and "(as selected)" in before
+    assert "⚠ Selected is 1 checkpoint(s) above what FFLogs shows" in before
+    for who in (1, 3, 4, 5):
+        send(ctx, who, pa, [2], "not_ready")
+    [line] = hub.demotion_lines(ctx, run)
+    assert line.startswith("⬇ <@2> is placed one checkpoint below their prog (4 reporters in 1 party; clean parties 0/2)")
+    after = "\n".join(report_lines(ctx, 2, fight))
+    assert "one checkpoint lower: 4 players reported them in 1 party" in after and "not ready (didn't know the fight) ×4" in after
+    ctx.db.upsert_player(4, "Player 4", prog_index=1, now=NOW)
+    add_reached(ctx, fight, 4, confirmed=3)
+    assert "✅ Selected is within what FFLogs shows." in "\n".join(report_lines(ctx, 4, fight))
+    ctx.db.upsert_player(6, "Player 6", prog_index=1, now=NOW)
+    assert "no verified character" in "\n".join(report_lines(ctx, 6, fight))
+    it = organizer()
+    run_async(handlers.prog_check(ctx, it, type("M", (), {"id": 2})(), None))
+    assert "Expected" in it.text
+    stranger = player(9)
+    run_async(handlers.prog_check(ctx, stranger, type("M", (), {"id": 2})(), None))
+    assert "organizer" in stranger.text.lower() and "Expected" not in stranger.text

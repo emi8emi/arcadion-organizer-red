@@ -1,4 +1,4 @@
-"""Organizer review of "held the party back" reports: who was named for what, and dismissing a report that looks
+"""Organizer review of "fell short of expectations" reports: who was named for what, and dismissing a report that looks
 like misuse. Reporters are never shown. A dismissed report stays on record but no longer counts towards scores or
 support suggestions; it can be restored."""
 import logging
@@ -75,12 +75,22 @@ class ReviewView(discord.ui.View):
             self.add_item(ReportSelect(self.rows, self.selected, self.ctx))
             row = next((r for r in self.rows if r["id"] == self.selected), None)
             self.add_item(DismissButton(restore=bool(row and row["dismissed_utc"]), disabled=row is None))
+            if self.target:
+                self.add_item(FlagSupportButton(self.flagged()))
+
+    def fight_id(self):
+        run = self.ctx.db.run(self.rows[0]["run_id"]) if self.rows else None
+        return run["fight_id"] if run else None
+
+    def flagged(self):
+        fid = self.fight_id()
+        return fid is not None and str(self.target) in self.ctx.db.support_needs(fid)
 
     def text(self):
         who = f" about {_name(self.ctx, self.target)}" if self.target else ""
         if not self.rows:
-            return f"No held-back reports{who} in the last {self.ctx.cfg['vote_expiry_days']} days."
-        lines = [f"**Held-back reports{who}**, newest first. Reporters are not shown. Pick one to dismiss it "
+            return f"No expectation reports{who} in the last {self.ctx.cfg['vote_expiry_days']} days."
+        lines = [f"**Expectation reports{who}**, newest first. Reporters are not shown. Pick one to dismiss it "
                  "if it looks like misuse (it stops counting, and you can restore it)."]
         lines += [report_line(self.ctx, r, i) for i, r in enumerate(self.rows, 1)]
         if len(report_rows(self.ctx, self.target)) > MAX_ROWS:
@@ -121,4 +131,17 @@ class DismissButton(discord.ui.Button):
             v.ctx.db.restore_holdback(v.selected)
         else:
             v.ctx.db.dismiss_holdback(v.selected, interaction.user.id, v.ctx.now())
+        await v.redraw(interaction)
+
+
+class FlagSupportButton(discord.ui.Button):
+    """The organizer's decision: reports only suggest it. Flags the player as needing one supporter (not required)."""
+
+    def __init__(self, flagged):
+        super().__init__(label="Already flagged for support" if flagged else "Flag as needing support",
+                         disabled=flagged, style=discord.ButtonStyle.primary)
+
+    async def callback(self, interaction):
+        v = self.view
+        v.ctx.db.set_support_need(v.fight_id(), v.target, 1, False, interaction.user.id, v.ctx.now())
         await v.redraw(interaction)

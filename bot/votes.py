@@ -249,14 +249,14 @@ def submit_holdbacks(ctx, reporter_id, party_id, targets, reason, note=""):
     """Save this reporter's "held back" reports for a party: one per player named (themselves allowed). A player named
     again replaces the earlier report. Returns (ok, message)."""
     if reason not in HOLDBACK_REASONS:
-        return False, "Pick what held the party back."
+        return False, "Pick what fell short."
     party, why = check_rater(ctx.db, ctx.cfg, ctx.now(), reporter_id, party_id)
     if party is None:
         return False, why
     members = {m["discord_id"] for m in ctx.db.party_members(party_id)}
     targets = sorted({str(t) for t in targets})
     if not targets:
-        return False, "Pick who held the party back."
+        return False, "Pick who fell short."
     if any(t not in members for t in targets):
         return False, "That player was not in your party."
     note = (note or "").strip()[:MAX_NOTE]
@@ -265,7 +265,7 @@ def submit_holdbacks(ctx, reporter_id, party_id, targets, reason, note=""):
 
 
 def submit_nobody(ctx, reporter_id, party_id):
-    """'No, all good': clears this reporter's reports for the party and records that they answered."""
+    """'Yes, it did': clears this reporter's reports for the party and records that they answered."""
     party, why = check_rater(ctx.db, ctx.cfg, ctx.now(), reporter_id, party_id)
     if party is None:
         return False, why
@@ -331,4 +331,46 @@ def support_suggestions(db, cfg, now):
                     others.add(r["reporter_id"])
         if mine or len(others) >= need:
             out[t] = (len(others), mine)
+    return out
+
+
+def submit_reached(ctx, reporter_id, party_id, reached):
+    """Save this player's answer to "did the party reach its target?". Returns (ok, message)."""
+    party, why = check_rater(ctx.db, ctx.cfg, ctx.now(), reporter_id, party_id)
+    if party is None:
+        return False, why
+    ctx.db.set_reached_target(party, reporter_id, bool(reached), ctx.now())
+    return True, ""
+
+
+def demoted_players(db, cfg, as_of, fight_id):
+    """{player_id: {"reporters": n, "parties": n}} for players the export places one checkpoint below the prog they chose.
+
+    A player is demoted when, for this fight, different OTHER players reported them for a `demote_reasons` reason
+    (not ready / early wipes: the mechanics, before the goal) in one party (`demote_one_party_reporters`) or in several
+    parties (`demote_multi_party_reporters` in each of `demote_multi_party_count`). Dismissed reports do not count.
+    They go back to their chosen prog after `demote_recover_parties` parties of this fight that ended after the last
+    such report, which got no such report."""
+    since = as_of - timedelta(days=cfg["vote_expiry_days"])
+    reasons = set(cfg.get("demote_reasons") or [])
+    rows = [r for r in db.holdback_rows(as_of, since) if r["fight_id"] == fight_id and r["reason"] in reasons
+            and r["reporter_id"] != r["target_id"]]
+    by_target = defaultdict(lambda: defaultdict(set))
+    last = {}
+    for r in rows:
+        by_target[r["target_id"]][r["party_id"] if r["party_id"] is not None else f"gone{r['id']}"].add(r["reporter_id"])
+        last[r["target_id"]] = max(last.get(r["target_id"], ""), r["created_utc"])
+    out = {}
+    one, many, parties_needed = (cfg.get("demote_one_party_reporters", 4), cfg.get("demote_multi_party_reporters", 2),
+                                 cfg.get("demote_multi_party_count", 2))
+    for target, parties in by_target.items():
+        big = sum(1 for who in parties.values() if len(who) >= many)
+        if not (any(len(who) >= one for who in parties.values()) or big >= parties_needed):
+            continue
+        flagged = set(parties)
+        clean = [p for p in db.parties_ended_after(target, fight_id, last[target]) if p not in flagged]
+        if len(clean) >= cfg.get("demote_recover_parties", 2):
+            continue
+        out[target] = {"reporters": len(set().union(*parties.values())), "parties": len(parties), "clean": len(clean),
+                       "need": cfg.get("demote_recover_parties", 2)}
     return out

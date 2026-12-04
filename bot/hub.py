@@ -70,17 +70,30 @@ def next_step(ctx, run, day, rows):
 
 
 def support_suggestion_lines(ctx, run, limit=3):
-    """Players several others said held a party back for a support reason (or who said so themselves) and who are not
+    """Players several others said fell short of a party's expectations for a support reason (or who said so themselves) and who are not
     flagged for support yet. Only a hint: organizers decide in /helper."""
     from .votes import support_suggestions
     flagged = ctx.db.support_needs(run["fight_id"])
     todo = [(p, n, me) for p, (n, me) in support_suggestions(ctx.db, ctx.cfg, ctx.now()).items() if p not in flagged]
     todo.sort(key=lambda x: (-x[1], x[0]))
     lines = [f"💡 Consider flagging <@{p}> as needing support ("
-             + (f"{n} player(s) said they held a party back" if n else "they said so themselves")
+             + (f"{n} player(s) said they fell short of what the party expected" if n else "they said so themselves")
              + (", and they agree" if n and me else "") + ")." for p, n, me in todo[:limit]]
     if len(todo) > limit:
         lines.append(f"💡 {len(todo) - limit} more suggested: /feedback summary.")
+    return lines
+
+
+def demotion_lines(ctx, run, limit=3):
+    """Players the export places one checkpoint below their prog because of reports (see votes.demoted_players)."""
+    from .votes import demoted_players
+    helpers = ctx.db.helper_ids(run["fight_id"])
+    found = {p: d for p, d in demoted_players(ctx.db, ctx.cfg, ctx.now(), run["fight_id"]).items() if p not in helpers}
+    lines = [f"⬇ <@{p}> is placed one checkpoint below their prog ({d['reporters']} reporters in {d['parties']} "
+             f"part{'y' if d['parties'] == 1 else 'ies'}; clean parties {d['clean']}/{d['need']}). /feedback prog to check."
+             for p, d in sorted(found.items())[:limit]]
+    if len(found) > limit:
+        lines.append(f"⬇ {len(found) - limit} more placed lower: /feedback summary.")
     return lines
 
 
@@ -103,6 +116,7 @@ def overview_text(ctx, run, day, rows, slot_id=None):
                 lines.append(f"🚩 {r['slot']['slot_key'][11:16]} Party {p['party_index'] + 1}: help requested by "
                              f"<@{p['help_by']}>" + (f" ({p['help_note']})" if p["help_note"] else ""))
     lines += support_suggestion_lines(ctx, run)
+    lines += demotion_lines(ctx, run)
     if slot_id is not None:
         lines += support.gap_lines(ctx, run, support.slot_gaps(ctx, run, slot_id))[:6]
     if short:

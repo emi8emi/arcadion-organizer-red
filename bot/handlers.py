@@ -737,12 +737,12 @@ def _name(ctx, pid):
 
 
 async def feedback_summary(ctx, interaction):
-    """Organizers: per player, how many different players said they held a party back, and why. Names no reporter."""
+    """Organizers: per player, how many different players said they fell short of the party's expectations, and why. Names no reporter."""
     if not await require_organizer(ctx, interaction):
         return
     from . import holdbacks
     lines = holdbacks.summary_lines(ctx)
-    head = (f"Held-back reports from the last {ctx.cfg['vote_expiry_days']} days. ×N is the number of different players "
+    head = (f"Expectation reports from the last {ctx.cfg['vote_expiry_days']} days. ×N is the number of different players "
             "who named them; names of reporters are never shown. Use /feedback player to read the notes and dismiss "
             "a report that looks like misuse.")
     if not lines:
@@ -751,6 +751,17 @@ async def feedback_summary(ctx, interaction):
     await say(interaction, first)
     for msg in rest:
         await interaction.followup.send(msg, ephemeral=True)
+
+
+async def prog_check(ctx, interaction, member, content=None):
+    """Organizers: selected, reached (FFLogs) and expected prog of one player."""
+    if not await require_organizer(ctx, interaction):
+        return
+    fight = await _debug_fight(ctx, interaction, content)
+    if fight is None:
+        return
+    from .prog_check import report_lines
+    await say(interaction, "\n".join(report_lines(ctx, member.id, fight))[:1990])
 
 
 async def feedback_player(ctx, interaction, player=None):
@@ -867,7 +878,8 @@ def _day(iso_text):
 
 async def debug_score(ctx, interaction, member, mode="normal", count=10, character=None, reset=False, content=None,
                       hours=None):
-    """Testing aid: score a player's recent FFLogs reports and raise their prog to the highest point found.
+    """Testing aid: score a player's recent FFLogs reports and store the highest point they reached. The prog they
+    selected when signing up is never changed.
 
     mode 'normal' treats cleanup-tagged points like any other; 'consistent' skips cleanup points whose
     consistency check failed. hours = how far back to read reports (default cfg prog_fetch_hours = 48;
@@ -908,11 +920,8 @@ async def debug_score(ctx, interaction, member, mode="normal", count=10, charact
         return await say(interaction, f"FFLogs problem: {e} Progress so far is kept; run it again to continue.")
     except progscore.ProgPointError as e:
         return await say(interaction, f"The prog point file is not usable: {e}")
-    player = ctx.db.get_player(member.id)
     stored = progscore.get_scores(ctx.db, char["id"], doc["encounter_id"])
-    known = [i for i in (player["prog_index"] if player else None, stored["confirmed_idx"] if stored else None)
-             if i is not None]
-    current = max(known, default=None)                       # where the character already is
+    current = stored["confirmed_idx"] if stored else None    # where FFLogs already showed them (never the signup)
     text = _score_summary(doc, state, ch.label(char), current)
     text += f"\nRead reports from the last {hours} hour(s)." if hours else "\nRead reports with no time limit."
     if restarted:
@@ -927,12 +936,9 @@ async def debug_score(ctx, interaction, member, mode="normal", count=10, charact
     if row["confirmed_idx"] is not None:
         text += f"\nHighest confirmed: {label(row['confirmed_idx'])}, {row['confirmed_mode']}, {_day(row['confirmed_utc'])}" \
                 + (" (new)" if raised else "")
-    current = ctx.db.get_player(member.id)["prog_index"] if ctx.db.get_player(member.id) else None
-    if row["confirmed_idx"] is not None and (current is None or row["confirmed_idx"] > current):
-        ctx.db.upsert_player(member.id, member.display_name, prog_index=row["confirmed_idx"], now=ctx.now())
-        text += f"\nSet {member.display_name}'s prog to **{label(row['confirmed_idx'])}**."
-    else:
-        text += f"\n{member.display_name}'s prog stays at " + (label(current) if current is not None else "unset") + "."
+    chosen_prog = (ctx.db.get_player(member.id) or {"prog_index": None})["prog_index"]
+    text += (f"\nThe prog {member.display_name} selected is unchanged: "
+             + (label(chosen_prog) if chosen_prog is not None else "unset") + " (/feedback prog compares the two).")
     await say(interaction, text[:1990])
 
 
