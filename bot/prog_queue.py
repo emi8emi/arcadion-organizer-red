@@ -8,6 +8,7 @@ player selected, which is never changed here.
 """
 import logging
 from datetime import timedelta
+from types import SimpleNamespace
 
 from . import characters as ch
 from . import progscore
@@ -126,14 +127,16 @@ async def run_job(ctx, job):
 
 
 async def _register(ctx, char):
+    """List the newest reports once, then per fight read them until `prog_register_reports` had pulls of it."""
     fights = scoreable_fights(ctx)
     if not fights:
         return
-    codes = await progscore.recent_codes(ctx, char, ctx.cfg.get("prog_register_count", 30),
-                                         ctx.cfg.get("prog_register_hours", 24 * 90))
+    cached = SimpleNamespace(db=ctx.db, cfg=ctx.cfg, now=ctx.now, fflogs=progscore.CachedLogs(ctx.fflogs))
+    codes = await progscore.recent_codes(cached, char, ctx.cfg.get("prog_register_scan", 100), 0)
     for fight, doc in fights:
-        state, _ = await progscore.score_character(ctx, char, doc, codes=codes)
-        progscore.store_reached(ctx, char, doc, state)
+        state, _ = await progscore.score_for_fight(cached, char, doc, codes, ctx.cfg.get("prog_register_reports", 30))
+        if state is not None:
+            progscore.store_reached(cached, char, doc, state)
 
 
 def _window_pulls(state, start, end):

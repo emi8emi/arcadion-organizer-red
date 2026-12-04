@@ -16,7 +16,7 @@ def test_a_player_without_history_is_neutral(ctx, make_run):
     run = make_run(status="closed")
     fill_one_party(ctx, run, SLOT)
     _, got = exported(ctx, run)
-    assert set(got) and all(v == {"reliability": 0.5, "consistency": 0.5, "skill": 0.5} for v in got.values())
+    assert set(got) and all(v == {"reliability": 0.5, "consistency": 0.5, "skill": 0.5, "verified_prog": None} for v in got.values())
 
 
 def test_reliability_rises_with_parties_played_and_falls_with_no_shows():

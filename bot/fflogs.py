@@ -87,6 +87,12 @@ class FFLogsClient:
 
     _query = query                                  # old name, still used by identity()
 
+    async def rate_limit(self):
+        """(points per hour, points spent this hour, seconds until the hour resets). Asking costs no points."""
+        data = await self.query("{ rateLimitData { limitPerHour pointsSpentThisHour pointsResetIn } }", {})
+        r = (data or {}).get("rateLimitData") or {}
+        return r.get("limitPerHour"), r.get("pointsSpentThisHour"), r.get("pointsResetIn")
+
     async def identity(self, lodestone_id=None, fflogs_id=None):
         """LogsIdentity of the character's most recent name/server, or None if FFLogs does not know it."""
         query, key = (BY_ID, fflogs_id) if fflogs_id else (BY_LODESTONE, int(lodestone_id))

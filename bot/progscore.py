@@ -349,3 +349,51 @@ async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, pr
             checkpoint=lambda st: save_state(ctx.db, char["id"], enc, st, ctx.now()))
     save_state(ctx.db, char["id"], enc, state, ctx.now())
     return state, restarted
+
+
+# ------------------------------------------------------------------ registration lookups
+
+class CachedLogs:
+    """Wraps the FFLogs client for one lookup: the report info query (players and pulls of a whole report) is
+    identical for every fight, so it is asked once per report instead of once per fight."""
+
+    def __init__(self, client):
+        self.client, self.cache = client, {}
+
+    async def query(self, graphql, variables):
+        if "masterData" not in graphql:
+            return await self.client.query(graphql, variables)
+        key = (graphql, json.dumps(variables, sort_keys=True))
+        if key not in self.cache:
+            self.cache[key] = await self.client.query(graphql, variables)
+        return self.cache[key]
+
+
+def reports_with_pulls(state):
+    """How many different reports have at least one scored pull of this fight in `state`."""
+    return len({key.split("#")[0] for key in state["pulls"]})
+
+
+async def score_for_fight(ctx, char, doc, codes, want, chunk=5):
+    """Score a character's reports (newest first, `codes`) for one fight until `want` reports had pulls of it, or the
+    codes run out. Returns (state, reports looked at). Pulls already stored are not downloaded again."""
+    state, looked = None, 0
+    for i in range(0, len(codes), chunk):
+        part = codes[i:i + chunk]
+        state, _ = await score_character(ctx, char, doc, codes=part)
+        looked += len(part)
+        if reports_with_pulls(state) >= want:
+            break
+    return state, looked
+
+
+def reached_idx(db, cfg, fight, char_id):
+    """The highest checkpoint FFLogs showed this character reaching in `fight`, or None."""
+    if not char_id:
+        return None
+    try:
+        doc = load_doc(cfg, fight)
+    except ProgPointError:
+        return None
+    row = get_scores(db, char_id, doc["encounter_id"])
+    return row["confirmed_idx"] if row else None

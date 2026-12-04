@@ -183,6 +183,14 @@ class DebugGroup(app_commands.Group):
                     hours: Optional[int] = None):
         await handlers.debug_score(self.ctx, interaction, member, mode.value, count, character, reset, content, hours)
 
+    @app_commands.command(name="apicost", description="Testing: what registering this player costs in FFLogs API points")
+    @app_commands.describe(member="A player with one verified character",
+                           reports="Reports with pulls wanted per fight (default: the setting)",
+                           scan="Newest reports to list at most (default: the setting)")
+    async def apicost(self, interaction: discord.Interaction, member: discord.Member,
+                      reports: Optional[int] = None, scan: Optional[int] = None):
+        await handlers.debug_apicost(self.ctx, interaction, member, reports, scan)
+
     @app_commands.command(name="sync_checkpoints", description="Testing: re-read the fight's prog point file now")
     @app_commands.describe(content="The fight (optional while there is only one)")
     async def sync_checkpoints(self, interaction: discord.Interaction, content: Optional[str] = None):

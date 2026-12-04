@@ -1,0 +1,91 @@
+"""The FFLogs cost tool, the rate limit read, and the verified prog handed to the solver."""
+from datetime import timedelta
+
+import pytest
+
+from bot import apicost, prog_scorer, progscore
+from bot.solver_io import build_signups
+from conftest import NOW, run_async
+from test_prog_queue import UP_TO, ms
+from test_progscore import add_char, make_state, synced
+
+COST = {"recentReports": 2, "masterData": 5, "events(": 1}
+
+
+class Metered:
+    """FFLogs stand-in that charges points per request kind, like the real API."""
+    def __init__(self, now):
+        self.spent, self.now = 100.0, now
+
+    async def rate_limit(self):
+        return 3600.0, self.spent, 1200
+
+    async def query(self, q, v):
+        self.spent += next((c for k, c in COST.items() if k in q), 0)
+        return {"characterData": {"character": {"recentReports": {
+            "data": [{"code": f"R{i}", "startTime": ms(self.now - timedelta(hours=i + 1))} for i in range(3)],
+            "has_more_pages": False}}}}
+
+    async def identity(self, **kw):
+        return None
+
+
+@pytest.fixture
+def scorer(monkeypatch):
+    async def fake(async_query, doc, state, name, encounter, **kw):
+        await async_query("query { reportData { report { masterData { actors { id } } } } }", {"n": name})
+        state.update(make_state(doc, [UP_TO(4)]))
+        prog_scorer.refresh_highest(state)
+        return state
+    monkeypatch.setattr(prog_scorer, "score_player_async", fake)
+
+
+def test_kinds_are_told_apart():
+    assert apicost.kind_of("{ recentReports }") == "report list"
+    assert apicost.kind_of("{ masterData }").startswith("report info")
+    assert apicost.kind_of("{ nothing }") == "other"
+
+
+def test_the_cost_of_a_registration_is_measured_per_kind(ctx, scorer):
+    synced(ctx)
+    ctx.fflogs = Metered(NOW)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    char = ctx.db.conn.execute("SELECT * FROM characters").fetchone()
+    fights = __import__("bot.prog_queue", fromlist=["x"]).scoreable_fights(ctx)
+    result = run_async(apicost.measure_registration(ctx, char, fights, want=2, scan=10))
+    assert result["limit"] == 3600
+    assert result["points_by_kind"]["report list"] == 2
+    assert result["points_by_kind"]["report info (players, pulls)"] > 0
+    assert result["total"] == pytest.approx(sum(result["points_by_kind"].values()))
+    text = "\n".join(apicost.lines(result, registrations=150))
+    assert "points" in text and "registrations fit in one hour" in text
+
+
+def test_the_rate_limit_is_read_from_rate_limit_data(monkeypatch):
+    from bot.fflogs import FFLogsClient
+    client = FFLogsClient.__new__(FFLogsClient)
+
+    async def fake_query(self, q, v):
+        assert "rateLimitData" in q
+        return {"rateLimitData": {"limitPerHour": 3600, "pointsSpentThisHour": 12.5, "pointsResetIn": 900}}
+    monkeypatch.setattr(FFLogsClient, "query", fake_query)
+    assert run_async(client.rate_limit()) == (3600, 12.5, 900)
+
+
+def test_the_solver_gets_the_reached_prog_next_to_the_scores_without_changing_the_selected_prog(ctx, make_run):
+    from conftest import SLOT, fill_one_party
+    from bot.solver_io import fingerprint
+    synced(ctx)
+    run = make_run(status="closed")
+    fill_one_party(ctx, run, SLOT, prog=2)
+    add_char(ctx, uid=1, name="Ann Tank", fflogs_id=900)
+    before = build_signups(ctx.db, run, ctx.cfg)[0]
+    assert all(p["scores"]["verified_prog"] is None for p in before["players"])
+    char = ctx.db.conn.execute("SELECT * FROM characters").fetchone()
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fight(run["fight_id"]))
+    progscore.store_reached(ctx, char, doc, make_state(doc, [UP_TO(9)]))
+    after = build_signups(ctx.db, run, ctx.cfg)[0]
+    ann = next(p for p in after["players"] if p["id"] == "1")
+    assert ann["scores"]["verified_prog"] == 9
+    assert fingerprint(after) == fingerprint(before)                     # passive for the solver
+    assert ann["prog"] == 2                                              # the selected prog stays their max

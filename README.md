@@ -345,9 +345,18 @@ the database for pair-compatibility work later, but nobody is asked for them and
   (so a slow FFLogs never delays reminders). It needs `fflogs_client_id` / `fflogs_client_secret`; `prog_jobs_enabled`
   switches it off. Reached prog is stored in `prog_scores` and only goes up; the prog a player *selected* is never changed.
   * **New character** (after `/character verify`, and on every start for characters with no score for a fight, e.g. a
-    new prog point file): one request lists the character's recent reports (`prog_register_count` 30, last
-    `prog_register_hours` 90 days), then every fight that has a prog point file is scored from them. Each character is
-    its own job, `prog_register_per_minute` (1) per minute, so a burst of registrations is spread out.
+    new prog point file): the character's `prog_register_scan` (100) newest reports are listed once, then **every fight
+    that has a prog point file is scored separately** until `prog_register_reports` (30) reports with pulls of that fight
+    were read (or the list ends). Reports are read five at a time and shared between fights (a report's player/fight info
+    is requested once). Each character is its own job, `prog_register_per_minute` (1) per minute, so a burst of
+    registrations is spread out. Reached prog never changes the selected prog: the selection stays the player's max and is
+    only lowered by the demotion rule. The solver export carries the reached checkpoint as `players[].scores.verified_prog`
+    (null if unknown); the solver ignores it for now, and it is not part of the draft fingerprint.
+  * **`/debug apicost <player>`** (organizers, FFLogs configured): re-scans that player's single verified character from
+    scratch like a registration and reports the API points spent per request kind (from FFLogs' own `rateLimitData`),
+    reports looked at and pulls scored per fight, and how many registrations fit in the hourly budget. It overwrites the
+    character's stored scores with the fresh result. Run it on a few players (and when nothing else uses the same API
+    client, as other users' points are counted too).
   * **Party ended** (button or end of the slot): each member's character is looked up `prog_party_delay_minutes` (15) later,
     reading only pulls inside the slot window (± `prog_window_margin_minutes`). No pulls yet: retried after 2 h and 12 h.
     The party's **furthest checkpoint** is the highest one at least two members reached in the window; once two members
