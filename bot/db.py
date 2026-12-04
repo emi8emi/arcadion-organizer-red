@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 15
+REQUIRED_SCHEMA_VERSION = 16
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -866,6 +866,44 @@ class DB:
                 "INSERT INTO party_wrapups (party_id, reporter_id, nobody, reached_target, created_utc) "
                 "VALUES (?, ?, NULL, ?, ?) ON CONFLICT (party_id, reporter_id) DO UPDATE SET "
                 "reached_target = EXCLUDED.reached_target", (party["id"], str(reporter_id), bool(reached), iso(now)))
+
+    def set_reached_idx(self, party, reporter_id, idx, now):
+        """The checkpoint this player says the party got furthest to (kept apart from the other two answers)."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO party_wrapups (party_id, reporter_id, nobody, reached_idx, created_utc) "
+                "VALUES (?, ?, NULL, ?, ?) ON CONFLICT (party_id, reporter_id) DO UPDATE SET "
+                "reached_idx = EXCLUDED.reached_idx", (party["id"], str(reporter_id), int(idx), iso(now)))
+
+    def reached_idx_answers(self, party_id):
+        return [r["reached_idx"] for r in self.conn.execute(
+            "SELECT reached_idx FROM party_wrapups WHERE party_id = ? AND reached_idx IS NOT NULL ORDER BY reporter_id",
+            (party_id,)).fetchall()]
+
+    # ------------------------------------------------------------ service status (FFLogs)
+
+    def service_status(self, name):
+        return self.conn.execute("SELECT * FROM service_status WHERE name = ?", (name,)).fetchone()
+
+    def record_service(self, name, ok, now, error=None):
+        """Note one call to an outside service. Returns True when this call ended a run of failures."""
+        before = self.service_status(name)
+        was_down = bool(before and before["fail_since_utc"])
+        with self.conn:
+            self.conn.execute("INSERT INTO service_status (name) VALUES (?) ON CONFLICT DO NOTHING", (name,))
+            if ok:
+                self.conn.execute("UPDATE service_status SET ok_utc = ?, fail_since_utc = NULL WHERE name = ?",
+                                  (iso(now), name))
+            else:
+                self.conn.execute(
+                    "UPDATE service_status SET last_fail_utc = ?, last_error = ?, "
+                    "fail_since_utc = COALESCE(fail_since_utc, ?) WHERE name = ?",
+                    (iso(now), (error or "")[:300], iso(now), name))
+        return bool(ok and was_down)
+
+    def mark_service_alerted(self, name, now):
+        with self.conn:
+            self.conn.execute("UPDATE service_status SET alerted_utc = ? WHERE name = ?", (iso(now) if now else None, name))
 
     def reached_counts(self, party_id):
         """(said yes, said no) to "did the party reach its target?"."""

@@ -57,6 +57,9 @@ DEFAULTS = {
     "demote_multi_party_reporters": 2,  # ...or this many different reporters in each of...
     "demote_multi_party_count": 2,      # ...this many different parties
     "demote_recover_parties": 2,        # clean parties after the last report that put them back on their chosen prog
+    "fflogs_stale_days": 3,           # FFLogs data older than this is shown as stale in /feedback prog
+    "fflogs_alert_minutes": 60,       # FFLogs failing this long: tell the organizers in the reminder channel once
+    "fflogs_probe_minutes": 10,       # while it is failing, try it again this often to notice when it is back
     "export_votes": False,           # the old like/dislike compatibility is kept but no longer sent to the solver
     "compat_min_parties": 3,         # a like/dislike is inferred for a pair only after this many rated parties together
     "compat_prior": 2,               # shrinks inferred scores towards 0: score = diff * n / (n + prior)

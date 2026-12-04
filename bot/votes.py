@@ -10,7 +10,7 @@ Compatibility for the solver is built from three sources, all per directed pair 
 Privacy: nothing here is shown to other players. Organizers get totals and anonymised notes (/feedback). The
 solver export does contain from/to entries, because the solver reads them.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import timedelta
 
 from .db import parse_iso
@@ -374,3 +374,31 @@ def demoted_players(db, cfg, as_of, fight_id):
         out[target] = {"reporters": len(set().union(*parties.values())), "parties": len(parties), "clean": len(clean),
                        "need": cfg.get("demote_recover_parties", 2)}
     return out
+
+
+def party_furthest(db, party_id):
+    """What the party's players say was the furthest checkpoint they reached, and how far to trust it.
+
+    Returns None without answers, else {"idx": most common answer (a tie goes to the lower checkpoint), "counts":
+    {idx: n}, "trust": "mixed" | "single" | "agreed"}. Players' answers are never validated against FFLogs yet, so even
+    "agreed" is only a claim; "mixed" (the answers differ) is the one to look at when checking for misuse."""
+    answers = db.reached_idx_answers(party_id)
+    if not answers:
+        return None
+    counts = dict(sorted(Counter(answers).items()))
+    top = max(counts.values())
+    idx = min(i for i, n in counts.items() if n == top)
+    trust = "mixed" if len(counts) > 1 else ("single" if len(answers) == 1 else "agreed")
+    return {"idx": idx, "counts": counts, "trust": trust}
+
+
+def submit_furthest(ctx, reporter_id, party_id, idx):
+    """Save this player's answer to "how far did the party get?" (a checkpoint of the party's fight)."""
+    party, why = check_rater(ctx.db, ctx.cfg, ctx.now(), reporter_id, party_id)
+    if party is None:
+        return False, why
+    fight = ctx.db.run(party["run_id"])["fight_id"]
+    if int(idx) not in {c["idx"] for c in ctx.db.checkpoints(fight)}:
+        return False, "That checkpoint is not part of this fight."
+    ctx.db.set_reached_idx(party, reporter_id, idx, ctx.now())
+    return True, ""

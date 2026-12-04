@@ -13,8 +13,8 @@ from . import confirmations as cf
 from .confirmations import MARKS
 from .db import parse_iso
 from .config import ROLES, role_label
-from .services import day_label
-from .votes import slot_end
+from .services import checkpoint_label, day_label
+from .votes import party_furthest, slot_end
 
 log = logging.getLogger("raidbot")
 
@@ -80,6 +80,8 @@ async def collect(ctx, run, day):
             ids = [m["discord_id"] for m in members]
             rows.append({"slot": slot, "party": party, "members": members, "have": have, "issues": issues,
                          "pf": ctx.db.party_pf(party["id"]), "reached": ctx.db.reached_counts(party["id"]),
+                         "furthest": party_furthest(ctx.db, party["id"]),
+                         "checkpoints": ctx.db.checkpoints(run["fight_id"]),
                          "level": max((lvl for lvl, _ in issues), default=0),
                          "counts": cf.counts(ctx.db, slot["id"], ids),
                          "url": (f"https://discord.com/channels/{run['guild_id']}/{slot['thread_id']}"
@@ -130,6 +132,14 @@ def detail_text(run, row):
     yes, no = row.get("reached", (0, 0))
     if yes or no:
         lines.append(f"🎯 Reached the target: {yes} yes, {no} no (players' answers)")
+    far = row.get("furthest")
+    if far:
+        cps = row.get("checkpoints") or []
+        tag = {"mixed": "⚠ answers differ, not trusted", "single": "one answer, unchecked",
+               "agreed": "players agree, unchecked"}[far["trust"]]
+        spread = ", ".join(f"#{i}×{n}" for i, n in far["counts"].items())
+        lines.append(f"📍 Furthest reached (players): "
+                     f"{checkpoint_label(cps, far['idx']) if cps else '#' + str(far['idx'])} · {spread} · {tag}")
     lines += [f"🎮 Party Finder · {role_label(x['role'])}" + (f" · {x['name']}" if x["name"] else "")
               for x in row.get("pf", [])]
     lines += [f"{DOT[lvl]} {text}" for lvl, text in sorted(row["issues"], reverse=True)]
