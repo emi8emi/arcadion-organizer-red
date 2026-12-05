@@ -352,11 +352,11 @@ the database for pair-compatibility work later, but nobody is asked for them and
     registrations is spread out. Reached prog never changes the selected prog: the selection stays the player's max and is
     only lowered by the demotion rule. The solver export carries the reached checkpoint as `players[].scores.verified_prog`
     (null if unknown); the solver ignores it for now, and it is not part of the draft fingerprint.
-  * **`/debug apicost <name> <world>`** (organizers, FFLogs configured): re-scans that registered character from
-    scratch like a registration and reports the API points spent per request kind (from FFLogs' own `rateLimitData`),
-    reports looked at and pulls scored per fight, and how many registrations fit in the hourly budget. It overwrites the
-    character's stored scores with the fresh result. Run it on a few players (and when nothing else uses the same API
-    client, as other users' points are counted too).
+  * **`/debug apicost <name> <world>`** (organizers, FFLogs configured): scans any FFLogs character (registered with
+    the bot or not) from scratch like a registration and reports the API points spent per request kind (from FFLogs'
+    own `rateLimitData`), reports looked at and pulls scored per fight, and how many registrations fit in the hourly
+    budget. It stores nothing. Run it on a few players (and when nothing else uses the same API client, as other
+    users' points are counted too).
   * **Party ended** (button or end of the slot): each member's character is looked up `prog_party_delay_minutes` (15) later,
     reading only pulls inside the slot window (± `prog_window_margin_minutes`). No pulls yet: retried after 2 h and 12 h.
     The party's **furthest checkpoint** is the highest one at least two members reached in the window; once two members

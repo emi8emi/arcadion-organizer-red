@@ -331,14 +331,17 @@ def is_unreadable_report(error):
     return "archived" in str(error).lower()
 
 
-async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, progress=None, codes=None):
+async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, progress=None, codes=None,
+                          persist=True, state=None):
     """Score a character's recent logs, keeping the stored state up to date after every report.
 
     Only reports from the last `hours` hours are read (0 = no limit; `count` always applies). Returns
-    (state, restarted_reason or None). Raises FFLogsError (FFLogs trouble) or ProgPointError."""
+    (state, restarted_reason or None). Raises FFLogsError (FFLogs trouble) or ProgPointError.
+    persist=False reads and writes nothing in the database (the character need not be registered; pass the `state`
+    of an earlier call to continue it)."""
     enc = prog_scorer.resolve_encounter(doc, None)
-    state, restarted = (None if reset else load_state(ctx.db, char["id"], enc)), None
-    if state is not None:
+    state, restarted = state if not persist else (None if reset else load_state(ctx.db, char["id"], enc)), None
+    if state is not None and persist:
         try:
             prog_scorer.check_state(state, doc, char["name"], enc)
         except ScorerError as e:                  # prog points edited, or the character was renamed
@@ -351,7 +354,7 @@ async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, pr
         return await prog_scorer.score_player_async(
             ctx.fflogs.query, doc, state, char["name"], enc, reports=part, progress=progress,
             server=char["world"].lower(),
-            checkpoint=lambda st: save_state(ctx.db, char["id"], enc, st, ctx.now()))
+            checkpoint=(lambda st: save_state(ctx.db, char["id"], enc, st, ctx.now())) if persist else None)
     if codes:                                     # (an empty list would make the scorer fetch its own)
         try:
             state = await run(codes)
@@ -367,7 +370,8 @@ async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, pr
                 except FFLogsError as e2:
                     if not is_unreadable_report(e2):
                         raise
-    save_state(ctx.db, char["id"], enc, state, ctx.now())
+    if persist:
+        save_state(ctx.db, char["id"], enc, state, ctx.now())
     return state, restarted
 
 
@@ -394,13 +398,13 @@ def reports_with_pulls(state):
     return len({key.split("#")[0] for key in state["pulls"]})
 
 
-async def score_for_fight(ctx, char, doc, codes, want, chunk=5):
+async def score_for_fight(ctx, char, doc, codes, want, chunk=5, persist=True):
     """Score a character's reports (newest first, `codes`) for one fight until `want` reports had pulls of it, or the
     codes run out. Returns (state, reports looked at). Pulls already stored are not downloaded again."""
     state, looked = None, 0
     for i in range(0, len(codes), chunk):
         part = codes[i:i + chunk]
-        state, _ = await score_character(ctx, char, doc, codes=part)
+        state, _ = await score_character(ctx, char, doc, codes=part, persist=persist, state=state)
         looked += len(part)
         if reports_with_pulls(state) >= want:
             break

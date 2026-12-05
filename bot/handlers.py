@@ -754,8 +754,8 @@ async def feedback_summary(ctx, interaction):
 
 
 async def debug_apicost(ctx, interaction, name, world, reports=None, scan=None):
-    """Organizers: what registering this character (name + world, already registered with the bot) costs in FFLogs
-    API points (for every fight with a prog point file). It rescans from scratch and stores the result like a real registration."""
+    """Organizers: what registering any FFLogs character (name + world) would cost in API points, for every fight
+    with a prog point file. It scans from scratch and stores nothing."""
     if not await require_organizer(ctx, interaction):
         return
     if ctx.fflogs is None:
@@ -764,9 +764,8 @@ async def debug_apicost(ctx, interaction, name, world, reports=None, scan=None):
     from .prog_queue import scoreable_fights
     char = ctx.db.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
                                (name.strip(), world.strip())).fetchone()
-    if char is None:
-        return await say(interaction, f"No registered character called {name.strip()} on {world.strip()}. "
-                                      "It has to be verified with the bot first.")
+    if char is None:                                       # any character FFLogs knows, registered here or not
+        char = {"id": None, "name": name.strip(), "world": world.strip(), "fflogs_id": None}
     fights = scoreable_fights(ctx)
     if not fights:
         return await say(interaction, "No fight has a usable prog point file (see /debug sync_checkpoints).")

@@ -45,8 +45,8 @@ class MeteredLogs:
 
 
 async def measure_registration(ctx, char, fights, want, scan):
-    """Run the registration lookup for one character and fight list, from scratch. Returns a dict of results.
-    It stores the scores like a real registration (reached prog only ever goes up)."""
+    """Run the registration lookup for one character and fight list, from scratch, and report what it cost.
+    Nothing is stored, so `char` can be any FFLogs character (needs "name", "world", "fflogs_id" (may be None))."""
     metered = MeteredLogs(ctx.fflogs)
     await metered.start()
     cached = SimpleNamespace(db=ctx.db, cfg=ctx.cfg, now=ctx.now, fflogs=progscore.CachedLogs(metered))
@@ -55,12 +55,7 @@ async def measure_registration(ctx, char, fights, want, scan):
     per_fight = []
     for fight, doc in fights:
         before = metered.total
-        ctx.db.conn.execute("DELETE FROM prog_scores WHERE character_id = ? AND encounter = ?",
-                            (char["id"], doc["encounter_id"]))       # a fresh character, like a registration
-        ctx.db.conn.commit()
-        state, looked = await progscore.score_for_fight(cached, char, doc, codes, want)
-        if state is not None:
-            progscore.store_reached(cached, char, doc, state)
+        state, looked = await progscore.score_for_fight(cached, char, doc, codes, want, persist=False)
         per_fight.append({"fight": fight["short_name"] or fight["name"], "looked": looked,
                           "with_pulls": progscore.reports_with_pulls(state) if state else 0,
                           "pulls": len(state["pulls"]) if state else 0, "points": metered.total - before})

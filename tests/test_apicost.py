@@ -119,15 +119,17 @@ def test_an_archived_report_is_skipped_not_retried_forever(ctx, monkeypatch):
         run_async(progscore.score_character(ctx, char, doc, codes=["A", "B"]))
 
 
-def test_apicost_command_finds_the_character_by_name_and_world(ctx, scorer):
+def test_apicost_command_measures_any_character_and_stores_nothing(ctx, scorer):
     from bot import handlers
     from conftest import organizer
     synced(ctx)
     ctx.fflogs = Metered(NOW)
     add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
     it = organizer()
-    run_async(handlers.debug_apicost(ctx, it, "Nobody Here", "Exodus"))
-    assert "No registered character" in it.text
+    run_async(handlers.debug_apicost(ctx, it, "Nobody Here", "Exodus"))      # not registered: still measured
+    assert "FFLogs cost of one registration" in it.text
+    assert ctx.db.conn.execute("SELECT count(*) AS n FROM prog_scores").fetchone()["n"] == 0
     it = organizer()
     run_async(handlers.debug_apicost(ctx, it, "ann tank", "exodus"))
     assert "FFLogs cost of one registration" in it.text
+    assert ctx.db.conn.execute("SELECT count(*) AS n FROM prog_scores").fetchone()["n"] == 0
