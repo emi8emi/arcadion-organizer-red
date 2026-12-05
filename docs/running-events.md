@@ -119,7 +119,8 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   approved and draft parties, and the next step. **Who signed up** lists the slot's players (as Discord mentions, so each shows the person's current
   name and opens their profile; the panel is private, so nobody is pinged) by prog point (by name, without its
   number) with roles (the bot application's emojis `MT`, `OT`, `REGEN`, `SHIELD`, `MELEE`, `PRANGE`, `CASTER`, loaded
-  at start; a missing one falls back to text; a long list moves into embeds so it is not cut),
+  at start; a missing one falls back to text). A long list moves into embeds and is cut into pages (◀ / ▶,
+  about 30 players a page with emojis), and a **role filter** (row 4) shows only who can play one role,
   helper (⭐) and support-need (🆘) marks, flags players missing roles or prog, and compares each selection with the
   FFLogs prog map: `✅ FFLogs` (FFLogs shows the selected checkpoint or further), `⚠ FFLogs N below` (FFLogs shows N
   checkpoints less), `⏳ FFLogs check queued`, `FFLogs: no logs` (scanned, nothing of this fight), `FFLogs: not

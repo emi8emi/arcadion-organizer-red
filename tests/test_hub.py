@@ -163,3 +163,58 @@ def test_a_long_sign_up_list_with_emojis_moves_into_embeds_and_shows_everyone(ct
     assert all(f"<@{uid}> " in shown for uid in range(1, 31)) and "more" not in shown
     back = press(view, hub.PageButton).response.edits[-1]                          # overview: embeds cleared
     assert back["embeds"] == []
+
+
+def signups(view):
+    """Everything the sign-up page shows (message text and embeds)."""
+    content, embeds = view.render()
+    return "\n".join([content, *(e.description for e in embeds)])
+
+
+def test_a_hundred_sign_ups_are_paged_and_every_page_fits(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    for uid in range(1, 101):
+        add_player(ctx, run, uid, ALL_ROLES, uid % 20, [S2], name=f"Player {uid}")
+    ctx.emojis = dict(EMOJIS)
+    it, view = open_hub(ctx)
+    press(view, hub.PageButton)
+    seen, pages = set(), 0
+    while True:
+        content, embeds = view.render()
+        assert len(content) <= 2000 and sum(len(e.description) for e in embeds) <= 6000
+        text = signups(view)
+        assert f"page {pages + 1}/" in content
+        seen |= {uid for uid in range(1, 101) if f"<@{uid}> " in text}
+        pages += 1
+        nxt = next(c for c in view.children if isinstance(c, hub.ListPageButton) and c.step == 1)
+        if nxt.disabled:
+            break
+        run_async(nxt.callback(organizer(user_id=500)))
+    assert seen == set(range(1, 101)) and 3 <= pages <= 5
+    prev = next(c for c in view.children if isinstance(c, hub.ListPageButton) and c.step == -1)
+    run_async(prev.callback(organizer(user_id=500)))
+    assert f"page {pages - 1}/{pages}" in view.render()[0]
+
+
+def test_the_role_filter_narrows_the_list_and_starts_at_page_one(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["main_tank"], 2, [S2], name="Alice")
+    add_player(ctx, run, 2, ["regen", "caster"], 5, [S2], name="Bob")
+    add_player(ctx, run, 3, ["regen"], 1, [S2], name="Cy")
+    ctx.emojis = dict(EMOJIS)
+    it, view = open_hub(ctx)
+    assert not any(isinstance(c, hub.RoleFilterSelect) for c in view.children)    # only on the sign-up page
+    press(view, hub.PageButton)
+    pick = next(c for c in view.children if isinstance(c, hub.RoleFilterSelect))
+    assert [o.value for o in pick.options] == ["all", *ALL_ROLES]
+    assert str(pick.options[1].emoji) == "<:MT:11>"
+    pick._values = ["regen"]
+    run_async(pick.callback(organizer(user_id=500)))
+    text = signups(view)
+    assert "<@2> " in text and "<@3> " in text and "<@1> " not in text
+    assert "3 ticked" in text and "2 can play Regen" in text
+    pick = next(c for c in view.children if isinstance(c, hub.RoleFilterSelect))
+    assert next(o for o in pick.options if o.value == "regen").default
+    pick._values = ["all"]
+    run_async(pick.callback(organizer(user_id=500)))
+    assert "<@1> " in signups(view)
