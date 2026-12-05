@@ -38,6 +38,30 @@ def test_bundled_prog_points_are_valid(ctx):
     assert doc["points"][-1]["name"] == "Clear" and doc["points"][-1]["idx"] == 20
 
 
+def test_every_bundled_prog_point_file_loads_and_names_its_fflogs_encounters():
+    import json
+    files = sorted((ROOT / "prog_points").glob("*.json"))
+    assert {p.stem for p in files} >= {"UCoB", "UWU", "TEA", "DSR", "TOP", "FRU", "DM", "M9S", "M10S", "M11S", "M12S"}
+    seen = set()
+    for path in files:
+        doc = progscore.with_clear(progpoints.load_points(path))
+        assert doc["points"][-1]["name"] == "Clear", path.name
+        raw = json.loads(path.read_text())["fflogs"]                 # not kept by load_points: read the raw file
+        ids = [e["id"] for e in raw["encounters"]]
+        parts = [e.get("part") for e in raw["encounters"]]
+        if any(parts):                                               # one fight split into encounters (M12S)
+            phases = [p["phase"] for p in doc["points"]]
+            assert all(parts) and len(set(parts)) == len(parts), path.name
+            assert [phases.index(p) for p in parts] == sorted(phases.index(p) for p in parts), path.name
+            assert ids[-1] == doc["encounter_id"], path.name         # the last part is the one that clears
+        else:
+            assert ids[0] == doc["encounter_id"], path.name          # eras: the scored encounter comes first
+        assert all(isinstance(e["zone"], int) for e in raw["encounters"]), path.name
+        assert raw["difficulty"] in (0, 101), path.name
+        assert not seen & set(ids), path.name                        # an encounter belongs to one fight only
+        seen |= set(ids)
+
+
 def test_normal_mode_ignores_the_cleanup_tag(ctx):
     doc = doc_of(ctx)
     state = make_state(doc, [UP_TO_GAOLS] + [UP_TO_TITAN] * 4)         # Gaols reached once in five pulls
@@ -88,12 +112,12 @@ def test_startup_sync_moves_stored_numbers_instead_of_clearing_them(ctx):
     ctx.db.upsert_player(5, "P5", prog_index=18, now=NOW)             # legacy "P4 Enrage"
     ctx.db.upsert_player(6, "P6", prog_index=11, now=NOW)             # legacy "P3 Gaols cleanup"
     ctx.db.upsert_player(7, "P7", now=NOW)                            # no prog stays no prog
-    assert progscore.sync_fights(ctx.db, ROOT / "prog_points")[0]["changed"]
+    assert sync_real_uwu(ctx)["changed"]
     assert progscore.checkpoints_match(ctx.db, 1, doc)
     assert ctx.db.get_player(5)["prog_index"] == 19                   # Ultima Enrage
     assert ctx.db.get_player(6)["prog_index"] == 9                    # Titan Gaols
     assert ctx.db.get_player(7)["prog_index"] is None
-    assert progscore.sync_fights(ctx.db, ROOT / "prog_points")[0]["changed"] is False        # second start: nothing
+    assert sync_real_uwu(ctx)["changed"] is False        # second start: nothing
 
 
 def test_sync_moves_party_targets_snapshots_and_scorer_results(ctx, make_run):
@@ -104,7 +128,7 @@ def test_sync_moves_party_targets_snapshots_and_scorer_results(ctx, make_run):
     ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc, confirmed_idx, latest_idx) "
                         "VALUES (1, 1074, '{}', 'x', 18, 11)")
     ctx.db.conn.commit()
-    progscore.sync_fights(ctx.db, ROOT / "prog_points")
+    sync_real_uwu(ctx)
     row = ctx.db.conn.execute("SELECT confirmed_idx, latest_idx FROM prog_scores").fetchone()
     assert (row[0], row[1]) == (19, 9)
     assert {r[0] for r in ctx.db.conn.execute("SELECT prog_index FROM players")} == {19}
@@ -150,9 +174,14 @@ def add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900):
     ctx.db.conn.commit()
 
 
+def sync_real_uwu(ctx):
+    """Sync only the real prog_points/UWU.json (the folder also holds the other fights). Returns sync_fight's report."""
+    return progscore.sync_fight(ctx.db, progscore.with_clear(progpoints.load_points(ROOT / "prog_points" / "UWU.json")))
+
+
 def synced(ctx):
     """Bring the test DB (which has the small 19-point test file) onto the real prog_points/UWU.json."""
-    progscore.sync_fights(ctx.db, ROOT / "prog_points")
+    sync_real_uwu(ctx)
 
 
 def test_debug_commands_are_for_organizers(ctx):

@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "encounter": "FRU",
+  "display_name": "Futures Rewritten (Ultimate)",
+  "encounter_id": 1079,
+  "encounter_name": "Futures Rewritten",
+  "fflogs": {
+    "encounters": [
+      {
+        "id": 1079,
+        "zone": 65
+      }
+    ],
+    "difficulty": 0
+  },
+  "points": [
+    {
+      "phase": "P1: Fatebreaker",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "time",
+          "gte": 0
+        }
+      ],
+      "tags": [],
+      "idx": 0
+    },
+    {
+      "phase": "P2: Usurper of Frost",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 2
+        }
+      ],
+      "tags": [],
+      "idx": 1
+    },
+    {
+      "phase": "P3: Oracle of Darkness",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 3
+        }
+      ],
+      "tags": [],
+      "idx": 2
+    },
+    {
+      "phase": "P4: Enter the Dragon",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 4
+        }
+      ],
+      "tags": [],
+      "idx": 3
+    },
+    {
+      "phase": "P5: Pandora",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 5
+        }
+      ],
+      "tags": [],
+      "idx": 4
+    }
+  ]
+}

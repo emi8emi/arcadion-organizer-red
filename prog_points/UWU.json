@@ -4,6 +4,27 @@
   "display_name": "Ultima Weapon (Ultimate)",
   "encounter_id": 1074,
   "encounter_name": "The Ultima Weapon",
+  "fflogs": {
+    "encounters": [
+      {
+        "id": 1074,
+        "zone": 59
+      },
+      {
+        "id": 1061,
+        "zone": 43
+      },
+      {
+        "id": 1048,
+        "zone": 30
+      },
+      {
+        "id": 1042,
+        "zone": 23
+      }
+    ],
+    "difficulty": 0
+  },
   "points": [
     {
       "phase": "Garuda",

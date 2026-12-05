@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "encounter": "TEA",
+  "display_name": "The Epic of Alexander (Ultimate)",
+  "encounter_id": 1075,
+  "encounter_name": "The Epic of Alexander",
+  "fflogs": {
+    "encounters": [
+      {
+        "id": 1075,
+        "zone": 59
+      },
+      {
+        "id": 1062,
+        "zone": 43
+      },
+      {
+        "id": 1050,
+        "zone": 32
+      }
+    ],
+    "difficulty": 0
+  },
+  "points": [
+    {
+      "phase": "P1: Living Liquid",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "time",
+          "gte": 0
+        }
+      ],
+      "tags": [],
+      "idx": 0
+    },
+    {
+      "phase": "Intermission: Limit Cut",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 2
+        }
+      ],
+      "tags": [],
+      "idx": 1
+    },
+    {
+      "phase": "P2: Brute Justice and Cruise Chaser",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 3
+        }
+      ],
+      "tags": [],
+      "idx": 2
+    },
+    {
+      "phase": "Intermission: Temporal Stasis",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 4
+        }
+      ],
+      "tags": [],
+      "idx": 3
+    },
+    {
+      "phase": "P3: Alexander Prime",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 5
+        }
+      ],
+      "tags": [],
+      "idx": 4
+    },
+    {
+      "phase": "P4: Perfect Alexander",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 6
+        }
+      ],
+      "tags": [],
+      "idx": 5
+    }
+  ]
+}
