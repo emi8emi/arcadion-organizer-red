@@ -263,9 +263,15 @@ def _matches(target, f):
 
 
 async def _best_pull(meter, ctx, char, target, pulls, cache):
-    """The furthest (code, start, fight) the character was in, among the top candidates; None if none."""
-    n = ctx.cfg.get("prog_best_pull_candidates", 5)
-    for code, start, f in sorted(pulls, key=lambda p: rank_key(p[2], target), reverse=True)[:n]:
+    """The furthest (code, start, fight) the character was in; None if none. Pulls are tried best first; each
+    report's player list is read once (1 point), and at most prog_best_pull_candidates reports are looked up per
+    fight, so a report shared by many groups (whose best pulls are other parties') costs one lookup, not five."""
+    n = ctx.cfg.get("prog_best_pull_candidates", 25)
+    looked = set()
+    for code, start, f in sorted(pulls, key=lambda p: rank_key(p[2], target), reverse=True):
+        if code not in looked and code not in cache and len(looked) >= n:
+            continue
+        looked.add(code)
         if await _actor_ids(meter, code, char, cache) & set(f.get("friendlyPlayers") or []):
             return code, start, f
     return None

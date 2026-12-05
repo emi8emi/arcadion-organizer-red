@@ -341,3 +341,15 @@ def test_an_unknown_character_waits_a_week_before_the_next_scan(ctx, tmp_path):
     scan(ctx, ScriptedLogs(character=None))
     assert ctx.db.character_scan("LANN") is not None
     assert ctx.db.characters_due_refresh(NOW - timedelta(days=7)) == []
+
+
+def test_a_shared_report_full_of_other_groups_still_finds_the_characters_pull(ctx, tmp_path):
+    """A big report logged for many parties: the furthest pulls are other groups'. Seen live (Senbon Zakura, DM)."""
+    t = use_files(ctx, tmp_path, "TEA")
+    others = [fpull(i, 1075, 4, 10.0 + i, players=(5,)) for i in range(1, 30)]          # 29 better pulls, not Ann's
+    logs = ScriptedLogs(reports=[("BIG", 3000, 59)], actors={"BIG": ANN},
+                        fights={"BIG": others + [fpull(99, 1075, 2, 40.0)]})
+    scan(ctx, logs)
+    row = ctx.db.progress_of("LANN")[t["TEA"].fight_id]
+    assert (row["best_fight_id"], row["best_phase_abs"]) == (99, 2)
+    assert sum("masterData" in q for q, _ in logs.queries) == 1                         # one player list per report

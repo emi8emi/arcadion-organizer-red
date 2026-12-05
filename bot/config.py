@@ -69,7 +69,7 @@ DEFAULTS = {
     "prog_refresh_days": 7,             # linked characters are scanned again (only new reports) this often
     "prog_register_budget_share": 0.5,  # registrations and refreshes run only under this share of the hourly points
     "prog_party_budget_share": 0.9,     # party-end lookups run only under this share
-    "prog_best_pull_candidates": 5,     # furthest pulls checked (players list) to find one the character was in
+    "prog_best_pull_candidates": 25,    # reports whose players are read (1 point each) to find the furthest pull the character was in
     "prog_mode": "normal",              # cleanup-tag handling for reached prog (see progscore.MODES)
     "export_votes": False,           # the old like/dislike compatibility is kept but no longer sent to the solver
     "compat_min_parties": 3,         # a like/dislike is inferred for a pair only after this many rated parties together
