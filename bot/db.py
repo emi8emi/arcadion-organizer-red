@@ -918,6 +918,28 @@ class DB:
     def queued_prog_jobs_of_party(self, party_id):
         return self.conn.execute("SELECT id FROM prog_jobs WHERE party_id = ? AND status = 'queued'", (party_id,)).fetchall()
 
+    def fflogs_reach_of_players(self, fight_id, discord_ids):
+        """{discord_id: highest prog map checkpoint over their linked characters} for one fight (one query)."""
+        if not discord_ids:
+            return {}
+        marks = ", ".join("?" for _ in discord_ids)
+        return {r["discord_id"]: r["idx"] for r in self.conn.execute(
+            f"SELECT c.discord_id, MAX(p.checkpoint_idx) AS idx FROM characters c JOIN character_progress p "
+            f"ON p.lodestone_id = c.lodestone_id WHERE p.fight_id = ? AND c.discord_id IN ({marks}) "
+            f"AND p.checkpoint_idx IS NOT NULL GROUP BY c.discord_id",
+            (fight_id, *[str(d) for d in discord_ids])).fetchall()}
+
+    def fflogs_checks_queued(self, fight_id, discord_ids):
+        """{discord_id: waiting lookups} that can change what FFLogs shows for this fight (one query)."""
+        if not discord_ids:
+            return {}
+        marks = ", ".join("?" for _ in discord_ids)
+        return {r["discord_id"]: r["n"] for r in self.conn.execute(
+            f"SELECT c.discord_id, COUNT(*) AS n FROM prog_jobs j JOIN characters c ON c.id = j.character_id "
+            f"WHERE j.status = 'queued' AND c.discord_id IN ({marks}) "
+            f"AND (j.reason IN ('register', 'refresh') OR j.fight_id = ?) GROUP BY c.discord_id",
+            (*[str(d) for d in discord_ids], fight_id)).fetchall()}
+
     def queued_prog_jobs_of_player(self, discord_id):
         """Waiting FFLogs lookups for a player's characters, with how many scans run before each (registrations
         go before refreshes; party-end lookups have their own lane, so their `ahead` is 0)."""

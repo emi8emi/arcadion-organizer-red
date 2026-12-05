@@ -100,3 +100,28 @@ def test_the_day_and_slot_pickers_move_the_page(ctx, make_run, clock):
     page = press(view, hub.PageButton).response.edits[-1]["content"]
     assert "Nobody ticked this slot." in page                                    # the page follows the slot picked
     assert all(len(getattr(c, "options", [])) <= 25 for c in view.children)
+
+
+def test_the_sign_up_list_marks_what_fflogs_shows(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["main_tank"], 2, [S2], name="Alice")                  # FFLogs shows 3: fine
+    add_player(ctx, run, 2, ["regen"], 8, [S2], name="Bob")                        # FFLogs shows 5: 3 above
+    add_player(ctx, run, 3, ["melee"], 5, [S2], name="Cy")                         # nothing known
+    add_player(ctx, run, 4, ["caster"], 5, [S2], name="Dee")                       # check queued
+    for uid in (1, 2, 4):
+        ctx.db.conn.execute("INSERT INTO characters (discord_id, lodestone_id, name, world, verified_utc) "
+                            "VALUES (?, ?, ?, 'Exodus', 'x')", (str(uid), f"L{uid}", f"Char {uid}"))
+    ctx.db.conn.commit()
+    ctx.db.upsert_progress("L1", run["fight_id"], {"checkpoint_idx": 3}, ctx.now())
+    ctx.db.upsert_progress("L2", run["fight_id"], {"checkpoint_idx": 5}, ctx.now())
+    dee = ctx.db.conn.execute("SELECT id FROM characters WHERE discord_id = '4'").fetchone()["id"]
+    ctx.db.enqueue_prog_job(dee, "register", ctx.now(), ctx.now())
+    it, view = open_hub(ctx)
+    assert "⏳ 1 FFLogs check(s) queued for this event's players" in it.response.sent[0]["content"]
+    lines = press(view, hub.PageButton).response.edits[-1]["content"].splitlines()
+    line = lambda who: next(x for x in lines if x.startswith(who))                 # noqa: E731
+    assert "✅ FFLogs" in line("Alice")
+    assert "⚠ FFLogs 3 below" in line("Bob")
+    assert "FFLogs" not in line("Cy")
+    assert "⏳ FFLogs check queued" in line("Dee")
+    assert "1 player(s) with nothing from FFLogs" in "\n".join(lines)

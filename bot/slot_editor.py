@@ -14,7 +14,7 @@ from . import party_edit, support
 from .config import ROLES, ROLE_SHORT, role_label
 from .db import split_roles
 from .parties import REASONS, dumps, name_of, party_json
-from .services import checkpoint_label, find_channel, server_setting
+from .services import checkpoint_label, checkpoint_name, find_channel, server_setting
 
 log = logging.getLogger("raidbot")
 
@@ -119,10 +119,12 @@ class SlotEditView(discord.ui.View):
         bits = []
         if self.f_role:
             bits.append(role_label(self.f_role))
+        if self.f_min is not None or self.f_max is not None:
+            cps = self.ctx.db.checkpoints(self.ctx.db.run(self.run_id())["fight_id"])
         if self.f_min is not None:
-            bits.append(f"prog ≥ {self.f_min}")
+            bits.append(f"prog ≥ {checkpoint_name(cps, self.f_min)}")
         if self.f_max is not None:
-            bits.append(f"prog ≤ {self.f_max}")
+            bits.append(f"prog ≤ {checkpoint_name(cps, self.f_max)}")
         if self.f_party is not None:
             st = party_edit.load(self.ctx, self.slot_id).get(self.f_party)
             bits.append(f"Party {st['index'] + 1}" if st else "a deleted party")
@@ -170,7 +172,8 @@ class SlotEditView(discord.ui.View):
             "pf_remove": "Which Party Finder seat?", "delete_party": "Which party?"}.get(a, "Who is this about?"))
         obj, hint, off = [], "Nothing more to pick", False
         if a in ("swap", "add"):
-            obj = paged([discord.SelectOption(label=f"{name(d)} · {'prog ' + str(g) if g is not None else 'no prog'}"[:100],
+            cps = db.checkpoints(db.run(self.run_id())["fight_id"])
+            obj = paged([discord.SelectOption(label=f"{name(d)} · {checkpoint_name(cps, g) if g is not None else 'no prog'}"[:100],
                                               value=d, default=d == self.object) for d, g, _ in self.candidates()], 22)
             if self.anyone and self.anyone[0] not in {o.value for o in obj}:     # Discord rejects repeated values
                 obj.append(discord.SelectOption(label=f"{self.anyone[1][:90]} (picked)", value=self.anyone[0],

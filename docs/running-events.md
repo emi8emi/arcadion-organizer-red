@@ -117,7 +117,11 @@ Each approved party gets a message in its slot's thread with buttons that keep w
 * **/run hub** (organizers): one private panel per event. Pick a day and a slot; the overview shows each day's
   state and cutoff, every slot with who ticked (role counts, how many full parties the role mix could make),
   approved and draft parties, and the next step. **Who signed up** lists the slot's players by prog with roles,
-  helper (⭐) and support-need (🆘) marks, and flags players missing roles or prog. Buttons open **Edit parties**
+  helper (⭐) and support-need (🆘) marks, flags players missing roles or prog, and compares each selection with the
+  FFLogs prog map: `✅ FFLogs` (FFLogs shows the selected checkpoint or further), `⚠ FFLogs N below` (FFLogs shows N
+  checkpoints less), `⏳ FFLogs check queued`, or nothing (with a count of such players below the list). The
+  overview counts the FFLogs checks still queued for the event's players. The slot editor's player picker and
+  filter name prog points (`P2 Nails`) instead of numbers. Buttons open **Edit parties**
   (the slot editor, even when the slot has no party), **Dashboard**, **Helpers** and **Edit event**.
 * **Change notices**: a player taken out of a party is DMed first (with the *Why was I swapped?* button); if their DMs are closed the notice goes to the parties channel instead, and the organizer is told which players that happened to.
 * **Request help**: every party message has a 🚩 *Request help* button (players in the party and organizers). It asks for

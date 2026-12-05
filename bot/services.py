@@ -145,6 +145,12 @@ def validate_limits(per_day, per_run, drop, n_checkpoints):
     return None
 
 
+def checkpoint_name(checkpoints, idx):
+    """'P3 Gaols': checkpoint_label without the number, for dropdowns and filters."""
+    label = checkpoint_label(checkpoints, idx)
+    return label.split(": ", 1)[1] if ": " in label else label
+
+
 def checkpoint_label(checkpoints, idx):
     """'9: P3 Gaols': the checkpoint number, its phase as P1, P2, ... and the point's name. Phases are numbered in
     the order they first appear in the fight's checkpoint list, so the boss name is not shown."""
