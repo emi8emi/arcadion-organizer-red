@@ -70,7 +70,9 @@ the database for pair-compatibility work later, but nobody is asked for them and
       demotion rule. The solver export carries the reached checkpoint as `players[].scores.verified_prog` (null if
       unknown); the solver ignores it for now, and it is not part of the draft fingerprint.
     * `/feedback prog member` ends with the player's **FFLogs map**: one line per fight, cleared (×kills), the furthest
-      checkpoint with its boss %, date and report link, or no logs.
+      checkpoint with its boss %, date and report link, or no logs. While a lookup for one of the player's characters is still waiting
+      (registration, weekly refresh, or a party-end lookup of that fight) a ⏳ line says so, with how many scans run
+      first and whether it is retrying after an FFLogs error.
   * **`/debug apicost <name> <world>`** (organizers, FFLogs configured): runs the prog map scan for any FFLogs character
     (registered with the bot or not) from scratch and reports the points spent per request kind (FFLogs' own
     per-request figure, so other users of the client do not count), reports listed and read, the result per fight, and

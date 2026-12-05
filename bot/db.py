@@ -918,6 +918,17 @@ class DB:
     def queued_prog_jobs_of_party(self, party_id):
         return self.conn.execute("SELECT id FROM prog_jobs WHERE party_id = ? AND status = 'queued'", (party_id,)).fetchall()
 
+    def queued_prog_jobs_of_player(self, discord_id):
+        """Waiting FFLogs lookups for a player's characters, with how many scans run before each (registrations
+        go before refreshes; party-end lookups have their own lane, so their `ahead` is 0)."""
+        return self.conn.execute(
+            "SELECT j.*, c.name, c.world, CASE WHEN j.reason = 'party_end' THEN 0 ELSE ("
+            "  SELECT COUNT(*) FROM prog_jobs o WHERE o.status = 'queued' AND o.id <> j.id AND ("
+            "    (o.reason = j.reason AND (o.due_utc, o.id) < (j.due_utc, j.id))"
+            "    OR (j.reason = 'refresh' AND o.reason = 'register' AND o.due_utc <= j.due_utc))) END AS ahead "
+            "FROM prog_jobs j JOIN characters c ON c.id = j.character_id "
+            "WHERE c.discord_id = ? AND j.status = 'queued' ORDER BY j.id", (str(discord_id),)).fetchall()
+
     def prog_job_counts(self):
         return {r["status"]: r["n"] for r in self.conn.execute(
             "SELECT status, COUNT(*) AS n FROM prog_jobs GROUP BY status").fetchall()}

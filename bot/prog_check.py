@@ -57,6 +57,29 @@ def age_days(ctx, iso_text):
     return (ctx.now() - parse_iso(iso_text)).total_seconds() / 86400 if iso_text else None
 
 
+JOB_WORDS = {"register": "new character", "refresh": "weekly refresh", "party_end": "party that ended"}
+
+
+def queued_lines(ctx, player_id, fight):
+    """A warning per character with an FFLogs lookup still waiting: what is shown may change once it runs.
+    Party-end lookups count only for the fight being looked at."""
+    out = []
+    for job in ctx.db.queued_prog_jobs_of_player(player_id):
+        if job["reason"] == "party_end" and job["fight_id"] != fight["id"]:
+            continue
+        due = parse_iso(job["due_utc"])
+        why = [JOB_WORDS.get(job["reason"], job["reason"])]
+        if due > ctx.now():
+            why.append(f"due in {max(1, round((due - ctx.now()).total_seconds() / 60))} min")
+        if job["reason"] != "party_end":
+            why.append(f"{job['ahead']} ahead in the queue")
+        if job["attempts"]:
+            why.append("retrying after an FFLogs error")
+        out.append(f"⏳ FFLogs check queued for {job['name']} @ {job['world']} ({', '.join(why)}): "
+                   "the FFLogs numbers below may still change.")
+    return out
+
+
 def map_lines(ctx, player_id):
     """The FFLogs prog map for a player, over the characters they have linked now: one line per fight."""
     from .prog_map import load_targets
@@ -91,6 +114,7 @@ def report_lines(ctx, player_id, fight):
     outage = outage_line(ctx)
     if outage:
         lines.append(outage)
+    lines += queued_lines(ctx, player_id, fight)
     rows = reached_rows(ctx, player_id, fight)
     if not rows:
         lines.append("Reached (FFLogs): no verified character (/character add)")

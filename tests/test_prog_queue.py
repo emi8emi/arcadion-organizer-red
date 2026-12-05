@@ -313,3 +313,29 @@ def test_relink_without_a_real_scan_registers(ctx, scans):
     ctx.db.conn.execute("UPDATE characters SET lodestone_id = ? WHERE discord_id = '8'", (char["lodestone_id"],))
     ctx.db.conn.commit()
     assert prog_queue.enqueue_registration(ctx, char_named(ctx, "Ann Tank")) is not None
+
+
+def test_feedback_prog_warns_while_a_check_is_queued(ctx, scans, clock):
+    from bot.prog_check import report_lines
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=1, name="Bo Heal", fflogs_id=901)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    ctx.db.upsert_player(7, "Ann", prog_index=3, now=NOW)
+    fight = ctx.db.fights()[0]
+    text = lambda: "\n".join(report_lines(ctx, 7, fight))                          # noqa: E731
+    assert "queued" not in text()
+    prog_queue.enqueue_registration(ctx, char_named(ctx, "Bo Heal"))
+    prog_queue.enqueue_registration(ctx, char_named(ctx, "Ann Tank"))
+    assert "⏳ FFLogs check queued for Ann Tank" in text() and "new character, 1 ahead in the queue" in text()
+    ctx.fflogs.fail = True
+    run_async(prog_queue.run_jobs(ctx))                                            # Bo's job fails and waits
+    assert "0 ahead" in text()
+    ctx.fflogs.fail = False
+    clock["now"] = NOW + timedelta(minutes=11)
+    ctx.now = lambda: clock["now"]
+    run_async(prog_queue.run_jobs(ctx))
+    run_async(prog_queue.run_jobs(ctx))
+    assert "queued" not in text()
+    ctx.db.enqueue_prog_job(char_named(ctx, "Ann Tank")["id"], "party_end", ctx.now(), ctx.now(), fight_id=fight["id"])
+    assert "(party that ended" in text()
