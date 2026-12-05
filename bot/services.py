@@ -55,6 +55,7 @@ class Ctx:
     get_channel: Optional[Callable] = None        # async (channel_id) -> channel or thread; set by the bot
     send_dm: Optional[Callable] = None            # async (user_id, text, view=None): DM a user, raises when Discord refuses
     role_members: Optional[Callable] = None       # (guild_id, role_id) -> ids of the role's members, or None when unknown
+    emojis: dict = field(default_factory=dict)    # the bot application's emojis by name (<:MT:id>), set by the bot
 
 
 def day_label(day):
@@ -143,6 +144,15 @@ def validate_limits(per_day, per_run, drop, n_checkpoints):
     if drop is not None and not 0 <= drop < n_checkpoints:
         return f"Placing lower must be between 0 (not OK) and {n_checkpoints - 1} checkpoints."
     return None
+
+
+def role_icons(ctx, roles):
+    """The roles as the bot's emojis (config.ROLE_EMOJI); a role without one falls back to its short text."""
+    from .config import ROLE_EMOJI, ROLE_SHORT
+    icons = [ctx.emojis.get(ROLE_EMOJI.get(r, "")) for r in roles]
+    if all(icons):
+        return "".join(icons)
+    return "/".join(i or ROLE_SHORT[r] for i, r in zip(icons, roles))
 
 
 def checkpoint_name(checkpoints, idx):

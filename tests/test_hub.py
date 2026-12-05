@@ -47,7 +47,9 @@ def test_who_signed_up_shows_prog_roles_helpers_and_support(ctx, make_run, clock
     assert "MT/OT" in alice and "🆘 needs 2 (required)" in alice
     from bot.services import checkpoint_label
     cps = ctx.db.checkpoints(run["fight_id"])
-    assert f"(down to {checkpoint_label(cps, 3)})" in next(x for x in lines if x.startswith("<@3>"))
+    from bot.services import checkpoint_name
+    assert f"(down to {checkpoint_name(cps, 3)})" in next(x for x in lines if x.startswith("<@3>"))
+    assert f"<@2> · {checkpoint_name(cps, 8)} (no drop)" in lines[1]                 # no checkpoint number
     assert "(no drop)" in lines[1] and "(no drop)" in alice
     assert "⚠ no roles" in next(x for x in lines if x.startswith("<@4>")) and "⚠ no prog" in text
 
@@ -129,3 +131,35 @@ def test_the_sign_up_list_marks_what_fflogs_shows(ctx, make_run, clock):
     assert "⏳ FFLogs check queued" in line("<@4>")
     assert line("<@5>").endswith(" · FFLogs: no logs")
     assert line("<@6>").endswith(" · FFLogs: not checked")
+
+
+EMOJIS = {"MT": "<:MT:11>", "OT": "<:OT:12>", "REGEN": "<:REGEN:13>", "SHIELD": "<:SHIELD:14>",
+          "MELEE": "<:MELEE:15>", "PRANGE": "<:PRANGE:16>", "CASTER": "<:CASTER:17>"}
+ALL_ROLES = ["main_tank", "off_tank", "regen", "shield", "melee", "ranged", "caster"]
+
+
+def test_roles_are_shown_with_the_bots_emojis(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["main_tank", "ranged"], 2, [S2], name="Alice")
+    add_player(ctx, run, 2, ["caster"], 2, [S2], name="Bob")
+    ctx.emojis = {k: v for k, v in EMOJIS.items() if k != "CASTER"}                 # one missing: falls back
+    it, view = open_hub(ctx)
+    lines = press(view, hub.PageButton).response.edits[-1]["content"].splitlines()
+    assert "<:MT:11><:PRANGE:16>" in next(x for x in lines if x.startswith("<@1>"))
+    assert " · CS" in next(x for x in lines if x.startswith("<@2>"))
+
+
+def test_a_long_sign_up_list_with_emojis_moves_into_embeds_and_shows_everyone(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    for uid in range(1, 31):
+        add_player(ctx, run, uid, ALL_ROLES, uid % 20, [S2], name=f"Player {uid}")
+    ctx.emojis = dict(EMOJIS)
+    it, view = open_hub(ctx)
+    edit = press(view, hub.PageButton).response.edits[-1]
+    texts = [e.description for e in edit["embeds"]]
+    assert len(edit["content"]) <= 2000 and texts and all(len(t) <= 4096 for t in texts)
+    assert sum(len(t) for t in texts) <= 6000
+    shown = "\n".join([edit["content"], *texts])
+    assert all(f"<@{uid}> " in shown for uid in range(1, 31)) and "more" not in shown
+    back = press(view, hub.PageButton).response.edits[-1]                          # overview: embeds cleared
+    assert back["embeds"] == []

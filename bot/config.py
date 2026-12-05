@@ -10,6 +10,9 @@ ROLE_LABELS = {"main_tank": "Main tank", "off_tank": "Off tank", "regen": "Regen
                "melee": "Melee", "ranged": "Ranged", "caster": "Caster"}
 ROLE_SHORT = {"main_tank": "MT", "off_tank": "OT", "regen": "RG", "shield": "SH",
               "melee": "ML", "ranged": "RN", "caster": "CS"}
+# The bot application's emojis (uploaded in the Discord developer portal) shown for each role, by emoji name.
+ROLE_EMOJI = {"main_tank": "MT", "off_tank": "OT", "regen": "REGEN", "shield": "SHIELD", "melee": "MELEE",
+              "ranged": "PRANGE", "caster": "CASTER"}
 
 
 def role_label(role):

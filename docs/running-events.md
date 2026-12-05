@@ -117,7 +117,9 @@ Each approved party gets a message in its slot's thread with buttons that keep w
 * **/run hub** (organizers): one private panel per event. Pick a day and a slot; the overview shows each day's
   state and cutoff, every slot with who ticked (role counts, how many full parties the role mix could make),
   approved and draft parties, and the next step. **Who signed up** lists the slot's players (as Discord mentions, so each shows the person's current
-  name and opens their profile; the panel is private, so nobody is pinged) by prog with roles,
+  name and opens their profile; the panel is private, so nobody is pinged) by prog point (by name, without its
+  number) with roles (the bot application's emojis `MT`, `OT`, `REGEN`, `SHIELD`, `MELEE`, `PRANGE`, `CASTER`, loaded
+  at start; a missing one falls back to text; a long list moves into embeds so it is not cut),
   helper (⭐) and support-need (🆘) marks, flags players missing roles or prog, and compares each selection with the
   FFLogs prog map: `✅ FFLogs` (FFLogs shows the selected checkpoint or further), `⚠ FFLogs N below` (FFLogs shows N
   checkpoints less), `⏳ FFLogs check queued`, `FFLogs: no logs` (scanned, nothing of this fight), `FFLogs: not

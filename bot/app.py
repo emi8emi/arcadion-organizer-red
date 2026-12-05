@@ -55,6 +55,15 @@ class RaidBot(discord.Client):
         register(self.tree, ctx)
         self.tree.on_error = self.on_tree_error
 
+    async def load_emojis(self):
+        """The application's emojis (developer portal → Emojis), by name: role icons in /run hub. Missing ones
+        fall back to text, so a failure here is only logged."""
+        try:
+            fetch = getattr(self, "fetch_application_emojis", None)       # discord.py 2.5+
+            self.ctx.emojis = {e.name: str(e) for e in await fetch()} if fetch else {}
+        except Exception:
+            log.exception("could not load the application emojis; roles are shown as text")
+
     async def setup_hook(self):
         if self.guild_id:                                         # instant, one server
             guild = discord.Object(id=int(self.guild_id))
@@ -62,6 +71,7 @@ class RaidBot(discord.Client):
             await self.tree.sync(guild=guild)
         else:                                                     # global, can take up to an hour to appear
             await self.tree.sync()
+        await self.load_emojis()
         cfg = self.ctx.cfg
         if cfg.get("home_guild_id") is None and any(cfg.get(k) for k in ("organizer_role_id", "reminder_channel_id",
                                                                          "parties_channel_id")):

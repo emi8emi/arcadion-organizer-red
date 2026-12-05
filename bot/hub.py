@@ -14,7 +14,7 @@ from . import dashboard, handlers, helper_panel, run_edit, slot_editor, support
 from .config import ROLES, ROLE_SHORT
 from .db import split_roles
 from .heatmap import estimate_parties
-from .services import checkpoint_label, clip_message, day_label, day_state, day_summary_lines
+from .services import checkpoint_label, checkpoint_name, clip_message, day_label, day_state, day_summary_lines, role_icons
 
 log = logging.getLogger("raidbot")
 
@@ -148,7 +148,10 @@ def overview_text(ctx, run, day, rows, slot_id=None):
     return clip_message("\n".join(lines))
 
 
-def signup_text(ctx, run, row):
+SIGNUP_ROOM = 5800          # the list may spill into embeds (split_for_embeds): emojis are ~28 characters each
+
+
+def signup_text(ctx, run, row, room=SIGNUP_ROOM):
     """Who ticked the slot: prog, roles, helper and support marks. Best prog first."""
     db = ctx.db
     cps = db.checkpoints(run["fight_id"])
@@ -171,15 +174,15 @@ def signup_text(ctx, run, row):
             marks += " ⭐ helper"
         if did in needs:
             marks += f" 🆘 needs {needs[did]['helpers']}" + (" (required)" if needs[did]["required"] else "")
-        prog = checkpoint_label(cps, r["prog_index"]) if r["prog_index"] is not None else "⚠ no prog"
+        prog = checkpoint_name(cps, r["prog_index"]) if r["prog_index"] is not None else "⚠ no prog"
         if r["prog_index"] is not None:
             drop = db.get_limits(run["id"], did, ctx.cfg)["drop_checkpoints"]
             low = max(0, r["prog_index"] - drop)
-            prog += f" (down to {checkpoint_label(cps, low)})" if drop and low < r["prog_index"] else " (no drop)"
+            prog += f" (down to {checkpoint_name(cps, low)})" if drop and low < r["prog_index"] else " (no drop)"
         body.append(f"<@{did}> · {prog} · "                       # a mention: Discord shows the current name
-                    + ("/".join(ROLE_SHORT[x] for x in roles) if roles else "⚠ no roles") + marks
+                    + (role_icons(ctx, roles) if roles else "⚠ no roles") + marks
                     + fflogs_mark(r["prog_index"], fflogs.get(did), queued.get(did)))
-    room = 1850 - sum(len(x) + 1 for x in lines)
+    room = room - sum(len(x) + 1 for x in lines)
     shown, used = [], 0
     for b in body:
         if used + len(b) + 1 > room:
@@ -192,7 +195,29 @@ def signup_text(ctx, run, row):
     held = [h for h in helpers if h not in {r["discord_id"] for r in ticks}]
     if held and ticks:
         lines.append(f"{len(held)} helper(s) did not tick this slot.")
-    return clip_message("\n".join(lines))
+    return "\n".join(lines)
+
+
+def split_for_embeds(text):
+    """(content, [embed texts]): a text too long for one message keeps its first line as the message and the rest
+    goes into embeds (up to 4096 characters each, 6000 in all), cut at line breaks."""
+    if len(text) <= 1990:
+        return text, []
+    first, rest = text.split("\n", 1)
+    chunks, cur = [], ""
+    for line in rest.splitlines():
+        if cur and len(cur) + len(line) + 1 > 4000:
+            chunks.append(cur)
+            cur = ""
+        cur += ("\n" if cur else "") + line
+    chunks.append(cur)
+    out, total = [], 0
+    for c in chunks:
+        if total + len(c) > 5900:
+            break
+        out.append(c)
+        total += len(c)
+    return clip_message(first), out
 
 
 # ---------------------------------------------------------------- the view
@@ -235,11 +260,17 @@ class HubView(discord.ui.View):
     def current(self):
         return next((r for r in self.rows if r["slot"]["id"] == self.slot_id), None)
 
-    def text(self):
+    def render(self):
+        """(content, embeds) for the current page."""
         run, row = self.run(), self.current()
-        body = (signup_text(self.ctx, run, row) if self.page == "signups" and row
-                else overview_text(self.ctx, run, self.day, self.rows, self.slot_id))
-        return clip_message(body + (f"\n{self.notice}" if self.notice else ""))
+        note = f"\n{self.notice}" if self.notice else ""
+        if self.page == "signups" and row:
+            content, parts = split_for_embeds(signup_text(self.ctx, run, row) + note)
+            return content, [discord.Embed(description=p) for p in parts]
+        return clip_message(overview_text(self.ctx, run, self.day, self.rows, self.slot_id) + note), []
+
+    def text(self):
+        return self.render()[0]
 
     async def interaction_check(self, interaction):
         if str(interaction.user.id) != self.user_id or not handlers.is_organizer(self.ctx, interaction.user):
@@ -254,7 +285,8 @@ class HubView(discord.ui.View):
     async def show(self, interaction, notice=""):
         self.notice = notice
         self.reload()
-        await interaction.response.edit_message(content=self.text(), view=self)
+        content, embeds = self.render()
+        await interaction.response.edit_message(content=content, embeds=embeds, view=self)
 
 
 class DaySelect(discord.ui.Select):
@@ -348,4 +380,5 @@ async def start(ctx, interaction, name=None):
         return await handlers.say(interaction, f"**{run['name']}** has no days yet.")
     handlers._ensure_snapshots(ctx, run, None)
     view = HubView(ctx, run["id"], interaction.user.id, interaction.guild_id)
-    await interaction.response.send_message(view.text(), view=view, ephemeral=True)
+    content, embeds = view.render()
+    await interaction.response.send_message(content, embeds=embeds, view=view, ephemeral=True)
