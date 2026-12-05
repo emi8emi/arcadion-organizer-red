@@ -151,7 +151,8 @@ def test_the_list_probe_reports_points_phases_and_kills(ctx):
     ctx.fflogs = Listing(NOW)
     char = {"id": None, "name": "Ann Tank", "world": "Exodus", "fflogs_id": None}
     result = run_async(apicost.measure_list(ctx, char, scoreable_fights(ctx), sizes=(30, 90)))
-    assert [r["size"] for r in result["rows"]] == [30, 90]
+    assert [r["size"] for r in result["rows"]] == [30, 90, 30, 90]               # per fight, then all encounters
+    assert result["rows"][2]["fight"] == "all encounters" and result["rows"][2]["encounters"] == 1
     assert result["rows"][0]["points"] == pytest.approx(4) and result["rows"][1]["points"] == pytest.approx(10)
     assert result["rows"][0]["top_phase"] == 4 and result["rows"][0]["with_pulls"] == 1 and result["rows"][0]["pulls"] == 2
     it = organizer()

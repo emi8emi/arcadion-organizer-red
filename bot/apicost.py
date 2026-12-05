@@ -97,6 +97,47 @@ query ($id: Int!, $enc: Int!, $limit: Int!) {
 }"""
 
 
+LIST_ALL = """
+query ($name: String!, $server: String!, $region: String!, $limit: Int!) {
+  characterData { character(name: $name, serverSlug: $server, serverRegion: $region) {
+    recentReports(limit: $limit) { data { code startTime fights(killType: Encounters) {
+      encounterID kill fightPercentage lastPhase } } }
+  } }
+}"""
+LIST_ALL_ID = """
+query ($id: Int!, $limit: Int!) {
+  characterData { character(id: $id) {
+    recentReports(limit: $limit) { data { code startTime fights(killType: Encounters) {
+      encounterID kill fightPercentage lastPhase } } }
+  } }
+}"""
+
+
+async def measure_list_all(ctx, char, sizes):
+    """The same list with the pulls of EVERY encounter in one query (filtered by us afterwards). Rows like
+    measure_list's, with fight 'all encounters' and the number of different encounters seen."""
+    metered = MeteredLogs(ctx.fflogs)
+    await metered.start()
+    rows = []
+    for size in sizes:
+        before = metered.total
+        if char["fflogs_id"]:
+            query, variables = LIST_ALL_ID, {"id": int(char["fflogs_id"]), "limit": size}
+        else:
+            query, variables = LIST_ALL, {"name": char["name"], "server": char["world"].lower(), "limit": size,
+                                          "region": ctx.cfg.get("lodestone_region", "na").upper()}
+        data = await metered.query(query, variables)
+        found = ((data or {}).get("characterData") or {}).get("character")
+        reports = ((found or {}).get("recentReports") or {}).get("data") or []
+        pulls = [p for r in reports for p in (r.get("fights") or [])]
+        rows.append({"fight": "all encounters", "size": size, "listed": len(reports),
+                     "with_pulls": sum(1 for r in reports if r.get("fights")), "pulls": len(pulls),
+                     "top_phase": max((p.get("lastPhase") or 0 for p in pulls), default=0),
+                     "kill": any(p.get("kill") for p in pulls), "points": metered.total - before,
+                     "encounters": len({p.get("encounterID") for p in pulls})})
+    return rows
+
+
 async def measure_list(ctx, char, fights, sizes=(30, 60, 90)):
     """What does one list of the newest N reports cost when each report carries its pulls of one fight
     (kill, lastPhase, fightPercentage)? One query per size and fight; returns rows with the points, the number of
@@ -122,6 +163,7 @@ async def measure_list(ctx, char, fights, sizes=(30, 60, 90)):
                          "with_pulls": sum(1 for r in reports if r.get("fights")), "pulls": len(pulls),
                          "top_phase": max((p.get("lastPhase") or 0 for p in pulls), default=0),
                          "kill": any(p.get("kill") for p in pulls), "points": metered.total - before})
+    rows += await measure_list_all(ctx, char, sizes)
     return {"rows": rows, "limit": metered.limit}
 
 
@@ -131,5 +173,6 @@ def list_lines(result):
     for r in result["rows"]:
         out.append(f"• {r['fight']}, newest {r['size']}: {r['points']:.0f} points; {r['listed']} listed, "
                    f"{r['with_pulls']} with pulls ({r['pulls']} pulls), top phase {r['top_phase']}"
+                   + (f", {r['encounters']} different encounters" if "encounters" in r else "")
                    + (", cleared" if r["kill"] else ""))
     return out
