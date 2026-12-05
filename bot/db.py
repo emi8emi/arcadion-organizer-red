@@ -934,13 +934,6 @@ class DB:
     def party_fflogs(self, party_id):
         return self.conn.execute("SELECT * FROM party_fflogs WHERE party_id = ?", (party_id,)).fetchone()
 
-    def characters_missing_scores(self, fight_id, encounter):
-        """Verified characters with no prog_scores row for this fight yet and no waiting registration job."""
-        return self.conn.execute(
-            """SELECT c.* FROM characters c WHERE NOT EXISTS (SELECT 1 FROM prog_scores s WHERE s.character_id = c.id
-                 AND s.encounter = ?) AND NOT EXISTS (SELECT 1 FROM prog_jobs j WHERE j.character_id = c.id
-                 AND j.reason = 'register' AND j.status = 'queued')""", (encounter,)).fetchall()
-
     # ------------------------------------------------------------ FFLogs prog map (keyed by Lodestone id)
 
     BEST_FIELDS = ("best_report", "best_fight_id", "best_encounter", "best_phase", "best_phase_abs",
@@ -1032,6 +1025,14 @@ class DB:
                 self.conn.execute("DELETE FROM character_progress WHERE lodestone_id = ?", (lid,))
                 self.conn.execute("DELETE FROM character_scans WHERE lodestone_id = ?", (lid,))
         return len(gone)
+
+    def characters_missing_progress(self, fight_id):
+        """Linked characters with no prog map row for this fight and no scan already waiting."""
+        return self.conn.execute(
+            "SELECT c.* FROM characters c WHERE NOT EXISTS (SELECT 1 FROM character_progress p "
+            "WHERE p.lodestone_id = c.lodestone_id AND p.fight_id = ?) AND NOT EXISTS (SELECT 1 FROM prog_jobs j "
+            "WHERE j.character_id = c.id AND j.reason IN ('register', 'refresh') AND j.status = 'queued') ORDER BY c.id",
+            (fight_id,)).fetchall()
 
     def characters_due_refresh(self, cutoff):
         """Linked characters not scanned since `cutoff` (or never), with no lookup already waiting."""

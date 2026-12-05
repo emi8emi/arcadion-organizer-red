@@ -14,7 +14,7 @@ from .grid import GridConfig
 from .posting import post_rating_prompts
 from .openings import open_scheduled
 from .reminders import send_due_reminders, watch_fflogs
-from .prog_queue import backfill, run_jobs
+from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs
 from .snapshots import take_due_snapshots
 from .panel import PanelButton
 from .views import RatePartyButton
@@ -114,6 +114,11 @@ class RaidBot(discord.Client):
             await watch_fflogs(self.ctx, self._get_channel)                      # tell organizers if FFLogs is down
         except Exception:
             log.exception("FFLogs watch failed")
+        try:
+            queue_refreshes(self.ctx)                                            # weekly FFLogs prog map refresh
+            purge_cache(self.ctx)                                                # characters unlinked for 30 days
+        except Exception:
+            log.exception("prog map upkeep failed")
         try:
             await send_due_reminders(self.ctx, self._get_channel)
         except Exception:

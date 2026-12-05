@@ -10,7 +10,7 @@ import logging
 from datetime import timedelta
 
 from . import characters as ch
-from . import prog_lookup, progscore
+from . import prog_map, progscore
 from .db import parse_iso
 from .fflogs_api import FFLogsError
 from .votes import slot_end
@@ -40,22 +40,52 @@ def scoreable_fights(ctx):
 # ---------------------------------------------------------------- queueing
 
 def enqueue_registration(ctx, char):
-    """A character was just verified: queue one lookup for all fights. Returns the job id or None."""
+    """A character was just verified: queue one lookup for all fights. Returns the job id or None.
+    A character whose progress is still cached (unlinked less than prog_cache_days ago) costs nothing: the cache
+    is linked again and the weekly refresh brings it up to date."""
     if not enabled(ctx):
+        return None
+    if ctx.db.relink_scan(char["lodestone_id"]):
         return None
     return ctx.db.enqueue_prog_job(char["id"], "register", ctx.now(), ctx.now())
 
 
+def queue_refreshes(ctx):
+    """Queue an incremental scan for every linked character not scanned for prog_refresh_days. Returns the count."""
+    if not enabled(ctx):
+        return 0
+    cutoff = ctx.now() - timedelta(days=ctx.cfg.get("prog_refresh_days", 7))
+    return sum(1 for c in ctx.db.characters_due_refresh(cutoff)
+               if ctx.db.enqueue_prog_job(c["id"], "refresh", ctx.now(), ctx.now()))
+
+
+def purge_cache(ctx):
+    """Forget characters nobody has linked for prog_cache_days. Returns how many were forgotten."""
+    return ctx.db.purge_unlinked_progress(ctx.now() - timedelta(days=ctx.cfg.get("prog_cache_days", 30)))
+
+
+async def budget_allows(ctx, share):
+    """True while this hour's FFLogs points are under `share` of the limit. A failing probe never blocks."""
+    probe = getattr(ctx.fflogs, "rate_limit", None)
+    if probe is None:
+        return True
+    try:
+        limit, spent, _ = await probe()
+    except FFLogsError:
+        return True
+    return not limit or spent is None or spent < share * limit
+
+
 def backfill(ctx):
-    """Queue a registration lookup for every verified character that has no score yet for some fight (a new fight
-    file, or characters verified while this was switched off). Returns how many were queued."""
+    """Queue a registration lookup for every verified character with no progress yet on some fight of the map (a
+    new prog point file, or characters verified while this was switched off). Returns how many were queued."""
     if not enabled(ctx):
         return 0
     chars = {}
-    for fight, doc in scoreable_fights(ctx):
-        for c in ctx.db.characters_missing_scores(fight["id"], doc["encounter_id"]):
+    for target in prog_map.load_targets(ctx):
+        for c in ctx.db.characters_missing_progress(target.fight_id):
             chars[c["id"]] = c
-    return sum(1 for c in chars.values() if enqueue_registration(ctx, c))
+    return sum(1 for c in chars.values() if ctx.db.enqueue_prog_job(c["id"], "register", ctx.now(), ctx.now()))
 
 
 def party_window(ctx, party):
@@ -89,14 +119,20 @@ async def run_jobs(ctx):
     if not enabled(ctx):
         return 0
     done = 0
-    for job in ctx.db.due_prog_jobs("party_end", ctx.now(), 8):
-        if not await run_job(ctx, job):
-            return done
-        done += 1
-    for job in ctx.db.due_prog_jobs("register", ctx.now(), max(1, ctx.cfg.get("prog_register_per_minute", 1))):
-        if not await run_job(ctx, job):
-            return done
-        done += 1
+    party_jobs = ctx.db.due_prog_jobs("party_end", ctx.now(), 8)
+    if party_jobs and await budget_allows(ctx, ctx.cfg.get("prog_party_budget_share", 0.9)):
+        for job in party_jobs:
+            if not await run_job(ctx, job):
+                return done
+            done += 1
+    per_minute = max(1, ctx.cfg.get("prog_register_per_minute", 1))
+    scans = (ctx.db.due_prog_jobs("register", ctx.now(), per_minute)
+             or ctx.db.due_prog_jobs("refresh", ctx.now(), per_minute))
+    if scans and await budget_allows(ctx, ctx.cfg.get("prog_register_budget_share", 0.5)):
+        for job in scans:
+            if not await run_job(ctx, job):
+                return done
+            done += 1
     return done
 
 
@@ -108,8 +144,8 @@ async def run_job(ctx, job):
         return True
     try:
         char, _ = await ch.refresh(ctx.db, ctx.fflogs, char, ctx.now())
-        if job["reason"] == "register":
-            await _register(ctx, char)
+        if job["reason"] in ("register", "refresh"):
+            await _scan(ctx, char, incremental=job["reason"] == "refresh")
             ctx.db.finish_prog_job(job["id"], "done", ctx.now())
         else:
             await _party_end(ctx, job, char)
@@ -125,17 +161,10 @@ async def run_job(ctx, job):
     return True
 
 
-async def _register(ctx, char):
-    """One list of the newest reports (all encounters, about 1 point per report), then per fight only the furthest
-    pulls are read: a kill if the character was in one, else up to `prog_register_pulls` pulls of the top phase."""
-    fights = scoreable_fights(ctx)
-    if not fights:
-        return
-    reports = await prog_lookup.list_reports(ctx, char, ctx.cfg.get("prog_register_scan", 60))
-    for fight, doc in fights:
-        state, _ = await prog_lookup.lookup_fight(ctx, char, doc, reports, ctx.cfg.get("prog_register_pulls", 30),
-                                                  ctx.cfg.get("prog_register_kill_pulls", 5))
-        progscore.store_reached(ctx, char, doc, state)
+async def _scan(ctx, char, incremental):
+    """The prog map scan (bot/prog_map.py): kills first, then only the reports of fights not cleared yet."""
+    res = await prog_map.scan_character(ctx, char, persist=True, incremental=incremental)
+    log.info("FFLogs scan of %s: %.1f points %s", char["name"], res.points, dict(res.by_kind))
 
 
 def _window_pulls(state, start, end):
@@ -153,7 +182,9 @@ async def _party_end(ctx, job, char):
     start, end = parse_iso(job["window_start_utc"]), parse_iso(job["window_end_utc"])
     hours = max(1, int((ctx.now() - start).total_seconds() // 3600) + 1)
     state, _ = await progscore.score_character(ctx, char, doc, count=10, hours=hours)
-    progscore.store_reached(ctx, char, doc, state)
+    row, _ = progscore.store_reached(ctx, char, doc, state)
+    if row is not None and row["confirmed_idx"] is not None:              # keep the prog map in step
+        ctx.db.upsert_progress(char["lodestone_id"], fight["id"], {"checkpoint_idx": row["confirmed_idx"]}, ctx.now())
     if _window_pulls(state, start, end):
         ctx.db.finish_prog_job(job["id"], "done", ctx.now())
         return

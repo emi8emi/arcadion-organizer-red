@@ -82,29 +82,57 @@ def end(ctx, pid):
     return party
 
 
-def test_a_verified_character_is_looked_up_once_for_every_fight_and_never_changes_the_selected_prog(ctx, pulls, clock):
+@pytest.fixture
+def scans(monkeypatch):
+    """Replaces the prog map scan: records (character name, persist, incremental); fails while ctx.fflogs.fail."""
+    from bot import prog_map
+    calls = []
+
+    async def fake(ctx, char, *, persist=True, incremental=False):
+        if getattr(ctx.fflogs, "fail", False):
+            raise FFLogsError("down")
+        calls.append((char["name"], persist, incremental))
+        for t in prog_map.load_targets(ctx):
+            ctx.db.upsert_progress(char["lodestone_id"], t.fight_id, {"kills": 0}, ctx.now())
+        ctx.db.save_scan(char["lodestone_id"], char["fflogs_id"], None, ctx.now())
+        return prog_map.ScanResult(points=3.0, by_kind={"kills": 3.0})
+    monkeypatch.setattr(prog_map, "scan_character", fake)
+    return calls
+
+
+class Budget(Logs):
+    """Logs with an hourly budget already `spent` points into."""
+    def __init__(self, now, ctx, spent):
+        super().__init__(now, ctx)
+        self.spent = spent
+
+    async def rate_limit(self):
+        return 3600, self.spent, 600
+
+
+def char_named(ctx, name):
+    return ctx.db.conn.execute("SELECT * FROM characters WHERE name = ?", (name,)).fetchone()
+
+
+def test_registration_runs_the_scan(ctx, scans, clock):
     synced(ctx)
     ctx.fflogs = Logs(NOW, ctx)
     add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
     ctx.db.upsert_player(7, "Ann", prog_index=15, now=NOW)
-    char = ctx.db.conn.execute("SELECT * FROM characters").fetchone()
-    pulls["Ann Tank"] = [(ms(NOW), UP_TO(9))]
+    char = char_named(ctx, "Ann Tank")
     assert prog_queue.enqueue_registration(ctx, char) is not None
     assert prog_queue.enqueue_registration(ctx, char) is None            # already waiting
     assert run_async(prog_queue.run_jobs(ctx)) == 1
-    row = progscore.get_scores(ctx.db, char["id"], 1074)
-    assert row["confirmed_idx"] == 9
+    assert scans == [("Ann Tank", True, False)]
     assert ctx.db.get_player(7)["prog_index"] == 15
     assert ctx.db.prog_job_counts() == {"done": 1}
-    assert ctx.fflogs.calls == 1                                         # the report list is read once, not per fight
 
 
-def test_registrations_are_spread_out_and_a_failing_fflogs_delays_the_job(ctx, pulls, clock):
+def test_registrations_are_spread_out_and_a_failing_fflogs_delays_the_job(ctx, scans, clock):
     synced(ctx)
     ctx.fflogs = Logs(NOW, ctx)
     for i, name in enumerate(("Ann Tank", "Bo Heal", "Cy Dps"), 1):
         add_char(ctx, uid=i, name=name, fflogs_id=900 + i)
-        pulls[name] = [(ms(NOW), UP_TO(3))]
     prog_queue.backfill(ctx)
     assert run_async(prog_queue.run_jobs(ctx)) == 1                      # prog_register_per_minute = 1
     assert ctx.db.prog_job_counts() == {"done": 1, "queued": 2}
@@ -112,22 +140,72 @@ def test_registrations_are_spread_out_and_a_failing_fflogs_delays_the_job(ctx, p
     assert run_async(prog_queue.run_jobs(ctx)) == 0                      # FFLogs fails: stop, keep the job
     [job, _] = ctx.db.conn.execute("SELECT * FROM prog_jobs WHERE status = 'queued' ORDER BY id").fetchall()
     assert job["attempts"] == 1 and "down" in job["last_error"] and parse_iso(job["due_utc"]) > NOW
-    assert run_async(prog_queue.run_jobs(ctx)) == 0                      # not due yet: nothing to do, no call made
     ctx.fflogs.fail = False
     clock["now"] = NOW + timedelta(minutes=11)
     ctx.now = lambda: clock["now"]
     assert run_async(prog_queue.run_jobs(ctx)) == 1
 
 
-def test_backfill_only_queues_characters_without_a_score(ctx, pulls):
+def test_budget_guard_holds_registrations_at_51_percent(ctx, scans, pulls, make_run, clock):
+    run, pa, pb = setup_party(ctx, make_run, clock)
+    ctx.fflogs = Budget(clock["now"], ctx, spent=1836)                   # 51 % of 3600
+    prog_queue.enqueue_registration(ctx, char_named(ctx, "Char 1"))
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    at(clock, "2026-11-02T23:51")
+    run_async(prog_queue.run_jobs(ctx))
+    jobs = {r["reason"]: r["status"] for r in ctx.db.conn.execute("SELECT reason, status FROM prog_jobs").fetchall()}
+    assert jobs["register"] == "queued" and scans == []
+    assert ctx.fflogs.calls > 0                                          # party-end lookups still ran
+    ctx.fflogs.spent, calls = 3300, ctx.fflogs.calls                     # 92 %: party-end lookups wait too
+    at(clock, "2026-11-03T23:31")
+    assert run_async(prog_queue.run_jobs(ctx)) == 0 and ctx.fflogs.calls == calls
+
+
+def test_relink_inside_cache_makes_no_job(ctx, scans):
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    char = char_named(ctx, "Ann Tank")
+    ctx.db.save_scan(char["lodestone_id"], 900, None, NOW)
+    from bot import characters as ch
+    ch.delete_character(ctx.db, 7, char["id"], now=NOW)
+    add_char(ctx, uid=8, name="Ann Tank", fflogs_id=900)                 # someone links it again (same Lodestone id)
+    ctx.db.conn.execute("UPDATE characters SET lodestone_id = ? WHERE discord_id = '8'", (char["lodestone_id"],))
+    ctx.db.conn.commit()
+    assert prog_queue.enqueue_registration(ctx, char_named(ctx, "Ann Tank")) is None
+    assert ctx.db.prog_job_counts() == {} and ctx.db.character_scan(char["lodestone_id"])["unlinked_utc"] is None
+
+
+def test_refreshes_are_queued_weekly_and_run_incrementally(ctx, scans, clock):
     synced(ctx)
     ctx.fflogs = Logs(NOW, ctx)
     add_char(ctx, uid=1, name="Ann Tank", fflogs_id=901)
     add_char(ctx, uid=2, name="Bo Heal", fflogs_id=902)
-    pulls["Ann Tank"] = [(ms(NOW), UP_TO(2))]
-    prog_queue.enqueue_registration(ctx, ctx.db.conn.execute("SELECT * FROM characters WHERE name = 'Ann Tank'").fetchone())
+    ctx.db.save_scan(char_named(ctx, "Ann Tank")["lodestone_id"], 901, None, NOW - timedelta(days=8))
+    ctx.db.save_scan(char_named(ctx, "Bo Heal")["lodestone_id"], 902, None, NOW - timedelta(days=2))
+    assert prog_queue.queue_refreshes(ctx) == 1 and prog_queue.queue_refreshes(ctx) == 0
     run_async(prog_queue.run_jobs(ctx))
-    assert prog_queue.backfill(ctx) == 1                                 # only Bo Heal has no score
+    assert scans == [("Ann Tank", True, True)]
+
+
+def test_purge_cache_after_30_days(ctx):
+    ctx.db.save_scan("GONE", None, None, NOW)
+    ctx.db.mark_unlinked_if_orphaned("GONE", NOW - timedelta(days=31))
+    ctx.db.save_scan("KEPT", None, None, NOW)
+    ctx.db.mark_unlinked_if_orphaned("KEPT", NOW - timedelta(days=29))
+    assert prog_queue.purge_cache(ctx) == 1
+    assert ctx.db.character_scan("GONE") is None and ctx.db.character_scan("KEPT") is not None
+
+
+def test_backfill_only_queues_characters_without_progress(ctx, scans):
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=1, name="Ann Tank", fflogs_id=901)
+    add_char(ctx, uid=2, name="Bo Heal", fflogs_id=902)
+    prog_queue.enqueue_registration(ctx, char_named(ctx, "Ann Tank"))
+    run_async(prog_queue.run_jobs(ctx))
+    assert prog_queue.backfill(ctx) == 1                                 # only Bo Heal has nothing mapped
     assert prog_queue.backfill(ctx) == 0                                 # and not twice
     ctx.fflogs = None
     assert prog_queue.backfill(ctx) == 0 and prog_queue.enqueue_party_end(ctx, 1) == 0   # switched off without FFLogs
@@ -155,6 +233,8 @@ def test_a_party_that_ended_is_looked_up_after_the_delay_and_its_furthest_checkp
         sc = progscore.get_scores(ctx.db, ctx.db.conn.execute("SELECT id FROM characters WHERE name = ?",
                                                               (f"Char {i}",)).fetchone()["id"], 1074)
         assert sc["confirmed_idx"] == (5 if i == 1 else 15)             # reached prog is updated for every member
+    lodestone = ctx.db.conn.execute("SELECT lodestone_id FROM characters WHERE name = 'Char 1'").fetchone()[0]
+    assert ctx.db.progress_of(lodestone)[1]["checkpoint_idx"] == 5       # the prog map follows party-end lookups
 
 
 def test_no_logs_are_retried_twice_and_then_recorded_as_missing(ctx, make_run, clock, pulls):

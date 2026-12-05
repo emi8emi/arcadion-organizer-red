@@ -68,6 +68,11 @@ DEFAULTS = {
     "prog_party_delay_minutes": 15,     # a party's members are looked up this long after it ended (logs get uploaded late)
     "prog_party_retry_minutes": [120, 720],   # no logs for the slot yet: try again after these delays, then give up
     "prog_window_margin_minutes": 30,   # pulls this close to the slot's start / end still count as the party's
+    "prog_cache_days": 30,              # a character nobody has linked any more keeps its FFLogs progress this long
+    "prog_refresh_days": 7,             # linked characters are scanned again (only new reports) this often
+    "prog_register_budget_share": 0.5,  # registrations and refreshes run only under this share of the hourly points
+    "prog_party_budget_share": 0.9,     # party-end lookups run only under this share
+    "prog_best_pull_candidates": 5,     # furthest pulls checked (players list) to find one the character was in
     "prog_mode": "normal",              # cleanup-tag handling for reached prog (see progscore.MODES)
     "export_votes": False,           # the old like/dislike compatibility is kept but no longer sent to the solver
     "compat_min_parties": 3,         # a like/dislike is inferred for a pair only after this many rated parties together
