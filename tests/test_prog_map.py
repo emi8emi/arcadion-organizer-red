@@ -86,7 +86,9 @@ from conftest import NOW, run_async
 class ScriptedLogs:
     """Answers the scan's queries from canned data and records them. Every request costs 1 point."""
 
-    def __init__(self, kills=None, reports=(), fights=None, actors=None, character=True, hidden=False, more=False):
+    def __init__(self, kills=None, reports=(), fights=None, actors=None, character=True, hidden=False, more=False,
+                 archived=()):
+        self.archived = set(archived)
         self.kills, self.reports = kills or {}, list(reports)
         self.fights, self.actors = fights or {}, actors or {}
         self.character, self.hidden, self.more = character, hidden, more
@@ -97,6 +99,9 @@ class ScriptedLogs:
 
     async def query(self, q, v):
         self.queries.append((q, v))
+        if any(f'"{code}"' in q for code in self.archived):               # FFLogs rejects the whole request
+            from bot.fflogs_api import FFLogsError
+            raise FFLogsError("FFLogs rejected the request: This report has been archived.")
         if "encounterRankings" in q:
             data = {"characterData": {"character": None if not self.character else {
                 "id": 900, "hidden": self.hidden,
@@ -287,3 +292,52 @@ def test_a_long_prog_report_is_split_not_cut(ctx, tmp_path, monkeypatch):
     run_async(handlers.prog_check(ctx, it, type("M", (), {"id": 2})(), "TEA"))
     assert all(len(t) <= 2000 for t in it.texts) and len(it.texts) >= 3
     assert "line 059" in it.text
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def test_m12s_lindwurm_ii_wipe_beats_a_door_kill(ctx, tmp_path):
+    t = use_files(ctx, tmp_path, "M12S")
+    logs = ScriptedLogs(reports=[("R1", 3000, 73)], actors={"R1": ANN},
+                        fights={"R1": [fpull(1, 104, 0, 0.0, kill=True, diff=101), fpull(2, 105, 0, 30.0, diff=101)]})
+    scan(ctx, logs)
+    row = ctx.db.progress_of("LANN")[t["M12S"].fight_id]
+    assert (row["best_encounter"], row["checkpoint_idx"], row["cleared"]) == (105, 6, 0)
+    logs = ScriptedLogs(reports=[("R0", 4000, 73)], actors={"R0": ANN},       # a later door kill does not replace it
+                        fights={"R0": [fpull(3, 104, 0, 0.0, kill=True, diff=101)]})
+    ctx.fflogs = logs
+    run_async(prog_map.scan_character(ctx, ctx.db.conn.execute("SELECT * FROM characters").fetchone()))
+    assert ctx.db.progress_of("LANN")[t["M12S"].fight_id]["best_encounter"] == 105
+
+
+def test_an_archived_report_is_skipped_not_the_whole_batch(ctx, tmp_path):
+    t = use_files(ctx, tmp_path, "TEA")
+    logs = ScriptedLogs(reports=[("R1", 3000, 59), ("R2", 2000, 59), ("R3", 1000, 59)], archived={"R2"},
+                        fights={"R1": [fpull(1, 1075, 1, 50.0)], "R3": [fpull(3, 1075, 4, 20.0)]},
+                        actors={"R1": ANN, "R3": ANN})
+    scan(ctx, logs)
+    assert ctx.db.progress_of("LANN")[t["TEA"].fight_id]["best_report"] == "R3"
+
+
+def test_an_archived_report_in_the_players_check_is_skipped(ctx, tmp_path):
+    t = use_files(ctx, tmp_path, "TEA")
+
+    class Partly(ScriptedLogs):                                     # the pulls read fine, the player list does not
+        async def query(self, q, v):
+            if "masterData" in q and '"R1"' in q:
+                from bot.fflogs_api import FFLogsError
+                raise FFLogsError("FFLogs rejected the request: This report has been archived.")
+            return await super().query(q, v)
+    logs = Partly(reports=[("R1", 3000, 59), ("R2", 2000, 59)], actors={"R2": ANN},
+                  fights={"R1": [fpull(1, 1075, 4, 20.0)], "R2": [fpull(2, 1075, 1, 50.0)]})
+    scan(ctx, logs)
+    assert ctx.db.progress_of("LANN")[t["TEA"].fight_id]["best_report"] == "R2"
+
+
+def test_an_unknown_character_waits_a_week_before_the_next_scan(ctx, tmp_path):
+    from datetime import timedelta
+    use_files(ctx, tmp_path, "TEA")
+    scan(ctx, ScriptedLogs(character=None))
+    assert ctx.db.character_scan("LANN") is not None
+    assert ctx.db.characters_due_refresh(NOW - timedelta(days=7)) == []

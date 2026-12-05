@@ -48,12 +48,16 @@ the database for pair-compatibility work later, but nobody is asked for them and
        lower boss %) that the character was really in (checked by name and world in the report's players) is evaluated
        against the prog point file from its phase and boss % alone. For a file with cast conditions (UWU) that one
        pull's boss casts are read too (a few points). A kill found in a report counts as cleared even when it did not rank.
+       Archived reports are skipped (FFLogs rejects a whole request for one, so that batch is read again one report
+       at a time). For a split fight a pull of a later part always beats one of an earlier part, even a kill.
     3. Measured on 2026-12-05: about 23 points for a character who cleared everything, about 165 for a heavy progger.
     * **Storage:** `character_progress` (per Lodestone id and fight: kills, cleared, the best pull, the checkpoint) and
       `character_scans`. Everything only goes up, and is mirrored into `prog_scores`, so `verified_prog`,
       `/feedback prog` and the demotion rule work as before. A player's reach is read only through the characters they
       have linked **now**: removing a character takes its progress away from the player at once. The rows stay cached
-      for `prog_cache_days` (30); linking the character again within that time (by anyone) costs no FFLogs points.
+      for `prog_cache_days` (30); linking the character again within that time (by anyone) costs no FFLogs points; its
+      `prog_scores` are rebuilt from the cache. A character FFLogs does not know (or hides) is asked again only at the
+      weekly refresh.
     * **Jobs:** a newly verified character gets a `register` job; every linked character gets an incremental `refresh`
       (only reports newer than the last scan) every `prog_refresh_days` (7); a new prog point file queues `register`
       jobs for characters with nothing mapped on it. `prog_register_per_minute` (1) per minute. **Budget guard:**

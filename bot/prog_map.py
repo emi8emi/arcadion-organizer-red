@@ -50,6 +50,11 @@ class Target:
     def part_of(self, encounter):
         return next((p for e, _, p in self.encounters if e == encounter), None)
 
+    def part_index(self, encounter):
+        """Position of the encounter's part in a split fight (0 for a fight in one piece)."""
+        part = self.part_of(encounter)
+        return self.parts.index(part) if part in self.parts else 0
+
 
 def load_targets(ctx):
     """[Target] for every fight whose prog point file loads, matches its checkpoints and has an `fflogs` block."""
@@ -69,10 +74,17 @@ def load_targets(ctx):
     return out
 
 
-def rank_key(pull):
-    """Further is better: a later phase (intermissions counted), then a lower boss %."""
+def rank_key(pull, target=None):
+    """Further is better: a later part of a split fight, a later phase (intermissions counted), a lower boss %."""
     pct = pull.get("fightPercentage")
-    return (pull.get("lastPhaseAsAbsoluteIndex") or 0, -(100.0 if pct is None else pct))
+    part = target.part_index(pull.get("encounterID")) if target else 0
+    return (part, pull.get("lastPhaseAsAbsoluteIndex") or 0, -(100.0 if pct is None else pct))
+
+
+def stored_rank(target):
+    """rank_key for a stored character_progress row (its best_* fields), for DB.upsert_progress."""
+    return lambda r: rank_key({"encounterID": r.get("best_encounter"), "lastPhaseAsAbsoluteIndex": r.get("best_phase_abs"),
+                               "fightPercentage": r.get("best_boss_pct")}, target)
 
 
 def clear_idx(target):
@@ -114,6 +126,7 @@ from dataclasses import field
 from datetime import datetime, timezone
 
 from . import prog_lookup, prog_scorer
+from .fflogs_api import FFLogsError
 from .db import iso
 
 MAX_PAGES = 5                    # FFLogs: recentReports page must be 1..5, limit 1..100
@@ -198,18 +211,31 @@ async def _list(meter, fflogs_id, stop_at):
     return out
 
 
+async def _read_chunk(meter, chunk):
+    aliases = " ".join(f'r{j}: report(code: "{code}") {{ fights(killType: Encounters) {{ {FIGHT_FIELDS} }} }}'
+                       for j, (code, _, _) in enumerate(chunk))
+    data = (await meter.query(f"{{ reportData {{ {aliases} }} }}", {})).get("reportData") or {}
+    return {code: (start, data[f"r{j}"].get("fights") or [])
+            for j, (code, start, _) in enumerate(chunk) if data.get(f"r{j}") is not None}
+
+
 async def _read_pulls(meter, reports):
-    """{code: (report start, [fights])}; reports FFLogs will not show (null) are left out."""
+    """{code: (report start, [fights])}; reports FFLogs will not show (null, or archived) are left out.
+    FFLogs rejects a whole request for one archived report, so such a batch is read again one report at a time."""
     out = {}
     for i in range(0, len(reports), READ_BATCH):
         chunk = reports[i:i + READ_BATCH]
-        aliases = " ".join(f'r{j}: report(code: "{code}") {{ fights(killType: Encounters) {{ {FIGHT_FIELDS} }} }}'
-                           for j, (code, _, _) in enumerate(chunk))
-        data = (await meter.query(f"{{ reportData {{ {aliases} }} }}", {})).get("reportData") or {}
-        for j, (code, start, _) in enumerate(chunk):
-            rep = data.get(f"r{j}")
-            if rep is not None:
-                out[code] = (start, rep.get("fights") or [])
+        try:
+            out.update(await _read_chunk(meter, chunk))
+        except FFLogsError as e:
+            if not progscore.is_unreadable_report(e):
+                raise
+            for one in chunk:
+                try:
+                    out.update(await _read_chunk(meter, [one]))
+                except FFLogsError as e1:
+                    if not progscore.is_unreadable_report(e1):
+                        raise
     return out
 
 
@@ -219,8 +245,13 @@ def _norm(text):
 
 async def _actor_ids(meter, code, char, cache):
     if code not in cache:
-        data = await meter.query(f'{{ reportData {{ report(code: "{code}") {{ masterData {{ '
-                                 f'actors(type: "Player") {{ id name server }} }} }} }} }}', {})
+        try:
+            data = await meter.query(f'{{ reportData {{ report(code: "{code}") {{ masterData {{ '
+                                     f'actors(type: "Player") {{ id name server }} }} }} }} }}', {})
+        except FFLogsError as e:
+            if not progscore.is_unreadable_report(e):
+                raise
+            data = {}                                   # archived: the character cannot be found in it
         actors = (((data.get("reportData") or {}).get("report") or {}).get("masterData") or {}).get("actors") or []
         cache[code] = {a["id"] for a in actors
                        if _norm(a.get("name")) == _norm(char["name"]) and _norm(a.get("server")) == _norm(char["world"])}
@@ -234,7 +265,7 @@ def _matches(target, f):
 async def _best_pull(meter, ctx, char, target, pulls, cache):
     """The furthest (code, start, fight) the character was in, among the top candidates; None if none."""
     n = ctx.cfg.get("prog_best_pull_candidates", 5)
-    for code, start, f in sorted(pulls, key=lambda p: rank_key(p[2]), reverse=True)[:n]:
+    for code, start, f in sorted(pulls, key=lambda p: rank_key(p[2], target), reverse=True)[:n]:
         if await _actor_ids(meter, code, char, cache) & set(f.get("friendlyPlayers") or []):
             return code, start, f
     return None
@@ -276,8 +307,8 @@ def _mirror(ctx, char, target, idx, code, f, start):
 
 async def scan_character(ctx, char, *, persist=True, incremental=False):
     """Map one character: kills first, then only the reports of the fights they have not cleared.
-    Raises FFLogsError when FFLogs fails (the job is retried); nothing is stored for a character FFLogs does not
-    know or hides. With persist=False nothing is written (for /debug apicost)."""
+    Raises FFLogsError when FFLogs fails (the job is retried); for a character FFLogs does not know or hides
+    only the scan time is stored, so it is asked again at the next weekly refresh. With persist=False nothing is written (for /debug apicost)."""
     char = char if isinstance(char, dict) else {k: char[k] for k in char.keys()}
     meter = CostMeter(ctx.fflogs)
     result = ScanResult()
@@ -285,6 +316,8 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
     found = await _kills(meter, ctx, char, targets) if targets else None
     if not found or found.get("hidden"):
         result.points, result.by_kind = meter.total, dict(meter.by_kind)
+        if persist and targets and char.get("lodestone_id"):         # wait prog_refresh_days before asking again
+            ctx.db.save_scan(char["lodestone_id"], None, None, ctx.now())
         return result
     fflogs_id = found["id"]
     rows, best = {}, {}
@@ -340,9 +373,20 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
         now = ctx.now()
         for t in targets:
             row = rows[t.fight_id]
-            ctx.db.upsert_progress(char["lodestone_id"], t.fight_id, row, now)
+            ctx.db.upsert_progress(char["lodestone_id"], t.fight_id, row, now, rank=stored_rank(t))
             if row.get("checkpoint_idx") is not None and char.get("id"):
                 code, f, start = best.get(t.fight_id, (None, None, None))
                 _mirror(ctx, char, t, row["checkpoint_idx"], code, f, start)
         ctx.db.save_scan(char["lodestone_id"], fflogs_id, newest, now)
     return result
+
+
+def restore_mirror(ctx, char):
+    """A character linked again from the cache: rebuild its prog_scores (keyed by the new characters.id) from the
+    cached map, without asking FFLogs."""
+    char = char if isinstance(char, dict) else {k: char[k] for k in char.keys()}
+    cached = ctx.db.progress_of(char["lodestone_id"])
+    for t in load_targets(ctx):
+        row = cached.get(t.fight_id)
+        if row is not None and row["checkpoint_idx"] is not None:
+            _mirror(ctx, char, t, row["checkpoint_idx"], None, None, None)

@@ -282,3 +282,34 @@ def test_players_answers_are_compared_with_fflogs_and_shown_to_organizers(ctx, m
     text = detail_text(run, row)
     assert "🔎 FFLogs:" in text and "(8 of 8 members checked)" in text and "⚠ players said more than FFLogs shows" in text
     assert party_validation(ctx.db, pa)["fflogs"] == 5
+
+
+def test_relink_restores_verified_prog_from_the_cache(ctx, scans):
+    from bot import characters as ch
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    old = char_named(ctx, "Ann Tank")
+    ctx.db.save_scan(old["lodestone_id"], 900, None, NOW)
+    ctx.db.upsert_progress(old["lodestone_id"], 1, {"checkpoint_idx": 7}, NOW)
+    ch.delete_character(ctx.db, 7, old["id"], now=NOW)
+    ctx.db.conn.execute("INSERT INTO characters (discord_id, lodestone_id, name, world, fflogs_id, verified_utc) "
+                        "VALUES ('7', ?, 'Ann Tank', 'Exodus', 900, 'x')", (old["lodestone_id"],))
+    ctx.db.conn.commit()
+    new = char_named(ctx, "Ann Tank")
+    assert prog_queue.enqueue_registration(ctx, new) is None
+    assert progscore.get_scores(ctx.db, new["id"], 1074)["confirmed_idx"] == 7
+
+
+def test_relink_without_a_real_scan_registers(ctx, scans):
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    char = char_named(ctx, "Ann Tank")
+    ctx.db.upsert_progress(char["lodestone_id"], 1, {"checkpoint_idx": 3}, NOW)   # party-end progress only
+    from bot import characters as ch
+    ch.delete_character(ctx.db, 7, char["id"], now=NOW)                  # the unlink creates a scan row
+    add_char(ctx, uid=8, name="Ann Tank", fflogs_id=900)
+    ctx.db.conn.execute("UPDATE characters SET lodestone_id = ? WHERE discord_id = '8'", (char["lodestone_id"],))
+    ctx.db.conn.commit()
+    assert prog_queue.enqueue_registration(ctx, char_named(ctx, "Ann Tank")) is not None

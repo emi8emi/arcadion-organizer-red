@@ -79,7 +79,7 @@ def test_purge_removes_only_old_unlinked_rows(ctx):
 
 def test_relink_clears_unlinked(ctx):
     a = add_char(ctx, 7, "LA")
-    ctx.db.save_scan("LA", None, None, NOW)
+    ctx.db.save_scan("LA", 900, None, NOW)
     ch.delete_character(ctx.db, 7, a, now=NOW)
     assert ctx.db.relink_scan("LA") is True
     assert ctx.db.character_scan("LA")["unlinked_utc"] is None

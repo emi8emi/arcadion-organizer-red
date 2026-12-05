@@ -46,6 +46,7 @@ def enqueue_registration(ctx, char):
     if not enabled(ctx):
         return None
     if ctx.db.relink_scan(char["lodestone_id"]):
+        prog_map.restore_mirror(ctx, char)             # prog_scores went with the old characters row
         return None
     return ctx.db.enqueue_prog_job(char["id"], "register", ctx.now(), ctx.now())
 

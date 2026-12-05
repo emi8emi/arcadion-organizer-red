@@ -943,17 +943,18 @@ class DB:
         rows = self.conn.execute("SELECT * FROM character_progress WHERE lodestone_id = ?", (lodestone_id,)).fetchall()
         return {r["fight_id"]: r for r in rows}
 
-    def upsert_progress(self, lodestone_id, fight_id, row, now):
+    def upsert_progress(self, lodestone_id, fight_id, row, now, rank=None):
         """Merge `row` into the stored progress; nothing ever goes down. Missing keys leave their field alone.
-        The best pull (`best_*`) is replaced as a whole by a later phase, or the same phase at a lower boss %."""
+        The best pull (`best_*`) is replaced as a whole by a better one: by `rank(row)` when given (the prog map
+        passes one that knows the parts of a split fight), else a later phase or the same phase at a lower boss %."""
         old = self.progress_of(lodestone_id).get(fight_id)
         cur = {k: old[k] for k in old.keys()} if old else {"kills": 0, "cleared": 0}
         for key in ("kills", "cleared", "checkpoint_idx"):
             if row.get(key) is not None:
                 cur[key] = max(row[key], cur.get(key) if cur.get(key) is not None else row[key])
 
-        def rank(r):
-            return (r.get("best_phase_abs"), -(100.0 if r.get("best_boss_pct") is None else r["best_boss_pct"]))
+        rank = rank or (lambda r: (r.get("best_phase_abs"),
+                                   -(100.0 if r.get("best_boss_pct") is None else r["best_boss_pct"])))
         if row.get("best_phase_abs") is not None and (cur.get("best_phase_abs") is None or rank(row) > rank(cur)):
             cur.update({k: row.get(k) for k in self.BEST_FIELDS})
         cols = ("kills", "cleared", *self.BEST_FIELDS, "checkpoint_idx")
@@ -1007,8 +1008,10 @@ class DB:
         return True
 
     def relink_scan(self, lodestone_id):
-        """The character is linked again. Returns False when nothing is cached for it."""
-        if self.character_scan(lodestone_id) is None:
+        """The character is linked again. Returns False when no real scan is cached for it (none, or only the row
+        an unlink of party-end progress created, or a character FFLogs did not know)."""
+        scan = self.character_scan(lodestone_id)
+        if scan is None or scan["fflogs_id"] is None:
             return False
         with self.conn:
             self.conn.execute("UPDATE character_scans SET unlinked_utc = NULL WHERE lodestone_id = ?", (lodestone_id,))
