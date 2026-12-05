@@ -6,7 +6,7 @@ import discord
 from . import characters as ch
 from .config import ROLES, role_label
 from .db import parse_iso, split_roles
-from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_holdbacks, submit_nobody, submit_reached,
+from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, submit_holdbacks, submit_nobody, submit_reached,
                     time_reason)
 from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
                        profile_text, signup_open, snapshot_note, tick_lines, validate_limits)
@@ -518,6 +518,7 @@ class RateView(discord.ui.View):
         self.add_item(HoldbackButton())
         self.add_item(ReachedButton(True))
         self.add_item(ReachedButton(False))
+        self.add_item(FurthestSelect(self.ctx, self.party_id, self.user_id))
 
     def confirm_replace(self, n):
         self.clear_items()
@@ -549,6 +550,10 @@ class RateView(discord.ui.View):
             lines.append("Your answer: it met your expectations (you can still change it)")
         if w and w["reached_target"] is not None:
             lines.append("Reached the target: " + ("yes 🎯" if w["reached_target"] else "no"))
+        if w and w["reached_idx"] is not None:
+            party = db.party(self.party_id)
+            cps = db.checkpoints(db.run(party["run_id"])["fight_id"])
+            lines.append(f"Furthest point you reported: {checkpoint_label(cps, w['reached_idx'])}")
         if self.notice:
             lines.append(self.notice)
         return "\n".join(lines)[:1990]
@@ -593,6 +598,30 @@ class KeepReportsButton(discord.ui.Button):
         v = self.view
         v.reset_buttons()
         v.notice = "Kept your reports. Nothing changed."
+        await v.redraw(interaction)
+
+
+class FurthestSelect(discord.ui.Select):
+    """Optional: how far the party got. Used when FFLogs cannot say; marked as players' claim until it is checked."""
+
+    def __init__(self, ctx, party_id, user_id):
+        party = ctx.db.party(party_id)
+        cps = sorted(ctx.db.checkpoints(ctx.db.run(party["run_id"])["fight_id"]), key=lambda c: c["idx"])
+        if len(cps) > 25:                               # a select holds 25: the ones around the party's target
+            at = next((i for i, c in enumerate(cps) if c["idx"] == party["target_idx"]), 0)
+            start = max(0, min(at - 12, len(cps) - 25))
+            cps = cps[start:start + 25]
+        w = ctx.db.wrapup(party_id, user_id)
+        mine = w["reached_idx"] if w else None
+        super().__init__(placeholder="How far did the party get? (optional)", row=2, min_values=1, max_values=1,
+                         options=[discord.SelectOption(label=checkpoint_label(cps, c["idx"])[:100], value=str(c["idx"]),
+                                                       default=c["idx"] == mine) for c in cps])
+
+    async def callback(self, interaction):
+        v = self.view
+        ok, why = submit_furthest(v.ctx, v.user_id, v.party_id, int(self.values[0]))
+        v.notice = "✅ Saved." if ok else f"⚠ {why} Nothing was saved."
+        v.reset_buttons()
         await v.redraw(interaction)
 
 

@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from . import scores
+from . import progscore, scores
 from .db import parse_iso, split_roles
 from .config import ROLES
 from .votes import demoted_players, votes_for_export
@@ -103,6 +103,14 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
     as_of = parse_iso(day_row["snapshot_utc"]) if day_row and day_row["snapshot_utc"] else now
     score_of = scores.for_players(db, list(ticks), cfg, now or datetime.now(timezone.utc))
     demoted = demoted_players(db, cfg, as_of, run["fight_id"])
+    fight_row = db.fight(run["fight_id"])
+    verified_of = {}                                       # FFLogs' highest checkpoint for the character they bring
+    for did, tk in ticks.items():
+        for d in sorted({k[:10] for k in tk["keys"]}):
+            char = db.chosen_character(run["id"], d, did)
+            if char:
+                verified_of[did] = progscore.reached_idx(db, cfg, fight_row, char["id"])
+                break
     players, warnings = [], []
     for did in sorted(ticks, key=_player_sort_key):
         row = ticks[did]["row"]
@@ -137,7 +145,7 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
             "drop": {"opt_in": n_drop > 0, "max_drop": drop_units(pos, prog, n_drop)},
             "unmatched_last_run": did in unmatched,
             "available": sorted(set(ticks[did]["keys"])),
-            "scores": score_of[did],
+            "scores": {**score_of[did], "verified_prog": verified_of.get(did)},
             **({"needs_support": needs[did]} if did in needs else {}),
         })
 

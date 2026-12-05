@@ -1,10 +1,13 @@
 """Prog check: for one player and fight, what they selected, what FFLogs shows they reached, and what the solver
 will expect of them. Read-only; organizers use it to see why someone is placed where they are."""
+from datetime import timedelta
+
 from . import characters as ch
 from . import progscore
 from .holdbacks import _name
 from .services import checkpoint_label
-from .votes import demoted_players, holdback_counts
+from .db import parse_iso
+from .votes import demoted_players, holdback_counts, party_furthest, party_validation
 
 
 def _encounter(ctx, fight):
@@ -41,6 +44,19 @@ def expected_prog(ctx, player_id, fight, claimed):
     return claimed, "helper, so never moved by reports" if helper and demoted else "as selected"
 
 
+def outage_line(ctx):
+    """A warning line while FFLogs is failing (service_status), else None."""
+    st = ctx.db.service_status("fflogs")
+    if st and st["fail_since_utc"]:
+        return (f"⚠ FFLogs has not been answering since {st['fail_since_utc'][:16].replace('T', ' ')} UTC "
+                f"({st['last_error'] or 'no details'}). Reached prog is not updating.")
+    return None
+
+
+def age_days(ctx, iso_text):
+    return (ctx.now() - parse_iso(iso_text)).total_seconds() / 86400 if iso_text else None
+
+
 def report_lines(ctx, player_id, fight):
     cps = ctx.db.checkpoints(fight["id"])
     show = lambda idx: checkpoint_label(cps, idx) if idx is not None else "none"       # noqa: E731
@@ -48,7 +64,10 @@ def report_lines(ctx, player_id, fight):
     claimed = player["prog_index"] if player else None
     lines = [f"**{_name(ctx, player_id)}** · {fight['short_name'] or fight['name']}",
              f"Selected: {show(claimed)}"]
-    best = None
+    best, stale = None, False
+    outage = outage_line(ctx)
+    if outage:
+        lines.append(outage)
     rows = reached_rows(ctx, player_id, fight)
     if not rows:
         lines.append("Reached (FFLogs): no verified character (/character add)")
@@ -58,11 +77,28 @@ def report_lines(ctx, player_id, fight):
             continue
         conf, latest = row["confirmed_idx"], row["latest_idx"]
         best = conf if best is None or (conf is not None and conf > best) else best
+        checked = max(filter(None, (row["latest_utc"], row["updated_utc"])), default=None)
+        old = age_days(ctx, checked)
+        is_stale = old is not None and old > ctx.cfg.get("fflogs_stale_days", 3)
+        stale = stale or is_stale
         lines.append(f"Reached (FFLogs) {ch.label(char)}: highest {show(conf)}"
-                     + (f", latest run {show(latest)}" if latest != conf else ""))
+                     + (f", latest run {show(latest)}" if latest != conf else "")
+                     + (f" · ⚠ stale, last checked {old:.0f} days ago" if is_stale else
+                        f" · checked {checked[:10]}" if checked else ""))
     exp, why = expected_prog(ctx, player_id, fight, claimed)
     lines.append(f"Expected (what the solver uses): {show(exp)} ({why})")
-    if claimed is not None and best is not None:
+    last = max(ctx.db.parties_ended_after(player_id, fight["id"], ""), default=None)
+    far = party_furthest(ctx.db, last) if last else None
+    if far:
+        tag = {"mixed": "⚠ answers differ, not trusted", "single": "one answer, unchecked", "agreed": "players agree, unchecked"}
+        lines.append(f"Their latest party: players reported furthest {show(far['idx'])} ({tag[far['trust']]})")
+    val = party_validation(ctx.db, last) if last else None
+    if val and val["status"] == "checked" and val["fflogs"] is not None:
+        lines.append(f"Their latest party, by FFLogs: {show(val['fflogs'])} ({val['members'][0]} of {val['members'][1]} members checked)")
+    if claimed is not None and best is not None and stale:
+        lines.append("ℹ FFLogs data is stale, so the selection is unverified for now"
+                     + (" (the latest party's player-reported progress is shown above)." if far else "."))
+    elif claimed is not None and best is not None:
         lines.append("✅ Selected is within what FFLogs shows." if best >= claimed else
                      f"⚠ Selected is {claimed - best} checkpoint(s) above what FFLogs shows. Their claim is unverified.")
     elif claimed is not None:

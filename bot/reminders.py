@@ -90,3 +90,54 @@ async def send_due_reminders(ctx, get_channel):
         ctx.db.mark_reminded(item["run_id"], item["day"], ctx.now())
         sent += 1
     return sent
+
+
+async def _tell_organizers(ctx, get_channel, text):
+    """Post `text` in the reminder channel of every server that runs events here. Returns how many posts went out."""
+    guilds = {r["guild_id"] for r in ctx.db.conn.execute("SELECT DISTINCT guild_id FROM runs").fetchall()}
+    if ctx.cfg.get("home_guild_id"):
+        guilds.add(str(ctx.cfg["home_guild_id"]))
+    sent = 0
+    for guild_id in sorted(guilds):
+        channel_id = server_setting(ctx, guild_id, "reminder_channel_id")
+        channel = await find_channel(SimpleNamespace(get_channel=get_channel), channel_id, warn=False) if channel_id else None
+        if channel is None:
+            continue
+        try:
+            await channel.send(text, allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False))
+            sent += 1
+        except Exception:
+            log.exception("could not post the FFLogs notice in server %s", guild_id)
+    return sent
+
+
+async def watch_fflogs(ctx, get_channel):
+    """Keep an eye on FFLogs (the client records every call in `service_status`).
+
+    While it keeps failing, try it again every `fflogs_probe_minutes`; when it has failed for `fflogs_alert_minutes`
+    tell the organizers once, in the reminder channel; tell them again when it is back. Reached prog then falls back to
+    what players report, and /feedback prog shows the FFLogs data as stale."""
+    if ctx.fflogs is None:
+        return
+    st = ctx.db.service_status("fflogs")
+    if st is None:
+        return
+    now = ctx.now()
+    if st["fail_since_utc"]:
+        if now - parse_iso(st["last_fail_utc"]) >= timedelta(minutes=ctx.cfg.get("fflogs_probe_minutes", 10)):
+            try:
+                await ctx.fflogs.query("{ rateLimitData { limitPerHour } }", {})
+            except Exception:
+                pass                                         # the client has recorded the outcome either way
+            st = ctx.db.service_status("fflogs")
+    if st["fail_since_utc"]:
+        if (not st["alerted_utc"] and now - parse_iso(st["fail_since_utc"])
+                >= timedelta(minutes=ctx.cfg.get("fflogs_alert_minutes", 60))):
+            text = (f"⚠ FFLogs has not been answering since {discord.utils.format_dt(parse_iso(st['fail_since_utc']), 'R')} "
+                    f"({st['last_error'] or 'no details'}). Reached prog is not updating: the party's own answers about how "
+                    "far they got are used meanwhile, marked as unchecked. I keep trying and will say when it is back.")
+            if await _tell_organizers(ctx, get_channel, text):
+                ctx.db.mark_service_alerted("fflogs", now)
+    elif st["alerted_utc"]:
+        if await _tell_organizers(ctx, get_channel, "✅ FFLogs is answering again. Reached prog will update on the next check."):
+            ctx.db.mark_service_alerted("fflogs", None)

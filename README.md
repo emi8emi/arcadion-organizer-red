@@ -267,7 +267,7 @@ day: display name, roles, prog and their effective limits (defaults included).
 
 Config keys: `cutoff_time`, `cutoff_days_before`, `reminder_channel_id` (env `REMINDER_CHANNEL_ID`),
 `reminder_interval_minutes`, `organizer_role_id`, `parties_channel_id` (env `PARTIES_CHANNEL_ID`),
-`vote_window_hours` (72), `vote_expiry_days` (90), `vote_floor` (3), `feedback_weights`, `holdback_weights`, `holdback_min_reporters` (2), `holdback_suggest_reporters` (2), `demote_*`, `export_votes` (false), `compat_min_parties` (3), `compat_prior` (2), `confirm_reminder_hours` (3), `dm_on_confirm` (true).
+`vote_window_hours` (72), `vote_expiry_days` (90), `vote_floor` (3), `feedback_weights`, `holdback_weights`, `holdback_min_reporters` (2), `holdback_suggest_reporters` (2), `demote_*`, `prog_*` (the lookups above), `export_votes` (false), `compat_min_parties` (3), `compat_prior` (2), `confirm_reminder_hours` (3), `dm_on_confirm` (true).
 
 ### Event spec (JSON)
 
@@ -332,6 +332,44 @@ the database for pair-compatibility work later, but nobody is asked for them and
   Naming a player again replaces your earlier report on them; one reason per submit. "No" removes your reports for the party.
 * **Party result:** the same message has **We reached the target** / **We didn't reach the target**, saved apart from the
   held-back answer (migration 0015). The dashboard's party page shows the counts. Later FFLogs will record the real result.
+* **Progress when FFLogs can't say (migration 0016):** the same message has an optional dropdown, "How far did the party
+  get?" (the fight's checkpoints; with more than 25, the 25 around the target). The party's value is the **most common
+  answer** (a tie goes to the lower checkpoint). It is labelled **mixed** (answers differ, not trusted), **single**
+  or **agreed**, and always as players' claim until FFLogs can check it, so misuse shows up as a spread on the
+  dashboard party page ("#4×2, #7×1"). `/feedback prog` marks FFLogs data older than `fflogs_stale_days` (3) as stale
+  and then says the selection is unverified. FFLogs calls are recorded in `service_status`; when it keeps failing for
+  `fflogs_alert_minutes` (60) the bot posts once in the **reminder channel** ("FFLogs has not been answering since…"),
+  retries every `fflogs_probe_minutes` (10) and posts again when it answers. Only FFLogs-derived prog is ever
+  marked as verified; a player's answer never overwrites it.
+* **Automatic FFLogs lookups (`bot/prog_queue.py`, migration 0017):** a job queue, worked once a minute in its own loop
+  (so a slow FFLogs never delays reminders). It needs `fflogs_client_id` / `fflogs_client_secret`; `prog_jobs_enabled`
+  switches it off. Reached prog is stored in `prog_scores` and only goes up; the prog a player *selected* is never changed.
+  * **New character** (after `/character verify`, and on every start for characters with no score for a fight, e.g. a
+    new prog point file): the character's `prog_register_scan` (60, at most 100) newest reports are listed **once for
+    every encounter** (about 1 API point per report, however many pulls they hold; each pull comes with its
+    encounter, `lastPhase`, boss % and whether it was a kill). Per fight the bot then reads only the furthest pulls in
+    detail (`bot/prog_lookup.py`): the kills if the character was in one (`prog_register_kill_pulls`, 5), otherwise the
+    `prog_register_pulls` (30) furthest pulls of the highest phase (lowest boss % first). Pulls the character was not in
+    are never scored, and if they were not in the kill the next best pulls are read instead. Archived reports are
+    skipped. Pulls already stored are not downloaded twice. Each character is its own job, `prog_register_per_minute` (1)
+    per minute, so a burst of registrations is spread out. Reached prog never changes the selected prog: the selection
+    stays the player's max and is only lowered by the demotion rule. The solver export carries the reached checkpoint as
+    `players[].scores.verified_prog` (null if unknown); the solver ignores it for now, and it is not part of the draft
+    fingerprint.
+  * **`/debug apicost <name> <world>`** (organizers, FFLogs configured): runs the registration lookup for any FFLogs character (registered with
+    the bot or not) from scratch and reports the API points spent per request kind (from FFLogs'
+    own `rateLimitData`), reports looked at and pulls scored per fight, and how many registrations fit in the hourly
+    budget. It stores nothing. Run it on a few players (and when nothing else uses the same API client, as other
+    users' points are counted too).
+  * **`/debug apilist <name> <world> [sizes]`** (organizers): measures what listing the newest N reports (default 30, 60
+    and 90) costs when every report carries its pulls of the fight (`fights(encounterID)` with `kill`, `lastPhase`,
+    `fightPercentage`), and shows how many reports had pulls, the top phase and whether the fight was cleared. Stores nothing.
+  * **Party ended** (button or end of the slot): each member's character is looked up `prog_party_delay_minutes` (15) later,
+    reading only pulls inside the slot window (± `prog_window_margin_minutes`). No pulls yet: retried after 2 h and 12 h.
+    The party's **furthest checkpoint** is the highest one at least two members reached in the window; once two members
+    have logs the others are not waited for. It is shown on the dashboard party page next to the players' answers, with
+    "⚠ players said more than FFLogs shows" when they overshoot (the misuse signal), and in `/feedback prog`.
+  * FFLogs failing keeps the job queued and retried 10 minutes later; the outage notice above tells the organizers.
 * **Storage (migration 0014):** `party_holdbacks` (one row per reporter, player and reason; kept when the party is
   deleted, with the reporter's name, which only the database holds) and `party_wrapups` (who answered, yes or no).
 * **Organizers:** `/feedback summary` shows per player how many different players named them for each reason and

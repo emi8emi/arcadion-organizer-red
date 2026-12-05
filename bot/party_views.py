@@ -174,6 +174,8 @@ async def confirm_end(ctx, interaction, party_id, override):
     ctx.db.end_party(party_id, now, interaction.user.id, minutes_played(party, now),
                      actor_id=interaction.user.id, override=override)
     await interaction.response.edit_message(content="✅ Marked as ended. The rating button is in the thread.", view=None)
+    from .prog_queue import enqueue_party_end
+    enqueue_party_end(ctx, party_id)                 # look the members up on FFLogs once the logs are up
     await refresh_party_message(ctx, party_id)
     await post_party_rating_prompt(ctx, party_id)
 

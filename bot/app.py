@@ -13,7 +13,8 @@ from .db import DB
 from .grid import GridConfig
 from .posting import post_rating_prompts
 from .openings import open_scheduled
-from .reminders import send_due_reminders
+from .reminders import send_due_reminders, watch_fflogs
+from .prog_queue import backfill, run_jobs
 from .snapshots import take_due_snapshots
 from .panel import PanelButton
 from .views import RatePartyButton
@@ -34,8 +35,11 @@ def build_ctx(cfg):
                          "(the dashboard migrates that database; see the README).")
     fflogs = (FFLogsClient(cfg["fflogs_client_id"], cfg["fflogs_client_secret"])
         if cfg.get("fflogs_client_id") and cfg.get("fflogs_client_secret") else None)
-    return Ctx(db=DB(url, ROOT / cfg.get("prog_points_dir", "prog_points")), cfg=cfg, grid=GridConfig.from_config(cfg),
+    ctx = Ctx(db=DB(url, ROOT / cfg.get("prog_points_dir", "prog_points")), cfg=cfg, grid=GridConfig.from_config(cfg),
         lodestone=LodestoneClient(cfg["lodestone_region"]), fflogs=fflogs)
+    if fflogs is not None:                          # remember when FFLogs stops answering (see reminders.watch_fflogs)
+        fflogs.monitor = lambda ok, error: ctx.db.record_service("fflogs", ok, ctx.now(), error)
+    return ctx
 
 
 class RaidBot(discord.Client):
@@ -67,6 +71,7 @@ class RaidBot(discord.Client):
         self.add_dynamic_items(RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, WhySwappedButton,
                                ConfirmButton, CancelButton, PanelButton)           # the thread buttons keep working after a restart
         self.reminder_loop.start()
+        self.prog_loop.start()
 
     def _role_members(self, guild_id, role_id):
         guild = self.get_guild(int(guild_id))
@@ -106,9 +111,32 @@ class RaidBot(discord.Client):
         except Exception:
             log.exception("scheduled opening failed")
         try:
+            await watch_fflogs(self.ctx, self._get_channel)                      # tell organizers if FFLogs is down
+        except Exception:
+            log.exception("FFLogs watch failed")
+        try:
             await send_due_reminders(self.ctx, self._get_channel)
         except Exception:
             log.exception("reminder check failed")       # keep the loop alive
+
+    @tasks.loop(minutes=1)
+    async def prog_loop(self):
+        """Once a minute: the next FFLogs lookups (new characters, parties that ended). Its own loop, so a slow
+        FFLogs never delays the reminders."""
+        try:
+            await run_jobs(self.ctx)
+        except Exception:
+            log.exception("FFLogs jobs failed")
+
+    @prog_loop.before_loop
+    async def _before_prog(self):
+        await self.wait_until_ready()
+        try:
+            n = backfill(self.ctx)
+            if n:
+                log.info("queued FFLogs lookups for %d character(s) without a score", n)
+        except Exception:
+            log.exception("queueing FFLogs lookups failed")
 
     @reminder_loop.before_loop
     async def _before_reminders(self):

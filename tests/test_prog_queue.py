@@ -1,0 +1,204 @@
+"""Automatic FFLogs lookups: new characters, and the members of a party that ended."""
+from datetime import timedelta
+
+import pytest
+
+from bot import prog_queue, prog_scorer, progscore
+from bot.dashboard import collect, detail_text
+from bot.db import iso, parse_iso
+from bot.fflogs_api import FFLogsError
+from bot.votes import party_validation, submit_furthest
+from conftest import NOW, run_async
+from test_progscore import add_char, make_state, synced
+from test_votes import ENDED, at, two_parties
+
+UP_TO = lambda n: list(range(n + 1))                                  # noqa: E731
+
+
+class Logs:
+    """FFLogs stand-in: lists each character's reports (one report, one pull per entry of `pulls`), optionally failing."""
+    def __init__(self, now, ctx=None):
+        self.fail, self.calls, self.now, self.ctx = False, 0, now, ctx
+
+    async def query(self, q, v):
+        self.calls += 1
+        if self.fail:
+            raise FFLogsError("down")
+        name = v.get("name") or self.ctx.db.conn.execute("SELECT name FROM characters WHERE fflogs_id = ?",
+                                                         (v["id"],)).fetchone()["name"]
+        fights = [{"id": i, "encounterID": 1074, "kill": False, "lastPhase": 1, "fightPercentage": 90.0 - i}
+                  for i, _ in enumerate(self.table.get(name, []))]
+        return {"characterData": {"character": {"recentReports": {"data": [
+            {"code": "REP", "startTime": ms(self.now - timedelta(hours=1)), "fights": fights}]}}}}
+
+    async def identity(self, **kw):
+        return None
+
+
+@pytest.fixture
+def pulls(monkeypatch):
+    """PULLS[name] = [(epoch ms, reached idx list)]: what the scorer 'finds' for each character."""
+    table = Logs.table = {}
+
+    async def fake(async_query, doc, state, name, encounter, **kw):
+        fresh = make_state(doc, [r for _, r in table.get(name, [])] or [[0]])
+        state["pulls"] = {k: {**p, "at": table[name][i][0] if name in table else p["at"]}
+                          for i, (k, p) in enumerate(fresh["pulls"].items())} if name in table else {}
+        prog_scorer.refresh_highest(state)
+        return state
+    monkeypatch.setattr(prog_scorer, "score_player_async", fake)
+
+    def player_pulls(client, code, name, encounter, server=None):          # the registration reads single pulls
+        return {"startTime": 0}, [{"id": i, "startTime": at, "kill": False, "name": "The Ultima Weapon",
+                                   "reached": reached} for i, (at, reached) in enumerate(table.get(name, []))]
+
+    def score_pull(client, code, meta, fight, doc):
+        top = max(fight["reached"])
+        pt = next(p for p in doc["points"] if p["idx"] == top)
+        return {"highest": {"idx": top, "phase": pt["phase"], "name": pt["name"], "t": 1.0},
+                "reached": [{"idx": i} for i in fight["reached"]]}
+    monkeypatch.setattr(prog_scorer, "player_pulls", player_pulls)
+    monkeypatch.setattr(prog_scorer, "score_pull", score_pull)
+    return table
+
+
+def ms(dt):
+    return dt.timestamp() * 1000
+
+
+def setup_party(ctx, make_run, clock):
+    synced(ctx)
+    run, pa, pb = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    ctx.fflogs = Logs(clock["now"], ctx)
+    for i in range(1, 9):
+        add_char(ctx, uid=i, name=f"Char {i}", fflogs_id=1000 + i)
+    return run, pa, pb
+
+
+def end(ctx, pid):
+    party = ctx.db.party(pid)
+    assert ctx.db.end_party(pid, ctx.now(), "auto", 120)
+    return party
+
+
+def test_a_verified_character_is_looked_up_once_for_every_fight_and_never_changes_the_selected_prog(ctx, pulls, clock):
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    ctx.db.upsert_player(7, "Ann", prog_index=15, now=NOW)
+    char = ctx.db.conn.execute("SELECT * FROM characters").fetchone()
+    pulls["Ann Tank"] = [(ms(NOW), UP_TO(9))]
+    assert prog_queue.enqueue_registration(ctx, char) is not None
+    assert prog_queue.enqueue_registration(ctx, char) is None            # already waiting
+    assert run_async(prog_queue.run_jobs(ctx)) == 1
+    row = progscore.get_scores(ctx.db, char["id"], 1074)
+    assert row["confirmed_idx"] == 9
+    assert ctx.db.get_player(7)["prog_index"] == 15
+    assert ctx.db.prog_job_counts() == {"done": 1}
+    assert ctx.fflogs.calls == 1                                         # the report list is read once, not per fight
+
+
+def test_registrations_are_spread_out_and_a_failing_fflogs_delays_the_job(ctx, pulls, clock):
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    for i, name in enumerate(("Ann Tank", "Bo Heal", "Cy Dps"), 1):
+        add_char(ctx, uid=i, name=name, fflogs_id=900 + i)
+        pulls[name] = [(ms(NOW), UP_TO(3))]
+    prog_queue.backfill(ctx)
+    assert run_async(prog_queue.run_jobs(ctx)) == 1                      # prog_register_per_minute = 1
+    assert ctx.db.prog_job_counts() == {"done": 1, "queued": 2}
+    ctx.fflogs.fail = True
+    assert run_async(prog_queue.run_jobs(ctx)) == 0                      # FFLogs fails: stop, keep the job
+    [job, _] = ctx.db.conn.execute("SELECT * FROM prog_jobs WHERE status = 'queued' ORDER BY id").fetchall()
+    assert job["attempts"] == 1 and "down" in job["last_error"] and parse_iso(job["due_utc"]) > NOW
+    assert run_async(prog_queue.run_jobs(ctx)) == 0                      # not due yet: nothing to do, no call made
+    ctx.fflogs.fail = False
+    clock["now"] = NOW + timedelta(minutes=11)
+    ctx.now = lambda: clock["now"]
+    assert run_async(prog_queue.run_jobs(ctx)) == 1
+
+
+def test_backfill_only_queues_characters_without_a_score(ctx, pulls):
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=1, name="Ann Tank", fflogs_id=901)
+    add_char(ctx, uid=2, name="Bo Heal", fflogs_id=902)
+    pulls["Ann Tank"] = [(ms(NOW), UP_TO(2))]
+    prog_queue.enqueue_registration(ctx, ctx.db.conn.execute("SELECT * FROM characters WHERE name = 'Ann Tank'").fetchone())
+    run_async(prog_queue.run_jobs(ctx))
+    assert prog_queue.backfill(ctx) == 1                                 # only Bo Heal has no score
+    assert prog_queue.backfill(ctx) == 0                                 # and not twice
+    ctx.fflogs = None
+    assert prog_queue.backfill(ctx) == 0 and prog_queue.enqueue_party_end(ctx, 1) == 0   # switched off without FFLogs
+
+
+def test_a_party_that_ended_is_looked_up_after_the_delay_and_its_furthest_checkpoint_is_stored(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    party = ctx.db.party(pa)
+    start = parse_iso(party["start_utc"])
+    inside = ms(start + timedelta(minutes=20))
+    before = ms(start - timedelta(hours=5))                              # an earlier night: not this party's
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(inside, UP_TO(5))]
+    pulls["Char 8"] = [(inside, UP_TO(7)), (before, UP_TO(12))]          # one optimist: a single member cannot set it
+    pulls["Char 7"] = [(before, UP_TO(15))]                              # only old logs: not counted for this party
+    end(ctx, pa)
+    assert prog_queue.enqueue_party_end(ctx, pa) == 8
+    assert run_async(prog_queue.run_jobs(ctx)) == 0                      # the delay has not passed
+    clock["now"] = clock["now"] + timedelta(minutes=16)
+    ctx.now = lambda: clock["now"]
+    assert run_async(prog_queue.run_jobs(ctx)) == 8
+    row = ctx.db.party_fflogs(pa)
+    assert (row["status"], row["reached_idx"], row["members_checked"], row["members_total"]) == ("checked", 5, 7, 8)
+    for i in (1, 7):
+        sc = progscore.get_scores(ctx.db, ctx.db.conn.execute("SELECT id FROM characters WHERE name = ?",
+                                                              (f"Char {i}",)).fetchone()["id"], 1074)
+        assert sc["confirmed_idx"] == (5 if i == 1 else 15)             # reached prog is updated for every member
+
+
+def test_no_logs_are_retried_twice_and_then_recorded_as_missing(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    for minutes in (16, 121, 721):                                       # +15 min, then +2 h, then +12 h
+        clock["now"] = clock["now"] + timedelta(minutes=minutes)
+        ctx.now = lambda: clock["now"]
+        run_async(prog_queue.run_jobs(ctx))
+        if minutes != 721:
+            assert ctx.db.party_fflogs(pa) is None and len(ctx.db.queued_prog_jobs_of_party(pa)) == 8
+    row = ctx.db.party_fflogs(pa)
+    assert row["status"] == "no_logs" and row["reached_idx"] is None
+    assert ctx.db.prog_job_counts() == {"no_logs": 8}
+
+
+def test_a_party_without_verified_characters_is_closed_straight_away(ctx, make_run, clock):
+    synced(ctx)
+    run, pa, _ = two_parties(ctx, make_run)
+    at(clock, ENDED)
+    ctx.fflogs = Logs(clock["now"], ctx)
+    end(ctx, pa)
+    assert prog_queue.enqueue_party_end(ctx, pa) == 0
+    assert ctx.db.party_fflogs(pa)["status"] == "no_logs"
+
+
+def test_players_answers_are_compared_with_fflogs_and_shown_to_organizers(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    start = parse_iso(ctx.db.party(pa)["start_utc"])
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(ms(start + timedelta(minutes=20)), UP_TO(5))]
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    clock["now"] = clock["now"] + timedelta(minutes=16)
+    ctx.now = lambda: clock["now"]
+    run_async(prog_queue.run_jobs(ctx))
+    for who, idx in ((1, 8), (3, 8), (4, 5)):
+        assert submit_furthest(ctx, who, pa, idx)[0]
+    val = party_validation(ctx.db, pa)
+    assert val["verdict"] == "players_higher" and val["answers"] == {5: "ok", 8: "high"}
+    day = ctx.db.conn.execute("SELECT substr(s.slot_key, 1, 10) AS d FROM parties p JOIN slots s ON s.id = p.slot_id "
+                              "WHERE p.id = ?", (pa,)).fetchone()["d"]
+    row = next(r for r in run_async(collect(ctx, run, day)) if r["party"]["id"] == pa)
+    text = detail_text(run, row)
+    assert "🔎 FFLogs:" in text and "(8 of 8 members checked)" in text and "⚠ players said more than FFLogs shows" in text
+    assert party_validation(ctx.db, pa)["fflogs"] == 5

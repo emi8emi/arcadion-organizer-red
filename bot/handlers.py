@@ -753,6 +753,61 @@ async def feedback_summary(ctx, interaction):
         await interaction.followup.send(msg, ephemeral=True)
 
 
+async def debug_apicost(ctx, interaction, name, world, reports=None, scan=None):
+    """Organizers: what registering any FFLogs character (name + world) would cost in API points, for every fight
+    with a prog point file. It scans from scratch and stores nothing."""
+    if not await require_organizer(ctx, interaction):
+        return
+    if ctx.fflogs is None:
+        return await say(interaction, "FFLogs is not configured (fflogs_client_id / fflogs_client_secret).")
+    from . import apicost
+    from .prog_queue import scoreable_fights
+    char = ctx.db.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
+                               (name.strip(), world.strip())).fetchone()
+    if char is None:                                       # any character FFLogs knows, registered here or not
+        char = {"id": None, "name": name.strip(), "world": world.strip(), "fflogs_id": None}
+    fights = scoreable_fights(ctx)
+    if not fights:
+        return await say(interaction, "No fight has a usable prog point file (see /debug sync_checkpoints).")
+    want = reports or ctx.cfg.get("prog_register_pulls", 30)
+    scan = scan or ctx.cfg.get("prog_register_scan", 60)
+    await interaction.response.defer(ephemeral=True)
+    try:
+        result = await apicost.measure_registration(ctx, char, fights, want, scan, ctx.cfg.get("prog_register_kill_pulls", 5))
+    except FFLogsError as e:
+        return await say(interaction, f"FFLogs problem: {e}")
+    await say(interaction, "\n".join(apicost.lines(result))[:1990])
+
+
+async def debug_apilist(ctx, interaction, name, world, sizes="30,60,90"):
+    """Organizers: what listing a character's newest reports WITH their pulls of each fight costs (stores nothing)."""
+    if not await require_organizer(ctx, interaction):
+        return
+    if ctx.fflogs is None:
+        return await say(interaction, "FFLogs is not configured (fflogs_client_id / fflogs_client_secret).")
+    try:
+        wanted = tuple(int(x) for x in sizes.replace(" ", "").split(",") if x)
+    except ValueError:
+        wanted = ()
+    if not wanted or any(not 1 <= n <= 100 for n in wanted) or len(wanted) > 4:
+        return await say(interaction, "Sizes: up to four numbers from 1 to 100, like 30,60,90.")
+    from . import apicost
+    from .prog_queue import scoreable_fights
+    char = ctx.db.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
+                               (name.strip(), world.strip())).fetchone()
+    if char is None:
+        char = {"id": None, "name": name.strip(), "world": world.strip(), "fflogs_id": None}
+    fights = scoreable_fights(ctx)
+    if not fights:
+        return await say(interaction, "No fight has a usable prog point file (see /debug sync_checkpoints).")
+    await interaction.response.defer(ephemeral=True)
+    try:
+        result = await apicost.measure_list(ctx, char, fights, wanted)
+    except FFLogsError as e:
+        return await say(interaction, f"FFLogs problem: {e}")
+    await say(interaction, "\n".join(apicost.list_lines(result))[:1990])
+
+
 async def prog_check(ctx, interaction, member, content=None):
     """Organizers: selected, reached (FFLogs) and expected prog of one player."""
     if not await require_organizer(ctx, interaction):

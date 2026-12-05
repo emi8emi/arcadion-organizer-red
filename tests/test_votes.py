@@ -286,7 +286,7 @@ def test_pressing_the_thread_button_opens_a_private_rating_view(ctx, make_run, c
     sent = it.response.sent[0]
     assert sent["ephemeral"] is True and isinstance(sent["view"], RateView)
     assert "Did the party meet your expectations?" in sent["content"]
-    assert [c.label for c in sent["view"].children] == [
+    assert [c.label for c in sent["view"].children if hasattr(c, "label")] == [
         "Yes, it did", "Not quite…", "We reached the target", "We didn't reach the target"]
     assert "You were not in that party." in pressed(ctx, 9, pa).text
     assert "not ended" in pressed(ctx, 9, pb).text
@@ -574,7 +574,10 @@ def test_rating_strings_and_components_respect_discords_limits(ctx, make_run, cl
         assert len(step.response.edits[-1]["content"]) <= 2000
         assert {c.row for c in view.children if c.row is not None} <= {0, 1, 2, 3, 4} and len(view.children) <= 5 * 5
         for b in view.children:
-            assert 1 <= len(b.label) <= 80
+            if hasattr(b, "label"):
+                assert 1 <= len(b.label) <= 80
+            else:                                                   # the progress dropdown
+                assert 1 <= len(b.options) <= 25 and all(len(o.label) <= 100 for o in b.options)
         fb = player(1)                                              # the feedback form: 32-character names, 8 players
         await view.children[1].callback(fb)
         [modal] = fb.response.modals
