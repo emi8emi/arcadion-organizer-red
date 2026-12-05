@@ -89,3 +89,31 @@ def test_the_solver_gets_the_reached_prog_next_to_the_scores_without_changing_th
     assert ann["scores"]["verified_prog"] == 9
     assert fingerprint(after) == fingerprint(before)                     # passive for the solver
     assert ann["prog"] == 2                                              # the selected prog stays their max
+
+
+def test_an_archived_report_is_skipped_not_retried_forever(ctx, monkeypatch):
+    from bot.fflogs_api import FFLogsError
+    synced(ctx)
+    ctx.fflogs = Metered(NOW)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    char = ctx.db.conn.execute("SELECT * FROM characters").fetchone()
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fights()[0])
+    seen = []
+
+    async def fake(async_query, doc_, state, name, encounter, reports=None, **kw):
+        seen.append(list(reports))
+        if "OLD" in reports:
+            raise FFLogsError("FFLogs rejected the request: This report has been archived.")
+        state.update(make_state(doc_, [UP_TO(4)]))
+        prog_scorer.refresh_highest(state)
+        return state
+    monkeypatch.setattr(prog_scorer, "score_player_async", fake)
+    state, _ = run_async(progscore.score_character(ctx, char, doc, codes=["NEW", "OLD", "MID"]))
+    assert seen == [["NEW", "OLD", "MID"], ["NEW"], ["OLD"], ["MID"]]
+    assert state["pulls"]
+    run_async(progscore.score_character(ctx, char, doc, codes=["OLD"]))          # only an archived report: no error
+    with pytest.raises(FFLogsError):
+        async def boom(*a, **k):
+            raise FFLogsError("down")
+        monkeypatch.setattr(prog_scorer, "score_player_async", boom)
+        run_async(progscore.score_character(ctx, char, doc, codes=["A", "B"]))

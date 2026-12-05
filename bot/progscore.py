@@ -326,6 +326,11 @@ async def recent_codes(ctx, char, count, hours):
     return codes[:count]
 
 
+def is_unreadable_report(error):
+    """A report FFLogs will never show us (archived for subscribers only): skip it, do not retry the job."""
+    return "archived" in str(error).lower()
+
+
 async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, progress=None, codes=None):
     """Score a character's recent logs, keeping the stored state up to date after every report.
 
@@ -342,11 +347,26 @@ async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, pr
         state = prog_scorer.new_state(doc, char["name"], enc)
     if codes is None:                              # a caller scoring several fights lists the reports once and passes them
         codes = await recent_codes(ctx, char, count, hours)
-    if codes:                                     # (an empty list would make the scorer fetch its own)
-        state = await prog_scorer.score_player_async(
-            ctx.fflogs.query, doc, state, char["name"], enc, reports=codes, progress=progress,
+    async def run(part):
+        return await prog_scorer.score_player_async(
+            ctx.fflogs.query, doc, state, char["name"], enc, reports=part, progress=progress,
             server=char["world"].lower(),
             checkpoint=lambda st: save_state(ctx.db, char["id"], enc, st, ctx.now()))
+    if codes:                                     # (an empty list would make the scorer fetch its own)
+        try:
+            state = await run(codes)
+        except FFLogsError as e:
+            if not is_unreadable_report(e) or len(codes) == 1:
+                if is_unreadable_report(e):
+                    codes = []                    # the only report is archived: nothing to read
+                else:
+                    raise
+            for code in codes if len(codes) > 1 else []:      # find the unreadable one(s): go report by report
+                try:
+                    state = await run([code])
+                except FFLogsError as e2:
+                    if not is_unreadable_report(e2):
+                        raise
     save_state(ctx.db, char["id"], enc, state, ctx.now())
     return state, restarted
 
