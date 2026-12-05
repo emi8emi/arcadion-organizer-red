@@ -79,3 +79,57 @@ def lines(result, registrations=150):
                    f"would take about {registrations / per_hour:.1f} hour(s) of the whole budget. This character "
                    "may be heavier or lighter than most: measure a few.")
     return out
+
+
+LIST_FIGHTS = """
+query ($name: String!, $server: String!, $region: String!, $enc: Int!, $limit: Int!) {
+  characterData { character(name: $name, serverSlug: $server, serverRegion: $region) {
+    recentReports(limit: $limit) { data { code startTime fights(encounterID: $enc, killType: Encounters) {
+      kill fightPercentage lastPhase } } }
+  } }
+}"""
+LIST_FIGHTS_ID = """
+query ($id: Int!, $enc: Int!, $limit: Int!) {
+  characterData { character(id: $id) {
+    recentReports(limit: $limit) { data { code startTime fights(encounterID: $enc, killType: Encounters) {
+      kill fightPercentage lastPhase } } }
+  } }
+}"""
+
+
+async def measure_list(ctx, char, fights, sizes=(30, 60, 90)):
+    """What does one list of the newest N reports cost when each report carries its pulls of one fight
+    (kill, lastPhase, fightPercentage)? One query per size and fight; returns rows with the points, the number of
+    reports with pulls, the number of pulls, the highest phase and whether there was a kill."""
+    metered = MeteredLogs(ctx.fflogs)
+    await metered.start()
+    rows = []
+    for fight, doc in fights:
+        for size in sizes:
+            before = metered.total
+            if char["fflogs_id"]:
+                variables = {"id": int(char["fflogs_id"]), "enc": doc["encounter_id"], "limit": size}
+                query = LIST_FIGHTS_ID
+            else:
+                variables = {"name": char["name"], "server": char["world"].lower(), "enc": doc["encounter_id"],
+                             "limit": size, "region": ctx.cfg.get("lodestone_region", "na").upper()}
+                query = LIST_FIGHTS
+            data = await metered.query(query, variables)
+            found = ((data or {}).get("characterData") or {}).get("character")
+            reports = ((found or {}).get("recentReports") or {}).get("data") or []
+            pulls = [p for r in reports for p in (r.get("fights") or [])]
+            rows.append({"fight": fight["short_name"] or fight["name"], "size": size, "listed": len(reports),
+                         "with_pulls": sum(1 for r in reports if r.get("fights")), "pulls": len(pulls),
+                         "top_phase": max((p.get("lastPhase") or 0 for p in pulls), default=0),
+                         "kill": any(p.get("kill") for p in pulls), "points": metered.total - before})
+    return {"rows": rows, "limit": metered.limit}
+
+
+def list_lines(result):
+    out = ["**FFLogs cost of listing reports with their pulls of one fight**"
+           + (f" (budget {result['limit']:.0f} points per hour)" if result["limit"] else "")]
+    for r in result["rows"]:
+        out.append(f"• {r['fight']}, newest {r['size']}: {r['points']:.0f} points; {r['listed']} listed, "
+                   f"{r['with_pulls']} with pulls ({r['pulls']} pulls), top phase {r['top_phase']}"
+                   + (", cleared" if r["kill"] else ""))
+    return out

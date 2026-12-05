@@ -779,6 +779,35 @@ async def debug_apicost(ctx, interaction, name, world, reports=None, scan=None):
     await say(interaction, "\n".join(apicost.lines(result))[:1990])
 
 
+async def debug_apilist(ctx, interaction, name, world, sizes="30,60,90"):
+    """Organizers: what listing a character's newest reports WITH their pulls of each fight costs (stores nothing)."""
+    if not await require_organizer(ctx, interaction):
+        return
+    if ctx.fflogs is None:
+        return await say(interaction, "FFLogs is not configured (fflogs_client_id / fflogs_client_secret).")
+    try:
+        wanted = tuple(int(x) for x in sizes.replace(" ", "").split(",") if x)
+    except ValueError:
+        wanted = ()
+    if not wanted or any(not 1 <= n <= 100 for n in wanted) or len(wanted) > 4:
+        return await say(interaction, "Sizes: up to four numbers from 1 to 100, like 30,60,90.")
+    from . import apicost
+    from .prog_queue import scoreable_fights
+    char = ctx.db.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
+                               (name.strip(), world.strip())).fetchone()
+    if char is None:
+        char = {"id": None, "name": name.strip(), "world": world.strip(), "fflogs_id": None}
+    fights = scoreable_fights(ctx)
+    if not fights:
+        return await say(interaction, "No fight has a usable prog point file (see /debug sync_checkpoints).")
+    await interaction.response.defer(ephemeral=True)
+    try:
+        result = await apicost.measure_list(ctx, char, fights, wanted)
+    except FFLogsError as e:
+        return await say(interaction, f"FFLogs problem: {e}")
+    await say(interaction, "\n".join(apicost.list_lines(result))[:1990])
+
+
 async def prog_check(ctx, interaction, member, content=None):
     """Organizers: selected, reached (FFLogs) and expected prog of one player."""
     if not await require_organizer(ctx, interaction):

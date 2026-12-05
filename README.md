@@ -357,6 +357,9 @@ the database for pair-compatibility work later, but nobody is asked for them and
     own `rateLimitData`), reports looked at and pulls scored per fight, and how many registrations fit in the hourly
     budget. It stores nothing. Run it on a few players (and when nothing else uses the same API client, as other
     users' points are counted too).
+  * **`/debug apilist <name> <world> [sizes]`** (organizers): measures what listing the newest N reports (default 30, 60
+    and 90) costs when every report carries its pulls of the fight (`fights(encounterID)` with `kill`, `lastPhase`,
+    `fightPercentage`), and shows how many reports had pulls, the top phase and whether the fight was cleared. Stores nothing.
   * **Party ended** (button or end of the slot): each member's character is looked up `prog_party_delay_minutes` (15) later,
     reading only pulls inside the slot window (± `prog_window_margin_minutes`). No pulls yet: retried after 2 h and 12 h.
     The party's **furthest checkpoint** is the highest one at least two members reached in the window; once two members

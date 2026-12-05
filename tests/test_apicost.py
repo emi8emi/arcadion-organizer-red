@@ -133,3 +133,30 @@ def test_apicost_command_measures_any_character_and_stores_nothing(ctx, scorer):
     run_async(handlers.debug_apicost(ctx, it, "ann tank", "exodus"))
     assert "FFLogs cost of one registration" in it.text
     assert ctx.db.conn.execute("SELECT count(*) AS n FROM prog_scores").fetchone()["n"] == 0
+
+
+def test_the_list_probe_reports_points_phases_and_kills(ctx):
+    from bot import handlers
+    from bot.prog_queue import scoreable_fights
+    from conftest import organizer
+
+    class Listing(Metered):
+        async def query(self, q, v):
+            self.spent += 1 + v["limit"] / 10
+            return {"characterData": {"character": {"recentReports": {"data": [
+                {"code": "A", "startTime": 1, "fights": [{"kill": False, "fightPercentage": 40, "lastPhase": 3},
+                                                         {"kill": False, "fightPercentage": 20, "lastPhase": 4}]},
+                {"code": "B", "startTime": 2, "fights": []}]}}}}
+    synced(ctx)
+    ctx.fflogs = Listing(NOW)
+    char = {"id": None, "name": "Ann Tank", "world": "Exodus", "fflogs_id": None}
+    result = run_async(apicost.measure_list(ctx, char, scoreable_fights(ctx), sizes=(30, 90)))
+    assert [r["size"] for r in result["rows"]] == [30, 90]
+    assert result["rows"][0]["points"] == pytest.approx(4) and result["rows"][1]["points"] == pytest.approx(10)
+    assert result["rows"][0]["top_phase"] == 4 and result["rows"][0]["with_pulls"] == 1 and result["rows"][0]["pulls"] == 2
+    it = organizer()
+    run_async(handlers.debug_apilist(ctx, it, "Ann Tank", "Exodus", "30,60"))
+    assert "top phase 4" in it.text
+    it = organizer()
+    run_async(handlers.debug_apilist(ctx, it, "Ann Tank", "Exodus", "500"))
+    assert "Sizes" in it.text
