@@ -22,9 +22,12 @@ class Metered:
 
     async def query(self, q, v):
         self.spent += next((c for k, c in COST.items() if k in q), 0)
+        fights = [{"id": 1, "encounterID": 1074, "kill": False, "lastPhase": 3, "fightPercentage": 40.0},
+                  {"id": 2, "encounterID": 1074, "kill": False, "lastPhase": 4, "fightPercentage": 20.0},
+                  {"id": 3, "encounterID": 9999, "kill": False, "lastPhase": 1, "fightPercentage": 90.0}]
         return {"characterData": {"character": {"recentReports": {
-            "data": [{"code": f"R{i}", "startTime": ms(self.now - timedelta(hours=i + 1))} for i in range(3)],
-            "has_more_pages": False}}}}
+            "data": [{"code": f"R{i}", "startTime": ms(self.now - timedelta(hours=i + 1)), "fights": fights}
+                     for i in range(3)], "has_more_pages": False}}}}
 
     async def identity(self, **kw):
         return None
@@ -32,12 +35,25 @@ class Metered:
 
 @pytest.fixture
 def scorer(monkeypatch):
-    async def fake(async_query, doc, state, name, encounter, **kw):
+    async def fake(async_query, doc, state, name, encounter, reports=None, **kw):     # the party-end path
         await async_query("query { reportData { report { masterData { actors { id } } } } }", {"n": name})
         state.update(make_state(doc, [UP_TO(4)]))
         prog_scorer.refresh_highest(state)
         return state
     monkeypatch.setattr(prog_scorer, "score_player_async", fake)
+
+    def player_pulls(client, code, name, encounter, server=None):
+        client.query("query { reportData { report { masterData { actors { id } } } } }", {"c": code})
+        return {"startTime": 0}, [{"id": i, "startTime": i, "kill": False, "name": "Ultima"} for i in (1, 2)]
+
+    def score_pull(client, code, meta, fight, doc):
+        client.query("query { reportData { report { events(x) { data } } } }", {"f": fight["id"]})
+        top = 3 + fight["id"]
+        pt = next(p for p in doc["points"] if p["idx"] == top)
+        return {"highest": {"idx": top, "phase": pt["phase"], "name": pt["name"], "t": 1.0},
+                "reached": [{"idx": i} for i in range(top + 1)]}
+    monkeypatch.setattr(prog_scorer, "player_pulls", player_pulls)
+    monkeypatch.setattr(prog_scorer, "score_pull", score_pull)
 
 
 def test_kinds_are_told_apart():
@@ -52,10 +68,12 @@ def test_the_cost_of_a_registration_is_measured_per_kind(ctx, scorer):
     add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
     char = ctx.db.conn.execute("SELECT * FROM characters").fetchone()
     fights = __import__("bot.prog_queue", fromlist=["x"]).scoreable_fights(ctx)
-    result = run_async(apicost.measure_registration(ctx, char, fights, want=2, scan=10))
+    result = run_async(apicost.measure_registration(ctx, char, fights, pulls=30, scan=10))
     assert result["limit"] == 3600
     assert result["points_by_kind"]["report list"] == 2
-    assert result["points_by_kind"]["report info (players, pulls)"] > 0
+    assert result["points_by_kind"]["report info (players, pulls)"] == 3 * 5                # 3 reports x 5 each
+    assert result["points_by_kind"]["pull events (casts, hp)"] == 6 * 1                     # 2 pulls per report
+    assert result["per_fight"][0]["in_list"] == 6 and result["per_fight"][0]["highest"]
     assert result["total"] == pytest.approx(sum(result["points_by_kind"].values()))
     text = "\n".join(apicost.lines(result, registrations=150))
     assert "points" in text and "registrations fit in one hour" in text

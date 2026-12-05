@@ -61,8 +61,9 @@ DEFAULTS = {
     "fflogs_alert_minutes": 60,       # FFLogs failing this long: tell the organizers in the reminder channel once
     "fflogs_probe_minutes": 10,       # while it is failing, try it again this often to notice when it is back
     "prog_jobs_enabled": True,          # look characters up on FFLogs by themselves (needs the FFLogs client id and secret)
-    "prog_register_reports": 30,        # a newly verified character: per fight, read until this many reports have pulls of it...
-    "prog_register_scan": 100,          # ...looking through at most this many of their newest reports
+    "prog_register_scan": 60,           # a newly verified character: list this many newest reports (about 1 API point each, all fights at once)...
+    "prog_register_pulls": 30,          # ...then per fight read this many of the furthest pulls in detail (about 4 points each)
+    "prog_register_kill_pulls": 5,      # ...or only this many when the character was in a kill
     "prog_register_per_minute": 1,      # characters looked up per minute, so a burst of registrations is spread out
     "prog_party_delay_minutes": 15,     # a party's members are looked up this long after it ended (logs get uploaded late)
     "prog_party_retry_minutes": [120, 720],   # no logs for the slot yet: try again after these delays, then give up

@@ -16,17 +16,20 @@ UP_TO = lambda n: list(range(n + 1))                                  # noqa: E7
 
 
 class Logs:
-    """FFLogs stand-in: one report per character listing, optionally failing."""
-    def __init__(self, now):
-        self.fail, self.calls, self.now = False, 0, now
+    """FFLogs stand-in: lists each character's reports (one report, one pull per entry of `pulls`), optionally failing."""
+    def __init__(self, now, ctx=None):
+        self.fail, self.calls, self.now, self.ctx = False, 0, now, ctx
 
     async def query(self, q, v):
         self.calls += 1
         if self.fail:
             raise FFLogsError("down")
-        return {"characterData": {"character": {"recentReports": {
-            "data": [{"code": "REP", "startTime": (self.now - timedelta(hours=1)).timestamp() * 1000}],
-            "has_more_pages": False}}}}
+        name = v.get("name") or self.ctx.db.conn.execute("SELECT name FROM characters WHERE fflogs_id = ?",
+                                                         (v["id"],)).fetchone()["name"]
+        fights = [{"id": i, "encounterID": 1074, "kill": False, "lastPhase": 1, "fightPercentage": 90.0 - i}
+                  for i, _ in enumerate(self.table.get(name, []))]
+        return {"characterData": {"character": {"recentReports": {"data": [
+            {"code": "REP", "startTime": ms(self.now - timedelta(hours=1)), "fights": fights}]}}}}
 
     async def identity(self, **kw):
         return None
@@ -35,7 +38,7 @@ class Logs:
 @pytest.fixture
 def pulls(monkeypatch):
     """PULLS[name] = [(epoch ms, reached idx list)]: what the scorer 'finds' for each character."""
-    table = {}
+    table = Logs.table = {}
 
     async def fake(async_query, doc, state, name, encounter, **kw):
         fresh = make_state(doc, [r for _, r in table.get(name, [])] or [[0]])
@@ -44,6 +47,18 @@ def pulls(monkeypatch):
         prog_scorer.refresh_highest(state)
         return state
     monkeypatch.setattr(prog_scorer, "score_player_async", fake)
+
+    def player_pulls(client, code, name, encounter, server=None):          # the registration reads single pulls
+        return {"startTime": 0}, [{"id": i, "startTime": at, "kill": False, "name": "The Ultima Weapon",
+                                   "reached": reached} for i, (at, reached) in enumerate(table.get(name, []))]
+
+    def score_pull(client, code, meta, fight, doc):
+        top = max(fight["reached"])
+        pt = next(p for p in doc["points"] if p["idx"] == top)
+        return {"highest": {"idx": top, "phase": pt["phase"], "name": pt["name"], "t": 1.0},
+                "reached": [{"idx": i} for i in fight["reached"]]}
+    monkeypatch.setattr(prog_scorer, "player_pulls", player_pulls)
+    monkeypatch.setattr(prog_scorer, "score_pull", score_pull)
     return table
 
 
@@ -55,7 +70,7 @@ def setup_party(ctx, make_run, clock):
     synced(ctx)
     run, pa, pb = two_parties(ctx, make_run)
     at(clock, ENDED)
-    ctx.fflogs = Logs(clock["now"])
+    ctx.fflogs = Logs(clock["now"], ctx)
     for i in range(1, 9):
         add_char(ctx, uid=i, name=f"Char {i}", fflogs_id=1000 + i)
     return run, pa, pb
@@ -69,7 +84,7 @@ def end(ctx, pid):
 
 def test_a_verified_character_is_looked_up_once_for_every_fight_and_never_changes_the_selected_prog(ctx, pulls, clock):
     synced(ctx)
-    ctx.fflogs = Logs(NOW)
+    ctx.fflogs = Logs(NOW, ctx)
     add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
     ctx.db.upsert_player(7, "Ann", prog_index=15, now=NOW)
     char = ctx.db.conn.execute("SELECT * FROM characters").fetchone()
@@ -86,7 +101,7 @@ def test_a_verified_character_is_looked_up_once_for_every_fight_and_never_change
 
 def test_registrations_are_spread_out_and_a_failing_fflogs_delays_the_job(ctx, pulls, clock):
     synced(ctx)
-    ctx.fflogs = Logs(NOW)
+    ctx.fflogs = Logs(NOW, ctx)
     for i, name in enumerate(("Ann Tank", "Bo Heal", "Cy Dps"), 1):
         add_char(ctx, uid=i, name=name, fflogs_id=900 + i)
         pulls[name] = [(ms(NOW), UP_TO(3))]
@@ -106,7 +121,7 @@ def test_registrations_are_spread_out_and_a_failing_fflogs_delays_the_job(ctx, p
 
 def test_backfill_only_queues_characters_without_a_score(ctx, pulls):
     synced(ctx)
-    ctx.fflogs = Logs(NOW)
+    ctx.fflogs = Logs(NOW, ctx)
     add_char(ctx, uid=1, name="Ann Tank", fflogs_id=901)
     add_char(ctx, uid=2, name="Bo Heal", fflogs_id=902)
     pulls["Ann Tank"] = [(ms(NOW), UP_TO(2))]
@@ -161,7 +176,7 @@ def test_a_party_without_verified_characters_is_closed_straight_away(ctx, make_r
     synced(ctx)
     run, pa, _ = two_parties(ctx, make_run)
     at(clock, ENDED)
-    ctx.fflogs = Logs(clock["now"])
+    ctx.fflogs = Logs(clock["now"], ctx)
     end(ctx, pa)
     assert prog_queue.enqueue_party_end(ctx, pa) == 0
     assert ctx.db.party_fflogs(pa)["status"] == "no_logs"

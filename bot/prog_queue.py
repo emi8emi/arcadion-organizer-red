@@ -8,10 +8,9 @@ player selected, which is never changed here.
 """
 import logging
 from datetime import timedelta
-from types import SimpleNamespace
 
 from . import characters as ch
-from . import progscore
+from . import prog_lookup, progscore
 from .db import parse_iso
 from .fflogs_api import FFLogsError
 from .votes import slot_end
@@ -127,16 +126,16 @@ async def run_job(ctx, job):
 
 
 async def _register(ctx, char):
-    """List the newest reports once, then per fight read them until `prog_register_reports` had pulls of it."""
+    """One list of the newest reports (all encounters, about 1 point per report), then per fight only the furthest
+    pulls are read: a kill if the character was in one, else up to `prog_register_pulls` pulls of the top phase."""
     fights = scoreable_fights(ctx)
     if not fights:
         return
-    cached = SimpleNamespace(db=ctx.db, cfg=ctx.cfg, now=ctx.now, fflogs=progscore.CachedLogs(ctx.fflogs))
-    codes = await progscore.recent_codes(cached, char, ctx.cfg.get("prog_register_scan", 100), 0)
+    reports = await prog_lookup.list_reports(ctx, char, ctx.cfg.get("prog_register_scan", 60))
     for fight, doc in fights:
-        state, _ = await progscore.score_for_fight(cached, char, doc, codes, ctx.cfg.get("prog_register_reports", 30))
-        if state is not None:
-            progscore.store_reached(cached, char, doc, state)
+        state, _ = await prog_lookup.lookup_fight(ctx, char, doc, reports, ctx.cfg.get("prog_register_pulls", 30),
+                                                  ctx.cfg.get("prog_register_kill_pulls", 5))
+        progscore.store_reached(ctx, char, doc, state)
 
 
 def _window_pulls(state, start, end):

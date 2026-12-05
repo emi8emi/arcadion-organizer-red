@@ -185,8 +185,8 @@ class DebugGroup(app_commands.Group):
 
     @app_commands.command(name="apicost", description="Testing: what registering this character costs in FFLogs API points")
     @app_commands.describe(name="Character name, as registered with the bot", world="Their world (server)",
-                           reports="Reports with pulls wanted per fight (default: the setting)",
-                           scan="Newest reports to list at most (default: the setting)")
+                           reports="Furthest pulls to read per fight (default: the setting)",
+                           scan="Newest reports to list (default: the setting, at most 100)")
     async def apicost(self, interaction: discord.Interaction, name: str, world: str,
                       reports: Optional[int] = None, scan: Optional[int] = None):
         await handlers.debug_apicost(self.ctx, interaction, name, world, reports, scan)

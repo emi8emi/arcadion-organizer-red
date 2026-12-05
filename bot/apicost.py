@@ -9,7 +9,7 @@ import time
 from collections import defaultdict
 from types import SimpleNamespace
 
-from . import progscore
+from . import prog_lookup, progscore
 
 KINDS = (("recentReports", "report list"), ("masterData", "report info (players, pulls)"),
          ("events(", "pull events (casts, hp)"), ("phaseTransitions", "phases"))
@@ -44,23 +44,24 @@ class MeteredLogs:
         return sum(self.points.values())
 
 
-async def measure_registration(ctx, char, fights, want, scan):
+async def measure_registration(ctx, char, fights, pulls, scan, kill_pulls=5):
     """Run the registration lookup for one character and fight list, from scratch, and report what it cost.
     Nothing is stored, so `char` can be any FFLogs character (needs "name", "world", "fflogs_id" (may be None))."""
     metered = MeteredLogs(ctx.fflogs)
     await metered.start()
-    cached = SimpleNamespace(db=ctx.db, cfg=ctx.cfg, now=ctx.now, fflogs=progscore.CachedLogs(metered))
+    probe = SimpleNamespace(db=ctx.db, cfg=ctx.cfg, now=ctx.now, fflogs=metered)
     began = time.monotonic()
-    codes = await progscore.recent_codes(cached, char, scan, 0)
+    reports = await prog_lookup.list_reports(probe, char, scan)
     per_fight = []
     for fight, doc in fights:
         before = metered.total
-        state, looked = await progscore.score_for_fight(cached, char, doc, codes, want, persist=False)
-        per_fight.append({"fight": fight["short_name"] or fight["name"], "looked": looked,
-                          "with_pulls": progscore.reports_with_pulls(state) if state else 0,
-                          "pulls": len(state["pulls"]) if state else 0, "points": metered.total - before})
+        state, chosen = await prog_lookup.lookup_fight(probe, char, doc, reports, pulls, kill_pulls, persist=False)
+        per_fight.append({"fight": fight["short_name"] or fight["name"],
+                          "in_list": prog_lookup.pull_count(reports, doc["encounter_id"]), "chosen": chosen,
+                          "pulls": len(state["pulls"]), "points": metered.total - before,
+                          "highest": (state["highest"] or {}).get("name")})
     return {"calls": dict(metered.calls), "points_by_kind": dict(metered.points), "total": metered.total,
-            "limit": metered.limit, "codes": len(codes), "per_fight": per_fight, "seconds": time.monotonic() - began}
+            "limit": metered.limit, "codes": len(reports), "per_fight": per_fight, "seconds": time.monotonic() - began}
 
 
 def lines(result, registrations=150):
@@ -71,8 +72,8 @@ def lines(result, registrations=150):
             for kind, pts in sorted(result["points_by_kind"].items(), key=lambda kv: -kv[1])]
     out.append(f"Listed {result['codes']} newest report(s); took {result['seconds']:.0f} s.")
     for f in result["per_fight"]:
-        out.append(f"• {f['fight']}: looked at {f['looked']} report(s), {f['with_pulls']} had pulls "
-                   f"({f['pulls']} pulls scored), {f['points']:.0f} points")
+        out.append(f"• {f['fight']}: {f['in_list']} pull(s) in the list, {f['chosen']} chosen, {f['pulls']} read "
+                   f"(best: {f['highest'] or 'none'}), {f['points']:.0f} points")
     if limit and total:
         per_hour = limit / total
         out.append(f"At this cost about {per_hour:.0f} registrations fit in one hour, so {registrations} registrations "

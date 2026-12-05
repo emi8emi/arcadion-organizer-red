@@ -769,11 +769,11 @@ async def debug_apicost(ctx, interaction, name, world, reports=None, scan=None):
     fights = scoreable_fights(ctx)
     if not fights:
         return await say(interaction, "No fight has a usable prog point file (see /debug sync_checkpoints).")
-    want = reports or ctx.cfg.get("prog_register_reports", 30)
-    scan = scan or ctx.cfg.get("prog_register_scan", 100)
+    want = reports or ctx.cfg.get("prog_register_pulls", 30)
+    scan = scan or ctx.cfg.get("prog_register_scan", 60)
     await interaction.response.defer(ephemeral=True)
     try:
-        result = await apicost.measure_registration(ctx, char, fights, want, scan)
+        result = await apicost.measure_registration(ctx, char, fights, want, scan, ctx.cfg.get("prog_register_kill_pulls", 5))
     except FFLogsError as e:
         return await say(interaction, f"FFLogs problem: {e}")
     await say(interaction, "\n".join(apicost.lines(result))[:1990])
