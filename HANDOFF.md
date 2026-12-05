@@ -1,6 +1,6 @@
 # Handoff: arcadion-organizer-red (FFLogs prog lookups)
 
-Written 2026-12-05 for the next Claude Code session. Read this, then `README.md` (sections "Expectation reports" and the FFLogs lookups) before changing anything.
+Written 2026-12-05 for the next Claude Code session. Read this, then `docs/feedback-and-scoring.md` ("Expectation reports" and the FFLogs lookups) before changing anything.
 
 ## The project
 

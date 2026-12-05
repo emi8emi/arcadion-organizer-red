@@ -1,0 +1,164 @@
+# Running an event
+
+The organizer and player side of the bot: a run from creation to party threads. Setup is in the [README](../README.md).
+
+## A run, start to finish
+
+A run spans several days, but **each day has its own signup cutoff** (a fixed clock time, the day before by
+default) and its own export, solve and import. Players cannot plan a whole week and their prog changes daily.
+Nothing is solved automatically: at each cutoff the bot nags the organizers until `/draft export` is run.
+
+| Step | Who | What |
+| --- | --- | --- |
+| 1 | organizer | `/run create` opens a private **guided form** with a live preview: **Basics** (name, fight, dates), tick the days of the range, **Times** (first and last slot start, slot length), **Cutoff** (time, days before, timezone), a per-day menu to change one day's window, slot length or exact cutoff, and **Announce** (channel, role to ping, message, when to open by itself). Nothing is saved until **Create event**, which stays disabled while the preview lists problems. `/run create` with a JSON file attached does the same from an [event spec](event-spec.md); `/run spec` sends an existing event's spec back as a file. The result is a draft run with its slot grid and one cutoff per day (default: `cutoff_time` (`23:59`) `cutoff_days_before` (`1`) days earlier, so Monday closes Sunday 23:59). A day already past its cutoff when the run opens starts closed. Creating is refused if a cutoff is not before that day's first slot. |
+| 2 | organizer | `/helper`: one panel to grant helpers, set the fight's helper role and flag players who need company (see below). |
+| 3 | organizer | `/run edit` opens a private **panel** for an event (a picker first when several are live): pick a day, then **Open event** / **Close event**, **Close this day now**, **Change cutoff** (also reopens a closed day or event) and **Change days** (add dates or ranges, which copy the first day's times and the default cutoff; remove days, refused for a day that was exported or has parties; removed days drop their signups), **Edit details** (name, and the group size of an availability event) and **Delete event** (asks first; removes the days, signups, parties and their ratings; the announcement and party threads in Discord stay). Several events can be open at once. |
+| 4 | players | `/availability`: pick roles (the **Roles** button opens a menu where you tick every role you can play; until you pick some the menu shows a red warning and the player is not placed in any party), prog checkpoint (shown prominently, since it changes), then a day and its slots. Each day shows when it closes; a closed day is read-only. The **Limits** button sets max per day, max per run and how many checkpoints lower they accept. `/limits` and `/myschedule` show the same. Roles, prog and limits stay editable while any day is open. |
+| 5 | organizer | `/run status [day]`: each day's state (open, closed, exported) and cutoff, plus ticks per slot split into the seven roles (MT, OT, RG, SH, ML, RN, CS) with a marker where the role mix could fill a party. |
+| 6 | bot | At a day's cutoff the bot posts in `reminder_channel_id` (pinging `organizer_role_id` if set) and repeats every `reminder_interval_minutes` (30) until that day is exported or its first slot has started. State is kept in the database, so a restart neither repeats nor forgets. With no channel configured the bot logs a warning and `/run create` says so. |
+| 7 | organizer | `/draft export [day]`: the earliest closed day that is not exported yet. An open day is refused unless `force:true` (a forced early export does not stop the reminders). The bot attaches `<run>-<day>-signups.json` and saves it in `exports/`. `/run close [day]` closes a day now (no day: every remaining day) and `/run extend day new_cutoff` moves a cutoff. |
+| 8 | whoever runs the solver | `python ../raid-solver/solve.py exports/<file>.json -o draft.json` (unchanged solver). |
+| 9 | organizer | `/draft import [day]` with `draft.json`. Without `day` the bot finds the day by matching the draft's fingerprint to the exports. It replaces only that day's draft and refuses a stale file or a slot on another day. Nothing is posted to players yet. |
+| 10 | organizer | `/draft approve [day]` marks that day's draft parties `confirmed` and posts them in `parties_channel_id`: one thread per slot, one message per party (members as mentions with their role, the target checkpoint, helper and "placed below their prog" marks, Discord timestamps). Refused if the day has no draft or is already approved. With no channel configured (or one the bot cannot find) the day is still confirmed and you are told, and players see their party under `/myschedule`. If some posts fail, running it again posts only what is missing. A confirmed day can no longer be replaced by an import. |
+| 11 | players | When a slot ends, the bot (in its once-a-minute loop) posts once in that slot's thread a "Rate party N" button per party ("Did the party meet your expectations?"). See [Expectation reports](feedback-and-scoring.md#expectation-reports-did-anyone-hold-the-party-back). |
+
+Carry-over between days is done by the bot, so the solver is unchanged: each player's `max_per_run` is reduced
+by the parties they already have on earlier days of the same run (players with none left are left out of that
+day's export with a warning), and "unmatched last time" looks at the previous day that has approved parties,
+falling back to the previous run. Only **confirmed** parties count: if an earlier day still has an unapproved
+draft, the export says its parties are not counted (and which `/draft approve` to run).
+
+### Several events at once
+
+A server can have any number of open events. `/availability`, `/limits` and the panel button ask the player which
+event they mean when more than one is open (with one open event nothing changes); `/myschedule` lists every open
+event. Organizer commands use the newest event by default, but when more than one event is live (draft or open) they ask
+for the `name` option instead of guessing. A player who ticks overlapping slots in two events gets a "Double-booked"
+warning in their availability view and `/myschedule`; nothing stops them, since the bot cannot know which one they
+will play. One prog point per player is still shared by all events (per-fight prog is not built yet).
+
+### Confirmations and the status dashboard
+
+* **Before approval:** `/draft confirm [day]` posts one message per slot in the parties channel, pinging that slot's
+  draft members, with **I'll be there** and **Can't make it** buttons. The message is edited as answers come in
+  (✅ confirmed, ⏳ waiting, ❌ can't make it). Running it again pings only the people who have not answered and
+  replaces the old message.
+* **A DM after confirming:** the first time a player presses **I'll be there** for a slot, the bot DMs them their
+  party number, role, the time (local to them) and, once the parties are approved, a link to the slot's thread.
+  Before approval there is no thread yet, so the DM says so. Pressing the button again does not DM again, and a
+  player with closed DMs is told so in the reply (they stay confirmed). Switch it off with `dm_on_confirm: false`.
+* **Can't make it** asks for a reason, **unavailable at this slot** by default: it unticks that slot so the next
+  `/draft export` leaves the player out of it. Other reasons: *unavailable the whole day* (unticks the day), *don't
+  want this role or party* (ticks are kept; the organizers are told) and *other* (free text; unticks the slot). The
+  bot says in the channel what happened, pinging the organizer role. To fix the party the organizer re-exports, runs
+  the solver and runs `/draft import` as usual.
+* **Confirmations live per slot and player, not per party**, so a new draft keeps them for everyone still seated in
+  the same slot. A new import forgets declines and the rows of players who are no longer seated.
+* **After approval:** the slot thread gets the same message for everyone who has not confirmed (nobody is pinged
+  if all did). `confirm_reminder_hours` (default 3) before the slot, the minute loop pings the still-unconfirmed
+  once more. A decline in the thread tells the organizers to swap the player out with **Edit composition**; a
+  player swapped in is asked to confirm too.
+* **`/party dashboard [day]`** (organizers, private): a day picker, an "only needing attention" filter and a party
+  picker with a detail page (members and their confirmation, an **Open thread** link, **Nudge who hasn't answered**).
+  A party needs attention when: a draft has a declined player; an approved party has a declined player, is not
+  posted in a thread, has a thread the bot cannot open, has not-confirmed players within the reminder window, or
+  has fewer than the full party. 🔴 urgent (approved party), 🟠 needs a decision, 🟡 informational.
+* The solver is unchanged and knows nothing about confirmations, so a re-run may move someone who had confirmed.
+  Their confirmation stays valid only if they land in the same slot.
+
+### Helpers and pairing a player with them
+
+`/helper` opens one private panel (like `/run edit`) for a fight: pick the fight, choose players to **make helpers**,
+pick the fight's **helper role** (everyone holding that Discord role counts as a helper for it, per fight and
+per server; this needs `MEMBERS_INTENT=1`, see the README's Settings), remove a helper or a support need from the dropdown, or press
+**Needs support…** to flag a player.
+
+There is no skill rating yet, so "good player" is inferred: a helper, or anyone whose prog is above the flagged
+player's (and who does not need support themselves). A flagged player is seated, by the solver, with that many of them
+(1-4 in the form). *Preferred* is a soft rule (the solver tries its best); *Required* is hard (the player is left out
+when it cannot be met). It is stored per fight (`support_needs`, `helper_roles`) and exported as `players[].needs_support`
+and the helper flag, so the solver needs its matching `needs_support` support (see its README). Like helper grants,
+none of it is snapshotted: change it, export again. The solver's `max_helpers_per_party` still applies, so needs above
+it are met with higher-prog players.
+
+## Snapshots: a day's signups are frozen at its cutoff
+
+Roles, prog and limits belong to the player, not to a day. Without a snapshot, a player editing their profile
+for Wednesday after Monday's cutoff would change Monday's export and Monday's draft would be refused as stale.
+So at each day's cutoff the bot saves a **snapshot** (`day_snapshots`) of every player who ticked a slot that
+day: display name, roles, prog and their effective limits (defaults included).
+
+* The once-a-minute loop takes due snapshots (cutoff passed, none yet), also when no reminder channel is set.
+  closing a day or the event in `/run edit` takes the snapshot of each day it closes. A day nobody signed up for still gets the marker
+  (`run_days.snapshot_utc`), so taking it again is a no-op. A snapshot is never overwritten.
+* `/draft export`, `/draft import` and `/run status` take a missing snapshot of a closed day on the spot. It is
+  flagged **late** (so is one the loop took more than 5 minutes after the cutoff, for example after downtime),
+  and the export then warns: "Snapshot taken late: profile edits between the cutoff and now may be included."
+* A day's export and import read its snapshot for name, roles, prog and limits; ticks stay live (they cannot
+  change after the cutoff). The remaining per-run cap is the snapshot's `max_per_run` minus the parties the
+  player has on earlier days at export time. A forced export of a still-open day has no snapshot and uses live
+  data, and the whole-run export without `day` stays live.
+* Changing a day's cutoff in `/run edit` drops its snapshot (the day reopens); a new one is taken at the new cutoff, and an
+  earlier export of that day is stale by then.
+* **Helper grants are not snapshotted.** Organizers grant helpers on purpose, so a `/helper grant` or `revoke`
+  after the cutoff still changes the export and makes an older draft stale.
+* Players see a line after changing roles, prog or limits when a day they signed up for is already frozen
+  ("... saved at their cutoffs. This change applies from <first open day>."), and `/myschedule` lists the prog
+  locked in for each such day. Days exported before this feature existed have no snapshot and stay live.
+
+## Party threads: ending, editing and swapping
+
+Each approved party gets a message in its slot's thread with buttons that keep working after a restart.
+
+* **Party ended** (any member, or an organizer): refused before the slot starts, asks for confirmation, then marks
+  the party done, logs the minutes played for burnout tracking and posts the rating button. An organizer can end it
+  for everyone or undo an ended party. When a slot's length runs out, the minute loop ends its parties
+  automatically.
+* **/run hub** (organizers): one private panel per event. Pick a day and a slot; the overview shows each day's
+  state and cutoff, every slot with who ticked (role counts, how many full parties the role mix could make),
+  approved and draft parties, and the next step. **Who signed up** lists the slot's players by prog with roles,
+  helper (⭐) and support-need (🆘) marks, and flags players missing roles or prog. Buttons open **Edit parties**
+  (the slot editor, even when the slot has no party), **Dashboard**, **Helpers** and **Edit event**.
+* **Change notices**: a player taken out of a party is DMed first (with the *Why was I swapped?* button); if their DMs are closed the notice goes to the parties channel instead, and the organizer is told which players that happened to.
+* **Request help**: every party message has a 🚩 *Request help* button (players in the party and organizers). It asks for
+  an optional note, flags the party (🚩 line on the party message, a line in `/run hub`, an urgent issue on the
+  dashboard) and pings the fight's helper role in the thread, or the organizer role when no helper role is set.
+  Pressing it again (now *Help received*) clears the flag. In the slot editor, **Role…** chooses the role a player
+  sits for the next swap or add (automatic by default).
+* **Helpers in parties**: the slot editor marks seated helpers (⭐) and players who need support (🆘 and the number),
+  and the hub and editor warn when a player who needs support has fewer helpers or higher-prog players in their
+  party than flagged (a warning for required needs, a note for preferred ones). `/helper` warns about granted
+  helpers who lack the helper role and counts role holders who were not granted by hand.
+* **Manual parties**: in the slot editor, **New party…** creates an empty approved party in any slot (it is posted
+  to the slot's thread) and **Delete a party** removes any approved party: an empty one at once, one with players after you give a reason (they are taken out with the usual notice, and the notice's button keeps working after the party is gone). Fill a new party with *Add a player*.
+  **Filter players…** narrows the pickers by role, prog range and party (the party filter applies to the lists of seated players), and can list everyone who signed up for the event
+  instead of only who ticked the slot.
+* **Edit composition** (organizers): opens a slot editor showing every party of the slot and the standby list.
+  Pick an action, the player and the target, press **Stage**; nothing changes until **Apply**. Actions: swap a
+  player for another, change a role, move a player to another party of the slot (it needs a free seat; use trade
+  when both are full), trade two players between parties, take a player out (the party is left short and flagged),
+  add a player to a short party, and add or remove a **Party Finder** seat. **Undo** drops the last staged edit.
+  Swaps and removals need a reason (did not show up, can't make it, role or prog did not fit, other). Replacements
+  come from the standby list, but any Discord member can be chosen. The editor warns when the replacement has not
+  signed up, does not list the role, has a prog below the party's target, did not tick the slot, is in another
+  party of that slot, or would go over their daily or per-run limit; **Apply anyway** forces it. Errors (a full
+  party, the same player seated twice) always block. Everything staged is applied in one transaction, with one
+  thread message and one parties-channel notice per player who left the slot, who also gets a **Why was I
+  swapped?** button. Players moved inside the slot are not told they left. Players who join are asked to confirm.
+  The old export JSON and `/party import` go through the same code (`bot/party_edit.py`).
+* **Short parties and Party Finder**: a party with fewer than 8 seats is flagged (`⚠ Short by N`) in the
+  confirmation prompt and the status dashboard. Party Finder players are not Discord members, so they are stored as
+  seats (`party_pf`: role, optional name, who added them) that count as filled and show in the prompt and dashboard.
+* Edits are allowed until the slot closes. `/draft approve` stores the parties exactly as the solver made them
+  (`party_originals`) and every later change goes into `party_changes`, so manual edits can be compared with the
+  solver's output later (the aim is that most changes end up being just no-shows).
+
+## Characters
+
+Players link verified FFXIV characters (alts allowed, up to 8): `/character add` gives a one-time code to put in
+the Lodestone profile, `/character verify` reads the profile and finishes the link, `/character list` and
+`/character remove` manage them. The Lodestone id is the identity, so a rename or world transfer does not break the
+link. After verification the bot looks the character up on FFLogs and keeps name and world current. A player with
+several characters picks which one they bring for each day when signing up, and the choice is frozen in that day's
+snapshot. Lodestone has no API, so this reads the public pages and is the fragile part (`bot/lodestone.py`); the
+region is `lodestone_region` in `config.json`.
