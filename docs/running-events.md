@@ -116,10 +116,12 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   automatically.
 * **/run hub** (organizers): one private panel per event. Pick a day and a slot; the overview shows each day's
   state and cutoff, every slot with who ticked (role counts, how many full parties the role mix could make),
-  approved and draft parties, and the next step. **Who signed up** lists the slot's players by prog with roles,
+  approved and draft parties, and the next step. **Who signed up** lists the slot's players (as Discord mentions, so each shows the person's current
+  name and opens their profile; the panel is private, so nobody is pinged) by prog with roles,
   helper (⭐) and support-need (🆘) marks, flags players missing roles or prog, and compares each selection with the
   FFLogs prog map: `✅ FFLogs` (FFLogs shows the selected checkpoint or further), `⚠ FFLogs N below` (FFLogs shows N
-  checkpoints less), `⏳ FFLogs check queued`, or nothing (with a count of such players below the list). The
+  checkpoints less), `⏳ FFLogs check queued`, `FFLogs: no logs` (scanned, nothing of this fight), `FFLogs: not
+  checked` (a character, but no finished scan) or `no character`. The
   overview counts the FFLogs checks still queued for the event's players. The slot editor's player picker and
   filter name prog points (`P2 Nails`) instead of numbers. Buttons open **Edit parties**
   (the slot editor, even when the slot has no party), **Dashboard**, **Helpers** and **Edit event**.

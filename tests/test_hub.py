@@ -42,14 +42,14 @@ def test_who_signed_up_shows_prog_roles_helpers_and_support(ctx, make_run, clock
     text = it2.response.edits[-1]["content"]
     lines = text.splitlines()
     assert "5 ticked" not in text and "4 ticked" in text
-    assert lines[1].startswith("Bob") and "⭐ helper" in lines[1]                      # best prog first
-    alice = next(x for x in lines if x.startswith("Alice"))
+    assert lines[1].startswith("<@2> ") and "⭐ helper" in lines[1]                      # best prog first
+    alice = next(x for x in lines if x.startswith("<@1>"))
     assert "MT/OT" in alice and "🆘 needs 2 (required)" in alice
     from bot.services import checkpoint_label
     cps = ctx.db.checkpoints(run["fight_id"])
-    assert f"(down to {checkpoint_label(cps, 3)})" in next(x for x in lines if x.startswith("Cy"))
+    assert f"(down to {checkpoint_label(cps, 3)})" in next(x for x in lines if x.startswith("<@3>"))
     assert "(no drop)" in lines[1] and "(no drop)" in alice
-    assert "⚠ no roles" in next(x for x in lines if x.startswith("Dee")) and "⚠ no prog" in text
+    assert "⚠ no roles" in next(x for x in lines if x.startswith("<@4>")) and "⚠ no prog" in text
 
 
 def test_the_role_holders_count_as_helpers_in_the_list(ctx, make_run, clock):
@@ -59,7 +59,7 @@ def test_the_role_holders_count_as_helpers_in_the_list(ctx, make_run, clock):
     ctx.role_members = lambda g, r: ["1"] if str(r) == "77" else []
     it, view = open_hub(ctx)
     text = press(view, hub.PageButton).response.edits[-1]["content"]
-    assert "Bob" in text and "⭐ helper" in text
+    assert "<@1>" in text and "⭐ helper" in text
 
 
 def test_the_shortcuts_open_the_other_panels(ctx, make_run, clock):
@@ -108,20 +108,24 @@ def test_the_sign_up_list_marks_what_fflogs_shows(ctx, make_run, clock):
     add_player(ctx, run, 2, ["regen"], 8, [S2], name="Bob")                        # FFLogs shows 5: 3 above
     add_player(ctx, run, 3, ["melee"], 5, [S2], name="Cy")                         # nothing known
     add_player(ctx, run, 4, ["caster"], 5, [S2], name="Dee")                       # check queued
-    for uid in (1, 2, 4):
+    add_player(ctx, run, 5, ["caster"], 0, [S2], name="Eve")                       # scanned, no logs of this fight
+    add_player(ctx, run, 6, ["caster"], 0, [S2], name="Fay")                       # linked, never scanned
+    for uid in (1, 2, 4, 5, 6):
         ctx.db.conn.execute("INSERT INTO characters (discord_id, lodestone_id, name, world, verified_utc) "
                             "VALUES (?, ?, ?, 'Exodus', 'x')", (str(uid), f"L{uid}", f"Char {uid}"))
     ctx.db.conn.commit()
     ctx.db.upsert_progress("L1", run["fight_id"], {"checkpoint_idx": 3}, ctx.now())
     ctx.db.upsert_progress("L2", run["fight_id"], {"checkpoint_idx": 5}, ctx.now())
+    ctx.db.save_scan("L5", 900, None, ctx.now())
     dee = ctx.db.conn.execute("SELECT id FROM characters WHERE discord_id = '4'").fetchone()["id"]
     ctx.db.enqueue_prog_job(dee, "register", ctx.now(), ctx.now())
     it, view = open_hub(ctx)
     assert "⏳ 1 FFLogs check(s) queued for this event's players" in it.response.sent[0]["content"]
     lines = press(view, hub.PageButton).response.edits[-1]["content"].splitlines()
     line = lambda who: next(x for x in lines if x.startswith(who))                 # noqa: E731
-    assert "✅ FFLogs" in line("Alice")
-    assert "⚠ FFLogs 3 below" in line("Bob")
-    assert "FFLogs" not in line("Cy")
-    assert "⏳ FFLogs check queued" in line("Dee")
-    assert "1 player(s) with nothing from FFLogs" in "\n".join(lines)
+    assert "✅ FFLogs" in line("<@1>")
+    assert "⚠ FFLogs 3 below" in line("<@2>")
+    assert line("<@3>").endswith(" · no character")
+    assert "⏳ FFLogs check queued" in line("<@4>")
+    assert line("<@5>").endswith(" · FFLogs: no logs")
+    assert line("<@6>").endswith(" · FFLogs: not checked")

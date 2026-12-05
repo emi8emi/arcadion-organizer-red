@@ -918,15 +918,17 @@ class DB:
     def queued_prog_jobs_of_party(self, party_id):
         return self.conn.execute("SELECT id FROM prog_jobs WHERE party_id = ? AND status = 'queued'", (party_id,)).fetchall()
 
-    def fflogs_reach_of_players(self, fight_id, discord_ids):
-        """{discord_id: highest prog map checkpoint over their linked characters} for one fight (one query)."""
+    def fflogs_state_of_players(self, fight_id, discord_ids):
+        """{discord_id: {"idx": highest prog map checkpoint of this fight or None, "scanned": any finished scan}}
+        over each player's linked characters, for players with at least one character (one query)."""
         if not discord_ids:
             return {}
         marks = ", ".join("?" for _ in discord_ids)
-        return {r["discord_id"]: r["idx"] for r in self.conn.execute(
-            f"SELECT c.discord_id, MAX(p.checkpoint_idx) AS idx FROM characters c JOIN character_progress p "
-            f"ON p.lodestone_id = c.lodestone_id WHERE p.fight_id = ? AND c.discord_id IN ({marks}) "
-            f"AND p.checkpoint_idx IS NOT NULL GROUP BY c.discord_id",
+        return {r["discord_id"]: {"idx": r["idx"], "scanned": bool(r["scanned"])} for r in self.conn.execute(
+            f"SELECT c.discord_id, MAX(p.checkpoint_idx) AS idx, COUNT(s.lodestone_id) AS scanned "
+            f"FROM characters c LEFT JOIN character_progress p ON p.lodestone_id = c.lodestone_id AND p.fight_id = ? "
+            f"LEFT JOIN character_scans s ON s.lodestone_id = c.lodestone_id AND s.fflogs_id IS NOT NULL "
+            f"WHERE c.discord_id IN ({marks}) GROUP BY c.discord_id",
             (fight_id, *[str(d) for d in discord_ids])).fetchall()}
 
     def fflogs_checks_queued(self, fight_id, discord_ids):

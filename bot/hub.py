@@ -104,13 +104,18 @@ def fflogs_queue_lines(ctx, run):
     return [f"⏳ {n} FFLogs check(s) queued for this event's players."] if n else []
 
 
-def fflogs_mark(selected, reached, queued):
-    """The sign-up list's FFLogs note for one player: '' when FFLogs shows nothing and nothing is queued."""
+def fflogs_mark(selected, state, queued):
+    """The sign-up list's FFLogs note for one player. `state` is DB.fflogs_state_of_players' entry (None: no
+    character linked)."""
     if queued:
         return " · ⏳ FFLogs check queued"
-    if reached is None or selected is None:
+    if state is None:
+        return " · no character"
+    if state["idx"] is None:
+        return " · FFLogs: no logs" if state["scanned"] else " · FFLogs: not checked"
+    if selected is None:
         return ""
-    return " · ✅ FFLogs" if reached >= selected else f" · ⚠ FFLogs {selected - reached} below"
+    return " · ✅ FFLogs" if state["idx"] >= selected else f" · ⚠ FFLogs {selected - state['idx']} below"
 
 
 def overview_text(ctx, run, day, rows, slot_id=None):
@@ -155,7 +160,7 @@ def signup_text(ctx, run, row):
     if not ticks:
         lines.append("Nobody ticked this slot.")
     ids = [r["discord_id"] for r in ticks]
-    reach = db.fflogs_reach_of_players(run["fight_id"], ids)
+    fflogs = db.fflogs_state_of_players(run["fight_id"], ids)
     queued = db.fflogs_checks_queued(run["fight_id"], ids)
     body = []
     for r in ticks:
@@ -171,9 +176,9 @@ def signup_text(ctx, run, row):
             drop = db.get_limits(run["id"], did, ctx.cfg)["drop_checkpoints"]
             low = max(0, r["prog_index"] - drop)
             prog += f" (down to {checkpoint_label(cps, low)})" if drop and low < r["prog_index"] else " (no drop)"
-        body.append(f"{r['display_name'][:24]} · {prog} · "
+        body.append(f"<@{did}> · {prog} · "                       # a mention: Discord shows the current name
                     + ("/".join(ROLE_SHORT[x] for x in roles) if roles else "⚠ no roles") + marks
-                    + fflogs_mark(r["prog_index"], reach.get(did), queued.get(did)))
+                    + fflogs_mark(r["prog_index"], fflogs.get(did), queued.get(did)))
     room = 1850 - sum(len(x) + 1 for x in lines)
     shown, used = [], 0
     for b in body:
@@ -184,9 +189,6 @@ def signup_text(ctx, run, row):
     lines += shown
     if len(shown) < len(body):
         lines.append(f"…and {len(body) - len(shown)} more.")
-    unknown = sum(1 for d in ids if d not in reach and d not in queued)
-    if unknown:
-        lines.append(f"{unknown} player(s) with nothing from FFLogs (no verified character, or no logs of this fight).")
     held = [h for h in helpers if h not in {r["discord_id"] for r in ticks}]
     if held and ticks:
         lines.append(f"{len(held)} helper(s) did not tick this slot.")
