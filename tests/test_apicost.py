@@ -8,6 +8,7 @@ from bot.solver_io import build_signups
 from conftest import NOW, run_async
 from test_prog_queue import UP_TO, ms
 from test_progscore import add_char, make_state, synced
+from test_prog_map import full  # noqa: F401  (the scripted full scorer, used by every scan here)
 
 COST = {"recentReports": 2, "masterData": 5, "events(": 1}
 
@@ -74,11 +75,11 @@ def test_the_cost_of_a_scan_is_measured_per_kind(ctx, tmp_path):
     logs = scan_setup(ctx, tmp_path)
     char = {"id": None, "name": "Ann Tank", "world": "Exodus", "fflogs_id": None}
     result = run_async(apicost.measure_scan(ctx, char))
-    assert result["scan"].points == len(logs.queries) == 4                 # kills, one list page, pulls, players
-    assert result["scan"].by_kind == {"kills": 1, "report list": 1, "report pulls": 1, "players": 1}
+    assert result["scan"].points == len(logs.queries) == 5     # kills, one list page, pulls, players, full scoring
+    assert result["scan"].by_kind == {"kills": 1, "report list": 1, "report pulls": 1, "players": 1, "other": 1}
     assert result["limit"] == 3600
     text = "\n".join(apicost.lines(result, registrations=150))
-    assert "FFLogs cost of one registration: 4 points" in text and "registrations fit in one hour" in text
+    assert "FFLogs cost of one registration: 5 points" in text and "registrations fit in one hour" in text
     assert "TEA" in text and "M9S: cleared" in text
     assert ctx.db.conn.execute("SELECT count(*) AS n FROM character_progress").fetchone()["n"] == 0
 

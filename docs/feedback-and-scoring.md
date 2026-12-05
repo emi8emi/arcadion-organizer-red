@@ -46,13 +46,14 @@ the database for pair-compatibility work later, but nobody is asked for them and
     2. **Uncleared fights only:** the newest 500 reports are listed (2 points per 100; FFLogs allows no more), the pulls
        of the reports in those fights' zones are read (1 point per report), and the furthest pull (later phase, then
        lower boss %) that the character was really in (checked by name and world in the report's players, 1 point per
-       report, at most `prog_best_pull_candidates` (25) reports per fight: shared logs hold many other groups' pulls) is evaluated
-       against the prog point file from its phase and boss % alone. For a file with cast conditions (UWU) that one
-       pull's boss casts are read too (a few points). A kill found in a report counts as cleared even when it did not rank.
+       report, at most `prog_best_pull_candidates` (25) reports per fight: shared logs hold many other groups' pulls) is then scored by the full scorer
+       (boss casts, HP and phases, as `/debug score` and the party-end lookup do; about 3–4 points), as the version of
+       the fight it was pulled in and, for a split fight, against its own part's points. The checkpoint is the higher of
+       that and what the pull's phase and boss % alone show. A kill found in a report counts as cleared even when it did not rank.
        Archived reports are skipped (FFLogs rejects a whole request for one, so that batch is read again one report
        at a time). For a split fight a pull of a later part always beats one of an earlier part, even a kill.
-    3. Measured on 2026-12-05: 22 points for a character who cleared everything, 30 for a light one, 186 for a heavy
-       progger (500 reports listed, 128 read).
+    3. Measured on 2026-12-05: 22 points for a character who cleared everything, 30 for a light one, 193 for a heavy
+       progger (500 reports listed, 129 read, two fights fully scored).
     * **Storage:** `character_progress` (per Lodestone id and fight: kills, cleared, the best pull, the checkpoint) and
       `character_scans`. Everything only goes up, and is mirrored into `prog_scores`, so `verified_prog`,
       `/feedback prog` and the demotion rule work as before. A player's reach is read only through the characters they

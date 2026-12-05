@@ -282,11 +282,21 @@ def _point(doc, idx):
     return {"idx": idx, "phase": pt["phase"], "name": pt["name"], "t": 0.0}
 
 
-async def _cast_checkpoint(ctx, char, target, code, f):
-    """Score one pull from its enemy casts (prog point files with cast conditions). Returns the idx or None."""
-    doc, enc = target.doc, target.doc["encounter_id"]
+def _part_doc(target, encounter):
+    """The prog point file a pull is scored against: for a split fight, only its own part's points."""
+    part = target.part_of(encounter) if target.parts else None
+    if part is None:
+        return target.doc
+    return {**target.doc, "encounter_id": encounter, "points": [p for p in target.doc["points"] if p["phase"] == part]}
+
+
+async def _full_checkpoint(meter, ctx, char, target, code, f):
+    """Score one pull with the full scorer (boss casts, HP, phases), as the version of the fight it was pulled
+    in. Metered. Returns the highest checkpoint idx or None."""
+    enc = f["encounterID"]
+    doc = _part_doc(target, enc)
     state = prog_scorer.new_state(doc, char["name"], enc)
-    bridge = prog_scorer.AsyncBridge(ctx.fflogs.query, asyncio.get_running_loop())
+    bridge = prog_scorer.AsyncBridge(meter.query, asyncio.get_running_loop())
     await asyncio.to_thread(prog_lookup.score_selected, bridge, doc, state, char["name"], enc, {code: {f["id"]}},
                             char["world"].lower())
     his = [p["highest"] for p in state["pulls"].values() if p.get("highest") is not None]
@@ -366,10 +376,9 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
             if f.get("kill") and f["encounterID"] in t.final_encounters:
                 row.update({"cleared": 1, "checkpoint_idx": clear_idx(t)})
             else:
-                idx = summary_checkpoint(t, f)
-                if t.cast_based and f["encounterID"] == t.doc["encounter_id"]:
-                    cast_idx = await _cast_checkpoint(ctx, char, t, code, f)
-                    idx = max(i for i in (idx, cast_idx, -1) if i is not None)
+                idx = summary_checkpoint(t, f)                     # the full scorer can only add to it
+                full_idx = await _full_checkpoint(meter, ctx, char, t, code, f)
+                idx = max(i for i in (idx, full_idx, -1) if i is not None)
                 if idx is not None and idx >= 0:
                     row["checkpoint_idx"] = max(row.get("checkpoint_idx") or 0, idx)
             best[t.fight_id] = (code, f, start)

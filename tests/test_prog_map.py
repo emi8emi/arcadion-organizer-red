@@ -138,6 +138,28 @@ def ann(ctx):
         "VALUES ('7', 'LANN', 'Ann Tank', 'Exodus', 900, 'x') RETURNING *").fetchone()
 
 
+@pytest.fixture(autouse=True)
+def full(monkeypatch):
+    """The vendored scorer, scripted: SCORED[(code, fight id)] = checkpoint idx it finds. Records (encounter, doc
+    point idxs) per call and spends one query per scored pull, so the meter sees it. By default it finds nothing."""
+    scored, calls = {}, []
+
+    def player_pulls(client, code, name, enc, server=None):
+        calls.append(enc)
+        client.query("query { reportData { report { events { data } } } }", {})
+        return {"startTime": 0}, [{"id": f, "startTime": 0, "kill": False, "name": "x"} for c, f in scored if c == code]
+
+    def score_pull(client, code, meta, f, d):
+        calls.append(sorted(p["idx"] for p in d["points"]))
+        idx = scored[(code, f["id"])]
+        pt = next(p for p in d["points"] if p["idx"] == idx)
+        return {"highest": {"idx": idx, "phase": pt["phase"], "name": pt["name"], "t": 1.0},
+                "reached": [{"idx": p["idx"]} for p in d["points"] if p["idx"] <= idx]}
+    monkeypatch.setattr(prog_scorer, "player_pulls", player_pulls)
+    monkeypatch.setattr(prog_scorer, "score_pull", score_pull)
+    return scored, calls
+
+
 def fpull(i, enc, abs_idx, pct, players=(1,), kill=False, diff=100):
     return {"id": i, "encounterID": enc, "difficulty": diff, "kill": kill, "startTime": 0, "endTime": 600000,
             "lastPhase": abs_idx + 1, "lastPhaseAsAbsoluteIndex": abs_idx, "lastPhaseIsIntermission": False,
@@ -353,3 +375,37 @@ def test_a_shared_report_full_of_other_groups_still_finds_the_characters_pull(ct
     row = ctx.db.progress_of("LANN")[t["TEA"].fight_id]
     assert (row["best_fight_id"], row["best_phase_abs"]) == (99, 2)
     assert sum("masterData" in q for q, _ in logs.queries) == 1                         # one player list per report
+
+
+# ---------------------------------------------------------------- full scoring of the best pull
+
+def test_the_best_pull_of_an_older_version_is_fully_scored(ctx, tmp_path, full):
+    scored, calls = full
+    t = use_files(ctx, tmp_path, "UWU")
+    scored[("R1", 3)] = 12
+    logs = ScriptedLogs(reports=[("R1", 3000, 43)], fights={"R1": [fpull(3, 1061, 4, 10.0)]}, actors={"R1": ANN})
+    res = scan(ctx, logs)
+    assert ctx.db.progress_of("LANN")[t["UWU"].fight_id]["checkpoint_idx"] == 12
+    assert calls[0] == 1061                                              # scored as the version it was pulled in
+    assert any("events" in q for q, _ in logs.queries) and res.points == len(logs.queries)      # the full scoring is metered too
+
+
+def test_a_phase_based_fight_is_fully_scored_and_never_lowered(ctx, tmp_path, full):
+    scored, calls = full
+    t = use_files(ctx, tmp_path, "TEA")
+    scored[("R1", 3)] = 0                                                # the scorer sees less than the summary
+    logs = ScriptedLogs(reports=[("R1", 3000, 59)], fights={"R1": [fpull(3, 1075, 2, 40.0)]}, actors={"R1": ANN})
+    scan(ctx, logs)
+    assert calls and calls[0] == 1075                                    # scored even without cast conditions
+    assert ctx.db.progress_of("LANN")[t["TEA"].fight_id]["checkpoint_idx"] == 2       # the summary's P2 stands
+
+
+def test_a_lindwurm_ii_pull_is_scored_against_its_own_part(ctx, tmp_path, full):
+    scored, calls = full
+    t = use_files(ctx, tmp_path, "M12S")
+    scored[("R1", 2)] = 6
+    logs = ScriptedLogs(reports=[("R1", 3000, 73)], actors={"R1": ANN},
+                        fights={"R1": [fpull(2, 105, 0, 60.0, diff=101)]})
+    scan(ctx, logs)
+    assert calls == [105, [4, 5, 6, 7, 8]]                               # Lindwurm II's points (and Clear) only
+    assert ctx.db.progress_of("LANN")[t["M12S"].fight_id]["checkpoint_idx"] == 6
