@@ -245,3 +245,45 @@ def test_uwu_best_pull_is_scored_from_casts(ctx, tmp_path, monkeypatch):
     scan(ctx, logs)
     assert ctx.db.progress_of("LANN")[t["UWU"].fight_id]["checkpoint_idx"] == 18
     assert progscore.get_scores(ctx.db, 1, doc["encounter_id"])["confirmed_idx"] == 18
+
+
+# ---------------------------------------------------------------- showing it
+
+ALL = ("UCoB", "UWU", "TEA", "DSR", "TOP", "FRU", "DM", "M9S", "M10S", "M11S", "M12S")
+
+
+def test_feedback_prog_shows_the_map(ctx, tmp_path):
+    from bot import characters as ch
+    from bot.prog_check import map_lines, report_lines
+    t = use_files(ctx, tmp_path, *ALL)
+    ctx.db.upsert_player(7, "Ann", now=NOW)
+    for lid in ("LA", "LB"):
+        ctx.db.conn.execute("INSERT INTO characters (discord_id, lodestone_id, name, world, verified_utc) "
+                            "VALUES ('7', ?, ?, 'Exodus', 'x')", (lid, f"Ann {lid}"))
+    ctx.db.conn.commit()
+    ctx.db.upsert_progress("LA", t["TEA"].fight_id, {"kills": 3, "cleared": 1,
+                                                    "checkpoint_idx": prog_map.clear_idx(t["TEA"])}, NOW)
+    ctx.db.upsert_progress("LB", t["DSR"].fight_id, {
+        "best_report": "AbCd", "best_fight_id": 12, "best_encounter": 1076, "best_phase": 3, "best_phase_abs": 2,
+        "best_boss_pct": 41.5, "best_at_utc": "2026-11-20T21:00:00+00:00", "checkpoint_idx": 2}, NOW)
+    text = "\n".join(map_lines(ctx, 7))
+    assert text.startswith("FFLogs map:")
+    assert "TEA: cleared (×3)" in text
+    assert "DSR: P3: Nidhogg · Fresh (41.5%, 2026-11-20) https://www.fflogs.com/reports/AbCd#fight=12" in text
+    assert "UCoB: no logs" in text and len(text) < 1500
+    assert "FFLogs map:" in "\n".join(report_lines(ctx, 7, ctx.db.fight(t["TEA"].fight_id)))
+    a = ctx.db.conn.execute("SELECT id FROM characters WHERE lodestone_id = 'LA'").fetchone()["id"]
+    ch.delete_character(ctx.db, 7, a, now=NOW)
+    assert "TEA: no logs" in "\n".join(map_lines(ctx, 7))
+
+
+def test_a_long_prog_report_is_split_not_cut(ctx, tmp_path, monkeypatch):
+    from bot import handlers, prog_check
+    from conftest import organizer
+    use_files(ctx, tmp_path, "TEA")
+    lines = [f"line {i:03d} " + "x" * 60 for i in range(60)]                # ~4,000 characters
+    monkeypatch.setattr(prog_check, "report_lines", lambda ctx, pid, fight: lines)
+    it = organizer()
+    run_async(handlers.prog_check(ctx, it, type("M", (), {"id": 2})(), "TEA"))
+    assert all(len(t) <= 2000 for t in it.texts) and len(it.texts) >= 3
+    assert "line 059" in it.text

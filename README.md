@@ -130,7 +130,7 @@ The dashboard is not in this compose file yet. It migrates the same database whe
 
 **`config.json` keys:** `cutoff_time`, `cutoff_days_before`, `reminder_channel_id` (env `REMINDER_CHANNEL_ID`),
 `reminder_interval_minutes`, `organizer_role_id`, `parties_channel_id` (env `PARTIES_CHANNEL_ID`),
-`vote_window_hours` (72), `vote_expiry_days` (90), `vote_floor` (3), `feedback_weights`, `holdback_weights`, `holdback_min_reporters` (2), `holdback_suggest_reporters` (2), `demote_*`, `prog_*` (FFLogs lookups, see [docs/feedback-and-scoring.md](docs/feedback-and-scoring.md)), `export_votes` (false), `compat_min_parties` (3), `compat_prior` (2), `confirm_reminder_hours` (3), `dm_on_confirm` (true).
+`vote_window_hours` (72), `vote_expiry_days` (90), `vote_floor` (3), `feedback_weights`, `holdback_weights`, `holdback_min_reporters` (2), `holdback_suggest_reporters` (2), `demote_*`, `prog_*` (FFLogs lookups and the prog map: `prog_cache_days`, `prog_refresh_days`, `prog_register_budget_share`, `prog_party_budget_share`; see [docs/feedback-and-scoring.md](docs/feedback-and-scoring.md)), `export_votes` (false), `compat_min_parties` (3), `compat_prior` (2), `confirm_reminder_hours` (3), `dm_on_confirm` (true).
 
 **Deleted channels.** If a stored channel (parties, reminders, a slot thread) is deleted or the bot loses access to it,
 nothing crashes: `/draft confirm` and `/draft approve` say so (approve still saves the approval, players see their
@@ -207,7 +207,9 @@ bot/                       the Discord bot (python -m bot)
   votes.py, holdbacks.py, scores.py   expectation reports, demotion, scores sent to the solver
   characters.py, character_handlers.py, lodestone.py, fflogs.py    characters and FFLogs lookups
   progscore.py, progpoints.py, prog_scorer.py, fflogs_api.py       prog points and the scorer
-  prog_queue.py, prog_lookup.py, prog_check.py   FFLogs lookup jobs, registration pull picking; /feedback prog
+  prog_map.py              FFLogs prog map: kills, then the best pull of uncleared fights (cost-metered)
+  prog_queue.py, prog_check.py      FFLogs lookup jobs (register, refresh, party end); /feedback prog
+  prog_lookup.py           furthest-pull picking, used by /debug apilist and the cast scoring
   apicost.py               /debug apicost and apilist (FFLogs API point measurements)
   seed.py                  fake test players (python -m bot.seed)
 dashboard/

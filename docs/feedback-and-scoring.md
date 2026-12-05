@@ -36,23 +36,38 @@ the database for pair-compatibility work later, but nobody is asked for them and
 * **Automatic FFLogs lookups (`bot/prog_queue.py`, migration 0017):** a job queue, worked once a minute in its own loop
   (so a slow FFLogs never delays reminders). It needs `fflogs_client_id` / `fflogs_client_secret`; `prog_jobs_enabled`
   switches it off. Reached prog is stored in `prog_scores` and only goes up; the prog a player *selected* is never changed.
-  * **New character** (after `/character verify`, and on every start for characters with no score for a fight, e.g. a
-    new prog point file): the character's `prog_register_scan` (60, at most 100) newest reports are listed **once for
-    every encounter** (about 1 API point per report, however many pulls they hold; each pull comes with its
-    encounter, `lastPhase`, boss % and whether it was a kill). Per fight the bot then reads only the furthest pulls in
-    detail (`bot/prog_lookup.py`): the kills if the character was in one (`prog_register_kill_pulls`, 5), otherwise the
-    `prog_register_pulls` (30) furthest pulls of the highest phase (lowest boss % first). Pulls the character was not in
-    are never scored, and if they were not in the kill the next best pulls are read instead. Archived reports are
-    skipped. Pulls already stored are not downloaded twice. Each character is its own job, `prog_register_per_minute` (1)
-    per minute, so a burst of registrations is spread out. Reached prog never changes the selected prog: the selection
-    stays the player's max and is only lowered by the demotion rule. The solver export carries the reached checkpoint as
-    `players[].scores.verified_prog` (null if unknown); the solver ignores it for now, and it is not part of the draft
-    fingerprint.
-  * **`/debug apicost <name> <world>`** (organizers, FFLogs configured): runs the registration lookup for any FFLogs character (registered with
-    the bot or not) from scratch and reports the API points spent per request kind (from FFLogs'
-    own `rateLimitData`), reports looked at and pulls scored per fight, and how many registrations fit in the hourly
-    budget. It stores nothing. Run it on a few players (and when nothing else uses the same API client, as other
-    users' points are counted too).
+  * **The prog map (`bot/prog_map.py`, migration 0018):** every fight with a prog point file is mapped per
+    character. Each file's `fflogs` block lists every expansion's version of the fight (UWU: 1074, 1061, 1048, 1042)
+    with its zone, and the savage difficulty (101); a fight FFLogs splits in two (M12S: Lindwurm, then Lindwurm II) is
+    one file whose encounters carry a `part`. The bundled files cover every ultimate and the AAC Heavyweight savage tier;
+    all but UWU are placeholders (one point per FFLogs phase, or boss below 75 / 50 / 25 %) for the editor to refine.
+    1. **Kills** (lifetime): one query asks FFLogs' rankings for every encounter of every fight, about 1 point each
+       (about 22 in all). A kill of any version (of the last part, for a split fight) means cleared, checkpoint Clear.
+    2. **Uncleared fights only:** the newest 500 reports are listed (2 points per 100; FFLogs allows no more), the pulls
+       of the reports in those fights' zones are read (1 point per report), and the furthest pull (later phase, then
+       lower boss %) that the character was really in (checked by name and world in the report's players) is evaluated
+       against the prog point file from its phase and boss % alone. For a file with cast conditions (UWU) that one
+       pull's boss casts are read too (a few points). A kill found in a report counts as cleared even when it did not rank.
+    3. Measured on 2026-12-05: about 23 points for a character who cleared everything, about 165 for a heavy progger.
+    * **Storage:** `character_progress` (per Lodestone id and fight: kills, cleared, the best pull, the checkpoint) and
+      `character_scans`. Everything only goes up, and is mirrored into `prog_scores`, so `verified_prog`,
+      `/feedback prog` and the demotion rule work as before. A player's reach is read only through the characters they
+      have linked **now**: removing a character takes its progress away from the player at once. The rows stay cached
+      for `prog_cache_days` (30); linking the character again within that time (by anyone) costs no FFLogs points.
+    * **Jobs:** a newly verified character gets a `register` job; every linked character gets an incremental `refresh`
+      (only reports newer than the last scan) every `prog_refresh_days` (7); a new prog point file queues `register`
+      jobs for characters with nothing mapped on it. `prog_register_per_minute` (1) per minute. **Budget guard:**
+      registrations and refreshes run only while this hour's points are under `prog_register_budget_share` (0.5) of
+      the limit, party-end lookups under `prog_party_budget_share` (0.9). Each scan logs its cost.
+    * Reached prog never changes the selected prog: the selection stays the player's max and is only lowered by the
+      demotion rule. The solver export carries the reached checkpoint as `players[].scores.verified_prog` (null if
+      unknown); the solver ignores it for now, and it is not part of the draft fingerprint.
+    * `/feedback prog member` ends with the player's **FFLogs map**: one line per fight, cleared (×kills), the furthest
+      checkpoint with its boss %, date and report link, or no logs.
+  * **`/debug apicost <name> <world>`** (organizers, FFLogs configured): runs the prog map scan for any FFLogs character
+    (registered with the bot or not) from scratch and reports the points spent per request kind (FFLogs' own
+    per-request figure, so other users of the client do not count), reports listed and read, the result per fight, and
+    how many registrations fit in the hourly budget. It stores nothing.
   * **`/debug apilist <name> <world> [sizes]`** (organizers): measures what listing the newest N reports (default 30, 60
     and 90) costs when every report carries its pulls of the fight (`fights(encounterID)` with `kill`, `lastPhase`,
     `fightPercentage`), and shows how many reports had pulls, the top phase and whether the fight was cleared. Stores nothing.

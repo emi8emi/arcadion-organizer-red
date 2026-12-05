@@ -50,8 +50,12 @@ need `../raid-solver` (private repo `arcadion-solver`) and are skipped without i
 - **Persistent buttons** are `discord.ui.DynamicItem`s registered in `RaidBot.setup_hook` (`bot/app.py`); new
   buttons that must survive restarts need adding there.
 - **Background work:** `reminder_loop` (every minute: snapshots at day cutoffs, auto-end parties, rating prompts,
-  confirmation reminders, scheduled openings, FFLogs health, export reminders; each step isolated in try/except)
-  and a separate `prog_loop` running queued FFLogs jobs (`prog_queue.py`). State lives in the DB so restarts
+  confirmation reminders, scheduled openings, FFLogs health, prog map refresh/purge, export reminders; each step
+  isolated in try/except) and a separate `prog_loop` running queued FFLogs jobs (`prog_queue.py`, `prog_map.py`).
+- **FFLogs prog map:** fights to map are prog point files with an `fflogs` block (all encounter ids per expansion,
+  zone, difficulty, `part` for split fights). Progress is keyed by Lodestone id and read through currently linked
+  characters. Measure FFLogs costs with `rateLimitData.currentRequest` (`prog_map.CostMeter`); `recentReports` stops at
+  500 reports (pages 1–5 of 100). State lives in the DB so restarts
   neither repeat nor forget.
 - **Per-guild settings:** `server_setting()` in `services.py` resolves a guild's `/settings` value, falling back to
   `.env` defaults only for the home guild (`GUILD_ID`). Never let one guild's channels/roles leak to another;

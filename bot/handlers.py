@@ -810,7 +810,10 @@ async def prog_check(ctx, interaction, member, content=None):
     if fight is None:
         return
     from .prog_check import report_lines
-    await say(interaction, "\n".join(report_lines(ctx, member.id, fight))[:1990])
+    first, *rest = _chunks(report_lines(ctx, member.id, fight))              # the FFLogs map can make it long
+    await say(interaction, first)
+    for msg in rest:
+        await interaction.followup.send(msg, ephemeral=True)
 
 
 async def feedback_player(ctx, interaction, player=None):

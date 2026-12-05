@@ -57,6 +57,29 @@ def age_days(ctx, iso_text):
     return (ctx.now() - parse_iso(iso_text)).total_seconds() / 86400 if iso_text else None
 
 
+def map_lines(ctx, player_id):
+    """The FFLogs prog map for a player, over the characters they have linked now: one line per fight."""
+    from .prog_map import load_targets
+    reach = ctx.db.player_reach(player_id)
+    lines = ["FFLogs map:"]
+    for t in load_targets(ctx):
+        row = reach.get(t.fight_id)
+        if row is not None and row["cleared"]:
+            lines.append(f"{t.short}: cleared (×{row['kills']})")
+        elif row is not None and row["checkpoint_idx"] is not None:
+            pt = next((p for p in t.doc["points"] if p["idx"] == row["checkpoint_idx"]), None)
+            where = f"{pt['phase']} · {pt['name']}" if pt else f"checkpoint {row['checkpoint_idx']}"
+            pct = f"{row['best_boss_pct']:g}%" if row["best_boss_pct"] is not None else None
+            when = (row["best_at_utc"] or "")[:10] or None
+            extra = ", ".join(x for x in (pct, when) if x)
+            link = (f" https://www.fflogs.com/reports/{row['best_report']}#fight={row['best_fight_id']}"
+                    if row["best_report"] else "")
+            lines.append(f"{t.short}: {where}" + (f" ({extra})" if extra else "") + link)
+        else:
+            lines.append(f"{t.short}: no logs")
+    return lines
+
+
 def report_lines(ctx, player_id, fight):
     cps = ctx.db.checkpoints(fight["id"])
     show = lambda idx: checkpoint_label(cps, idx) if idx is not None else "none"       # noqa: E731
@@ -112,4 +135,7 @@ def report_lines(ctx, player_id, fight):
     needs = ctx.db.support_needs(fight["id"]).get(str(player_id))
     if needs:
         lines.append(f"Flagged for support: {needs['helpers']} supporter(s)" + (", required" if needs["required"] else ""))
+    map_ = map_lines(ctx, player_id)
+    if len(map_) > 1:
+        lines += map_
     return lines
