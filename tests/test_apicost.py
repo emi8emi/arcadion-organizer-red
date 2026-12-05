@@ -62,21 +62,25 @@ def test_kinds_are_told_apart():
     assert apicost.kind_of("{ nothing }") == "other"
 
 
-def test_the_cost_of_a_registration_is_measured_per_kind(ctx, scorer):
-    synced(ctx)
-    ctx.fflogs = Metered(NOW)
-    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
-    char = ctx.db.conn.execute("SELECT * FROM characters").fetchone()
-    fights = __import__("bot.prog_queue", fromlist=["x"]).scoreable_fights(ctx)
-    result = run_async(apicost.measure_registration(ctx, char, fights, pulls=30, scan=10))
+def scan_setup(ctx, tmp_path):
+    from test_prog_map import ANN, ScriptedLogs, fpull, use_files
+    use_files(ctx, tmp_path, "TEA", "M9S")
+    ctx.fflogs = ScriptedLogs(kills={101: {"totalKills": 2, "ranks": []}}, reports=[("R1", 3000, 59), ("R2", 2000, 62)],
+                              fights={"R1": [fpull(1, 1075, 2, 50.0)]}, actors={"R1": ANN})
+    return ctx.fflogs
+
+
+def test_the_cost_of_a_scan_is_measured_per_kind(ctx, tmp_path):
+    logs = scan_setup(ctx, tmp_path)
+    char = {"id": None, "name": "Ann Tank", "world": "Exodus", "fflogs_id": None}
+    result = run_async(apicost.measure_scan(ctx, char))
+    assert result["scan"].points == len(logs.queries) == 4                 # kills, one list page, pulls, players
+    assert result["scan"].by_kind == {"kills": 1, "report list": 1, "report pulls": 1, "players": 1}
     assert result["limit"] == 3600
-    assert result["points_by_kind"]["report list"] == 2
-    assert result["points_by_kind"]["report info (players, pulls)"] == 3 * 5                # 3 reports x 5 each
-    assert result["points_by_kind"]["pull events (casts, hp)"] == 6 * 1                     # 2 pulls per report
-    assert result["per_fight"][0]["in_list"] == 6 and result["per_fight"][0]["highest"]
-    assert result["total"] == pytest.approx(sum(result["points_by_kind"].values()))
     text = "\n".join(apicost.lines(result, registrations=150))
-    assert "points" in text and "registrations fit in one hour" in text
+    assert "FFLogs cost of one registration: 4 points" in text and "registrations fit in one hour" in text
+    assert "TEA" in text and "M9S: cleared" in text
+    assert ctx.db.conn.execute("SELECT count(*) AS n FROM character_progress").fetchone()["n"] == 0
 
 
 def test_the_rate_limit_is_read_from_rate_limit_data(monkeypatch):
@@ -137,20 +141,17 @@ def test_an_archived_report_is_skipped_not_retried_forever(ctx, monkeypatch):
         run_async(progscore.score_character(ctx, char, doc, codes=["A", "B"]))
 
 
-def test_apicost_command_measures_any_character_and_stores_nothing(ctx, scorer):
+def test_apicost_command_measures_any_character_and_stores_nothing(ctx, tmp_path):
     from bot import handlers
     from conftest import organizer
-    synced(ctx)
-    ctx.fflogs = Metered(NOW)
+    scan_setup(ctx, tmp_path)
     add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
-    it = organizer()
-    run_async(handlers.debug_apicost(ctx, it, "Nobody Here", "Exodus"))      # not registered: still measured
-    assert "FFLogs cost of one registration" in it.text
-    assert ctx.db.conn.execute("SELECT count(*) AS n FROM prog_scores").fetchone()["n"] == 0
-    it = organizer()
-    run_async(handlers.debug_apicost(ctx, it, "ann tank", "exodus"))
-    assert "FFLogs cost of one registration" in it.text
-    assert ctx.db.conn.execute("SELECT count(*) AS n FROM prog_scores").fetchone()["n"] == 0
+    for who in ("Nobody Here", "ann tank"):                         # not registered, then registered
+        it = organizer()
+        run_async(handlers.debug_apicost(ctx, it, who, "Exodus"))
+        assert "FFLogs cost of one registration" in it.text
+    for table in ("prog_scores", "character_progress", "character_scans"):
+        assert ctx.db.conn.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"] == 0
 
 
 def test_the_list_probe_reports_points_phases_and_kills(ctx):
@@ -179,3 +180,19 @@ def test_the_list_probe_reports_points_phases_and_kills(ctx):
     it = organizer()
     run_async(handlers.debug_apilist(ctx, it, "Ann Tank", "Exodus", "500"))
     assert "Sizes" in it.text
+
+
+def test_cost_meter_adds_current_request():
+    from bot.prog_map import CostMeter
+
+    class Logs:
+        costs = [1.5, 2.0]
+
+        async def query(self, q, v):
+            assert q.rstrip().endswith("rateLimitData { currentRequest } }")
+            return {"x": 1, "rateLimitData": {"currentRequest": {"total": self.costs.pop(0)}}}
+    meter = CostMeter(Logs())
+    first = run_async(meter.query("{ characterData { character(id: 1) { id } } }", {}))
+    run_async(meter.query("query ($id: Int!) { reportData { report(code: $id) { code } } }", {}))
+    assert meter.total == 3.5 and "rateLimitData" not in first
+    assert meter.by_kind == {"other": 3.5}

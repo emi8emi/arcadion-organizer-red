@@ -103,3 +103,246 @@ def summary_checkpoint(target, pull):
     hit = progpoints.evaluate({**target.doc, "points": points}, _summary_pull(target, points, pull))["highest"]
     reached = [i for i in (floor, hit["idx"] if hit else None) if i is not None]
     return max(reached) if reached else None
+
+
+# ---------------------------------------------------------------- talking to FFLogs
+
+import asyncio
+import copy
+from collections import defaultdict
+from dataclasses import field
+from datetime import datetime, timezone
+
+from . import prog_lookup, prog_scorer
+from .db import iso
+
+MAX_PAGES = 5                    # FFLogs: recentReports page must be 1..5, limit 1..100
+READ_BATCH = 10                  # reports per query when reading their pulls (complexity limit 50,000)
+FIGHT_FIELDS = ("id encounterID difficulty kill startTime endTime lastPhase lastPhaseAsAbsoluteIndex "
+                "lastPhaseIsIntermission fightPercentage friendlyPlayers")
+
+
+def kind_of(graphql):
+    for needle, kind in (("encounterRankings", "kills"), ("recentReports", "report list"),
+                         ("masterData", "players"), ("events(", "pull events"), ("fights(", "report pulls")):
+        if needle in graphql:
+            return kind
+    return "other"
+
+
+class CostMeter:
+    """Wraps an FFLogs client and adds up what every request cost, from FFLogs' own `currentRequest` figure
+    (exact, unlike the hourly counter, which resets and includes other users of the same client)."""
+
+    def __init__(self, client):
+        self.client = client
+        self.total = 0.0
+        self.by_kind = defaultdict(float)
+
+    async def query(self, graphql, variables):
+        body = graphql.rstrip()
+        data = await self.client.query(body[:-1] + " rateLimitData { currentRequest } }", variables)
+        data = dict(data or {})
+        cost = float((((data.pop("rateLimitData", None) or {}).get("currentRequest") or {}).get("total")) or 0)
+        self.total += cost
+        self.by_kind[kind_of(graphql)] += cost
+        return data
+
+    async def rate_limit(self):
+        return await self.client.rate_limit()
+
+
+@dataclass
+class ScanResult:
+    points: float = 0.0
+    by_kind: dict = field(default_factory=dict)
+    reports_listed: int = 0
+    reports_read: int = 0
+    per_fight: dict = field(default_factory=dict)      # fight_id -> stored row (or the row that would be stored)
+
+
+def _who(ctx, char):
+    if char.get("fflogs_id"):
+        return "character(id: $id)", "$id: Int!", {"id": int(char["fflogs_id"])}
+    return ("character(name: $name, serverSlug: $server, serverRegion: $region)",
+            "$name: String!, $server: String!, $region: String!",
+            {"name": char["name"], "server": char["world"].lower().replace(" ", "-"),
+             "region": ctx.cfg.get("lodestone_region", "na").upper()})
+
+
+async def _kills(meter, ctx, char, targets):
+    who, params, variables = _who(ctx, char)
+    parts = []
+    for t in targets:
+        diff = f", difficulty: {t.difficulty}" if t.difficulty else ""
+        parts += [f"e{e}: encounterRankings(encounterID: {e}{diff})" for e in sorted(t.ids)]
+    data = await meter.query(f"query ({params}) {{ characterData {{ {who} {{ id hidden {' '.join(parts)} }} }} }}",
+                             variables)
+    return ((data or {}).get("characterData") or {}).get("character")
+
+
+async def _list(meter, fflogs_id, stop_at):
+    """[(code, startTime, zone id or None)] newest first, at most 500; stops at a report already seen."""
+    out = []
+    for page in range(1, MAX_PAGES + 1):
+        data = await meter.query("query ($id: Int!, $page: Int!) { characterData { character(id: $id) { "
+                                 "recentReports(limit: 100, page: $page) { has_more_pages data { code startTime "
+                                 "zone { id } } } } } }", {"id": fflogs_id, "page": page})
+        rr = ((data.get("characterData") or {}).get("character") or {}).get("recentReports") or {}
+        for r in rr.get("data") or []:
+            if stop_at is not None and r["startTime"] <= stop_at:
+                return out
+            out.append((r["code"], r["startTime"], (r.get("zone") or {}).get("id")))
+        if not rr.get("has_more_pages"):
+            break
+    return out
+
+
+async def _read_pulls(meter, reports):
+    """{code: (report start, [fights])}; reports FFLogs will not show (null) are left out."""
+    out = {}
+    for i in range(0, len(reports), READ_BATCH):
+        chunk = reports[i:i + READ_BATCH]
+        aliases = " ".join(f'r{j}: report(code: "{code}") {{ fights(killType: Encounters) {{ {FIGHT_FIELDS} }} }}'
+                           for j, (code, _, _) in enumerate(chunk))
+        data = (await meter.query(f"{{ reportData {{ {aliases} }} }}", {})).get("reportData") or {}
+        for j, (code, start, _) in enumerate(chunk):
+            rep = data.get(f"r{j}")
+            if rep is not None:
+                out[code] = (start, rep.get("fights") or [])
+    return out
+
+
+def _norm(text):
+    return "".join((text or "").lower().split())
+
+
+async def _actor_ids(meter, code, char, cache):
+    if code not in cache:
+        data = await meter.query(f'{{ reportData {{ report(code: "{code}") {{ masterData {{ '
+                                 f'actors(type: "Player") {{ id name server }} }} }} }} }}', {})
+        actors = (((data.get("reportData") or {}).get("report") or {}).get("masterData") or {}).get("actors") or []
+        cache[code] = {a["id"] for a in actors
+                       if _norm(a.get("name")) == _norm(char["name"]) and _norm(a.get("server")) == _norm(char["world"])}
+    return cache[code]
+
+
+def _matches(target, f):
+    return f.get("encounterID") in target.ids and (not target.difficulty or f.get("difficulty") == target.difficulty)
+
+
+async def _best_pull(meter, ctx, char, target, pulls, cache):
+    """The furthest (code, start, fight) the character was in, among the top candidates; None if none."""
+    n = ctx.cfg.get("prog_best_pull_candidates", 5)
+    for code, start, f in sorted(pulls, key=lambda p: rank_key(p[2]), reverse=True)[:n]:
+        if await _actor_ids(meter, code, char, cache) & set(f.get("friendlyPlayers") or []):
+            return code, start, f
+    return None
+
+
+def _point(doc, idx):
+    pt = next(p for p in doc["points"] if p["idx"] == idx)
+    return {"idx": idx, "phase": pt["phase"], "name": pt["name"], "t": 0.0}
+
+
+async def _cast_checkpoint(ctx, char, target, code, f):
+    """Score one pull from its enemy casts (prog point files with cast conditions). Returns the idx or None."""
+    doc, enc = target.doc, target.doc["encounter_id"]
+    state = prog_scorer.new_state(doc, char["name"], enc)
+    bridge = prog_scorer.AsyncBridge(ctx.fflogs.query, asyncio.get_running_loop())
+    await asyncio.to_thread(prog_lookup.score_selected, bridge, doc, state, char["name"], enc, {code: {f["id"]}},
+                            char["world"].lower())
+    his = [p["highest"] for p in state["pulls"].values() if p.get("highest") is not None]
+    return max(his) if his else None
+
+
+def _mirror(ctx, char, target, idx, code, f, start):
+    """Keep prog_scores (verified_prog, /feedback prog, demotion) in step with the map."""
+    doc = target.doc
+    state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"])
+    try:
+        if state is not None:
+            prog_scorer.check_state(state, doc, char["name"], doc["encounter_id"])
+    except progscore.ScorerError:
+        state = None
+    state = state or prog_scorer.new_state(doc, char["name"], doc["encounter_id"])
+    hi = _point(doc, idx)
+    prog_scorer.record_pull(state, code or "fflogs-map", f or {"id": 0, "kill": idx == clear_idx(target)},
+                            {"highest": hi, "reached": [{"idx": i} for i in range(idx + 1)]},
+                            ((start or 0) + ((f or {}).get("startTime") or 0)))
+    progscore.save_state(ctx.db, char["id"], doc["encounter_id"], copy.deepcopy(state), ctx.now())
+    progscore.store_reached(ctx, char, doc, state)
+
+
+async def scan_character(ctx, char, *, persist=True, incremental=False):
+    """Map one character: kills first, then only the reports of the fights they have not cleared.
+    Raises FFLogsError when FFLogs fails (the job is retried); nothing is stored for a character FFLogs does not
+    know or hides. With persist=False nothing is written (for /debug apicost)."""
+    char = char if isinstance(char, dict) else {k: char[k] for k in char.keys()}
+    meter = CostMeter(ctx.fflogs)
+    result = ScanResult()
+    targets = load_targets(ctx)
+    found = await _kills(meter, ctx, char, targets) if targets else None
+    if not found or found.get("hidden"):
+        result.points, result.by_kind = meter.total, dict(meter.by_kind)
+        return result
+    fflogs_id = found["id"]
+    rows, best = {}, {}
+    for t in targets:
+        kills = sum((found.get(f"e{e}") or {}).get("totalKills") or 0 for e in t.final_encounters)
+        row = {"kills": kills, "cleared": int(kills > 0)}
+        if kills:
+            row["checkpoint_idx"] = clear_idx(t)
+        else:                                         # kills of an earlier part (M12S door) still count
+            for e, _, part in t.encounters:
+                if part and e not in t.final_encounters and (found.get(f"e{e}") or {}).get("totalKills"):
+                    idx = summary_checkpoint(t, {"encounterID": e, "kill": True, "fightPercentage": 0.0})
+                    row["checkpoint_idx"] = max(row.get("checkpoint_idx") or 0, idx or 0)
+        rows[t.fight_id] = row
+    uncleared = [t for t in targets if not rows[t.fight_id]["cleared"]]
+    newest = None
+    if uncleared:
+        seen = ctx.db.character_scan(char["lodestone_id"]) if incremental and char.get("lodestone_id") else None
+        listed = await _list(meter, fflogs_id, seen["newest_report_start"] if seen else None)
+        result.reports_listed = len(listed)
+        newest = listed[0][1] if listed else None
+        zones = set().union(*(t.zones for t in uncleared))
+        wanted = [r for r in listed if r[2] is None or r[2] in zones]
+        pulls = await _read_pulls(meter, wanted)
+        result.reports_read = len(wanted)
+        cache = {}
+        for t in uncleared:
+            cands = [(code, start, f) for code, (start, fs) in pulls.items() for f in fs if _matches(t, f)]
+            hit = await _best_pull(meter, ctx, char, t, cands, cache)
+            if hit is None:
+                continue
+            code, start, f = hit
+            row = rows[t.fight_id]
+            row.update({"best_report": code, "best_fight_id": f["id"], "best_encounter": f["encounterID"],
+                        "best_phase": f.get("lastPhase"), "best_phase_abs": f.get("lastPhaseAsAbsoluteIndex") or 0,
+                        "best_intermission": int(bool(f.get("lastPhaseIsIntermission"))),
+                        "best_boss_pct": f.get("fightPercentage"),
+                        "best_at_utc": iso(datetime.fromtimestamp((start + (f.get("startTime") or 0)) / 1000,
+                                                                  timezone.utc))})
+            if f.get("kill") and f["encounterID"] in t.final_encounters:
+                row.update({"cleared": 1, "checkpoint_idx": clear_idx(t)})
+            else:
+                idx = summary_checkpoint(t, f)
+                if t.cast_based and f["encounterID"] == t.doc["encounter_id"]:
+                    cast_idx = await _cast_checkpoint(ctx, char, t, code, f)
+                    idx = max(i for i in (idx, cast_idx, -1) if i is not None)
+                if idx is not None and idx >= 0:
+                    row["checkpoint_idx"] = max(row.get("checkpoint_idx") or 0, idx)
+            best[t.fight_id] = (code, f, start)
+    result.per_fight = rows
+    result.points, result.by_kind = meter.total, dict(meter.by_kind)
+    if persist:
+        now = ctx.now()
+        for t in targets:
+            row = rows[t.fight_id]
+            ctx.db.upsert_progress(char["lodestone_id"], t.fight_id, row, now)
+            if row.get("checkpoint_idx") is not None and char.get("id"):
+                code, f, start = best.get(t.fight_id, (None, None, None))
+                _mirror(ctx, char, t, row["checkpoint_idx"], code, f, start)
+        ctx.db.save_scan(char["lodestone_id"], fflogs_id, newest, now)
+    return result

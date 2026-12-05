@@ -2,7 +2,8 @@
 
 FFLogs spends points per GraphQL request and reports the running total with `rateLimitData` (asking is free).
 `MeteredLogs` wraps the client, asks for that total after every request and files the difference under the kind of
-request it was. `measure_registration` runs the same lookup a newly verified character gets and reports the result.
+request it was. `measure_scan` runs the prog map scan (exact costs from `prog_map.CostMeter`); `MeteredLogs` is kept for the
+list probes below.
 Points other users of the same API client spend in the meantime are counted too, so measure when nothing else runs.
 """
 import time
@@ -44,38 +45,35 @@ class MeteredLogs:
         return sum(self.points.values())
 
 
-async def measure_registration(ctx, char, fights, pulls, scan, kill_pulls=5):
-    """Run the registration lookup for one character and fight list, from scratch, and report what it cost.
-    Nothing is stored, so `char` can be any FFLogs character (needs "name", "world", "fflogs_id" (may be None))."""
-    metered = MeteredLogs(ctx.fflogs)
-    await metered.start()
-    probe = SimpleNamespace(db=ctx.db, cfg=ctx.cfg, now=ctx.now, fflogs=metered)
+async def measure_scan(ctx, char):
+    """Run the prog map scan for one character from scratch, store nothing, and report what it cost (exact, from
+    FFLogs' per-request figure). `char` can be any FFLogs character: needs "name", "world", "fflogs_id" (may be None)."""
+    from . import prog_map
+    limit, _, _ = await ctx.fflogs.rate_limit()
     began = time.monotonic()
-    reports = await prog_lookup.list_reports(probe, char, scan)
-    per_fight = []
-    for fight, doc in fights:
-        before = metered.total
-        state, chosen = await prog_lookup.lookup_fight(probe, char, doc, reports, pulls, kill_pulls, persist=False)
-        per_fight.append({"fight": fight["short_name"] or fight["name"],
-                          "in_list": prog_lookup.pull_count(reports, doc["encounter_id"]), "chosen": chosen,
-                          "pulls": len(state["pulls"]), "points": metered.total - before,
-                          "highest": (state["highest"] or {}).get("name")})
-    return {"calls": dict(metered.calls), "points_by_kind": dict(metered.points), "total": metered.total,
-            "limit": metered.limit, "codes": len(reports), "per_fight": per_fight, "seconds": time.monotonic() - began}
+    scan = await prog_map.scan_character(ctx, char, persist=False)
+    names = {t.fight_id: t.short for t in prog_map.load_targets(ctx)}
+    return {"scan": scan, "limit": limit, "names": names, "seconds": time.monotonic() - began}
 
 
 def lines(result, registrations=150):
-    total, limit = result["total"], result["limit"]
-    out = [f"**FFLogs cost of one registration: {total:.0f} points**"
+    scan, limit = result["scan"], result["limit"]
+    out = [f"**FFLogs cost of one registration: {scan.points:.0f} points**"
            + (f" (budget {limit:.0f} points per hour)" if limit else "")]
-    out += [f"• {kind}: {result['calls'][kind]} request(s), {pts:.0f} points"
-            for kind, pts in sorted(result["points_by_kind"].items(), key=lambda kv: -kv[1])]
-    out.append(f"Listed {result['codes']} newest report(s); took {result['seconds']:.0f} s.")
-    for f in result["per_fight"]:
-        out.append(f"• {f['fight']}: {f['in_list']} pull(s) in the list, {f['chosen']} chosen, {f['pulls']} read "
-                   f"(best: {f['highest'] or 'none'}), {f['points']:.0f} points")
-    if limit and total:
-        per_hour = limit / total
+    out += [f"• {kind}: {pts:.0f} points" for kind, pts in sorted(scan.by_kind.items(), key=lambda kv: -kv[1])]
+    out.append(f"Listed {scan.reports_listed} report(s), read the pulls of {scan.reports_read}; "
+               f"took {result['seconds']:.0f} s.")
+    for fight_id, row in scan.per_fight.items():
+        name = result["names"].get(fight_id, fight_id)
+        if row.get("cleared"):
+            out.append(f"• {name}: cleared (×{row.get('kills') or 0})")
+        elif row.get("best_report"):
+            out.append(f"• {name}: phase {row.get('best_phase')} at {row.get('best_boss_pct')}%, checkpoint "
+                       f"{row.get('checkpoint_idx')} ({row['best_report']}#{row['best_fight_id']})")
+        else:
+            out.append(f"• {name}: no logs")
+    if limit and scan.points:
+        per_hour = limit / scan.points
         out.append(f"At this cost about {per_hour:.0f} registrations fit in one hour, so {registrations} registrations "
                    f"would take about {registrations / per_hour:.1f} hour(s) of the whole budget. This character "
                    "may be heavier or lighter than most: measure a few.")

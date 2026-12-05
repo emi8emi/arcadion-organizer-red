@@ -753,27 +753,21 @@ async def feedback_summary(ctx, interaction):
         await interaction.followup.send(msg, ephemeral=True)
 
 
-async def debug_apicost(ctx, interaction, name, world, reports=None, scan=None):
-    """Organizers: what registering any FFLogs character (name + world) would cost in API points, for every fight
-    with a prog point file. It scans from scratch and stores nothing."""
+async def debug_apicost(ctx, interaction, name, world):
+    """Organizers: what registering any FFLogs character (name + world) would cost in API points: the prog map scan
+    over every fight with a prog point file, from scratch. It stores nothing."""
     if not await require_organizer(ctx, interaction):
         return
     if ctx.fflogs is None:
         return await say(interaction, "FFLogs is not configured (fflogs_client_id / fflogs_client_secret).")
     from . import apicost
-    from .prog_queue import scoreable_fights
     char = ctx.db.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
                                (name.strip(), world.strip())).fetchone()
-    if char is None:                                       # any character FFLogs knows, registered here or not
-        char = {"id": None, "name": name.strip(), "world": world.strip(), "fflogs_id": None}
-    fights = scoreable_fights(ctx)
-    if not fights:
-        return await say(interaction, "No fight has a usable prog point file (see /debug sync_checkpoints).")
-    want = reports or ctx.cfg.get("prog_register_pulls", 30)
-    scan = scan or ctx.cfg.get("prog_register_scan", 60)
+    char = ({k: char[k] for k in char.keys()} if char is not None       # any character FFLogs knows, registered or not
+            else {"id": None, "name": name.strip(), "world": world.strip(), "fflogs_id": None})
     await interaction.response.defer(ephemeral=True)
     try:
-        result = await apicost.measure_registration(ctx, char, fights, want, scan, ctx.cfg.get("prog_register_kill_pulls", 5))
+        result = await apicost.measure_scan(ctx, char)
     except FFLogsError as e:
         return await say(interaction, f"FFLogs problem: {e}")
     await say(interaction, "\n".join(apicost.lines(result))[:1990])

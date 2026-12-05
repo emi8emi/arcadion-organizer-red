@@ -73,3 +73,175 @@ def test_rank_key_prefers_later_phase_then_lower_percent():
     pulls = [pull(abs_idx=2, pct=10.0), pull(abs_idx=3, pct=90.0), pull(abs_idx=3, pct=40.0), pull(abs_idx=1)]
     best = sorted(pulls, key=prog_map.rank_key, reverse=True)
     assert [(p["lastPhaseAsAbsoluteIndex"], p["fightPercentage"]) for p in best] == [(3, 40.0), (3, 90.0), (2, 10.0), (1, 100.0)]
+
+
+# ---------------------------------------------------------------- the scan (scripted FFLogs)
+
+import re
+
+from bot import prog_scorer
+from conftest import NOW, run_async
+
+
+class ScriptedLogs:
+    """Answers the scan's queries from canned data and records them. Every request costs 1 point."""
+
+    def __init__(self, kills=None, reports=(), fights=None, actors=None, character=True, hidden=False, more=False):
+        self.kills, self.reports = kills or {}, list(reports)
+        self.fights, self.actors = fights or {}, actors or {}
+        self.character, self.hidden, self.more = character, hidden, more
+        self.queries = []
+
+    async def rate_limit(self):
+        return 3600, 0, 3600
+
+    async def query(self, q, v):
+        self.queries.append((q, v))
+        if "encounterRankings" in q:
+            data = {"characterData": {"character": None if not self.character else {
+                "id": 900, "hidden": self.hidden,
+                **{f"e{e}": self.kills.get(int(e), {"totalKills": 0, "ranks": []})
+                   for e in re.findall(r"e(\d+): encounterRankings", q)}}}}
+        elif "recentReports" in q:
+            page = v["page"]
+            chunk = self.reports[(page - 1) * 100: page * 100]
+            data = {"characterData": {"character": {"recentReports": {
+                "has_more_pages": self.more or len(self.reports) > page * 100,
+                "data": [{"code": c, "startTime": t, "zone": None if z is None else {"id": z}} for c, t, z in chunk]}}}}
+        elif "masterData" in q:
+            code = re.search(r'report\(code: "(\w+)"\)', q).group(1)
+            data = {"reportData": {"report": {"masterData": {"actors": self.actors.get(code, [])}}}}
+        else:
+            data = {"reportData": {f"r{j}": (None if self.fights.get(code, []) is None
+                                             else {"fights": self.fights.get(code, [])})
+                                   for j, code in re.findall(r'r(\d+): report\(code: "(\w+)"\)', q)}}
+        if "rateLimitData" in q:
+            data["rateLimitData"] = {"currentRequest": {"application": 1.0, "total": 1.0}}
+        return data
+
+    def asked(self, needle):
+        return [q for q, _ in self.queries if needle in q]
+
+
+ANN = [{"id": 1, "name": "Ann Tank", "server": "Exodus"}, {"id": 5, "name": "Bob Healer", "server": "Exodus"}]
+
+
+def ann(ctx):
+    ctx.db.upsert_player(7, "Ann", now=NOW)
+    return ctx.db.conn.execute(
+        "INSERT INTO characters (discord_id, lodestone_id, name, world, fflogs_id, verified_utc) "
+        "VALUES ('7', 'LANN', 'Ann Tank', 'Exodus', 900, 'x') RETURNING *").fetchone()
+
+
+def fpull(i, enc, abs_idx, pct, players=(1,), kill=False, diff=100):
+    return {"id": i, "encounterID": enc, "difficulty": diff, "kill": kill, "startTime": 0, "endTime": 600000,
+            "lastPhase": abs_idx + 1, "lastPhaseAsAbsoluteIndex": abs_idx, "lastPhaseIsIntermission": False,
+            "fightPercentage": pct, "friendlyPlayers": list(players)}
+
+
+def scan(ctx, logs, **kw):
+    ctx.fflogs = logs
+    return run_async(prog_map.scan_character(ctx, ann(ctx) if "char" not in kw else kw.pop("char"), **kw))
+
+
+def test_cleared_everywhere_reads_no_reports(ctx, tmp_path):
+    t = use_files(ctx, tmp_path, "TEA", "M9S")
+    logs = ScriptedLogs(kills={1062: {"totalKills": 3, "ranks": []}, 101: {"totalKills": 2, "ranks": []}})
+    res = scan(ctx, logs)
+    assert len(logs.queries) == 1 and res.reports_listed == 0
+    tea = ctx.db.progress_of("LANN")[t["TEA"].fight_id]
+    assert (tea["cleared"], tea["kills"], tea["checkpoint_idx"]) == (1, 3, prog_map.clear_idx(t["TEA"]))
+    assert ctx.db.progress_of("LANN")[t["M9S"].fight_id]["cleared"] == 1
+    assert progscore.get_scores(ctx.db, 1, 1075)["confirmed_idx"] == prog_map.clear_idx(t["TEA"])
+    assert ctx.db.character_scan("LANN")["fflogs_id"] == 900
+
+
+def test_uncleared_fight_uses_the_best_pull_the_character_was_in(ctx, tmp_path):
+    t = use_files(ctx, tmp_path, "TEA")
+    logs = ScriptedLogs(reports=[("R1", 3000, 59), ("R2", 2000, 59), ("R3", 1000, 62)],
+                        fights={"R1": [fpull(1, 1075, 4, 30.0, players=(5,))], "R2": [fpull(2, 1075, 2, 50.0)]},
+                        actors={"R1": ANN, "R2": ANN})
+    res = scan(ctx, logs)
+    row = ctx.db.progress_of("LANN")[t["TEA"].fight_id]
+    assert (row["best_report"], row["best_fight_id"], row["checkpoint_idx"], row["cleared"]) == ("R2", 2, 2, 0)
+    assert not any('"R3"' in q for q in logs.asked("fights("))                  # zone 62 is not TEA's
+    assert res.reports_listed == 3 and res.reports_read == 2 and res.points == len(logs.queries)
+    assert ctx.db.character_scan("LANN")["newest_report_start"] == 3000
+
+
+def test_same_name_other_world_does_not_count(ctx, tmp_path):
+    t = use_files(ctx, tmp_path, "TEA")
+    other = [{"id": 1, "name": "Ann Tank", "server": "Cactuar"}]
+    logs = ScriptedLogs(reports=[("R1", 3000, 59), ("R2", 2000, 59)],
+                        fights={"R1": [fpull(1, 1075, 4, 30.0)], "R2": [fpull(2, 1075, 2, 50.0)]},
+                        actors={"R1": other, "R2": ANN})
+    scan(ctx, logs)
+    assert ctx.db.progress_of("LANN")[t["TEA"].fight_id]["best_report"] == "R2"
+
+
+@pytest.mark.parametrize("kw", [{"character": None}, {"hidden": True}])
+def test_unknown_or_hidden_character_stores_nothing(ctx, tmp_path, kw):
+    use_files(ctx, tmp_path, "TEA")
+    res = scan(ctx, ScriptedLogs(**kw))
+    assert res.per_fight == {} and ctx.db.progress_of("LANN") == {}
+
+
+def test_null_report_skipped_zone_null_read(ctx, tmp_path):
+    t = use_files(ctx, tmp_path, "TEA")
+    logs = ScriptedLogs(reports=[("R1", 3000, None), ("R2", 2000, 59)],
+                        fights={"R1": [fpull(1, 1075, 3, 20.0)], "R2": None}, actors={"R1": ANN})
+    scan(ctx, logs)
+    assert ctx.db.progress_of("LANN")[t["TEA"].fight_id]["best_report"] == "R1"
+
+
+def test_incremental_scan_stops_at_last_seen_report(ctx, tmp_path):
+    use_files(ctx, tmp_path, "TEA")
+    ctx.db.save_scan("LANN", 900, 2000.0, NOW)
+    logs = ScriptedLogs(reports=[("R1", 3000, 59), ("R2", 2000, 59), ("R3", 1000, 59)],
+                        fights={"R1": [fpull(1, 1075, 1, 50.0)]}, actors={"R1": ANN})
+    res = scan(ctx, logs, incremental=True)
+    read = " ".join(logs.asked("fights("))
+    assert '"R1"' in read and '"R2"' not in read and '"R3"' not in read and res.reports_listed == 1
+    assert ctx.db.character_scan("LANN")["newest_report_start"] == 3000
+
+
+def test_only_five_pages_are_listed(ctx, tmp_path):
+    use_files(ctx, tmp_path, "TEA")
+    logs = ScriptedLogs(reports=[(f"C{i}", 10000 - i, 62) for i in range(700)])
+    scan(ctx, logs)
+    assert [v["page"] for q, v in logs.queries if "recentReports" in q] == [1, 2, 3, 4, 5]
+
+
+def test_unranked_kill_in_reports_counts_as_cleared(ctx, tmp_path):
+    t = use_files(ctx, tmp_path, "DSR")
+    logs = ScriptedLogs(reports=[("R1", 3000, 59)], fights={"R1": [fpull(4, 1076, 7, 0.0, kill=True)]},
+                        actors={"R1": ANN})
+    scan(ctx, logs)
+    row = ctx.db.progress_of("LANN")[t["DSR"].fight_id]
+    assert (row["cleared"], row["checkpoint_idx"]) == (1, prog_map.clear_idx(t["DSR"]))
+
+
+def test_m12s_door_kills_alone_do_not_clear(ctx, tmp_path):
+    t = use_files(ctx, tmp_path, "M12S")
+    logs = ScriptedLogs(kills={104: {"totalKills": 5, "ranks": []}})
+    scan(ctx, logs)
+    row = ctx.db.progress_of("LANN")[t["M12S"].fight_id]
+    assert (row["cleared"], row["kills"], row["checkpoint_idx"]) == (0, 0, 3)
+
+
+def test_uwu_best_pull_is_scored_from_casts(ctx, tmp_path, monkeypatch):
+    t = use_files(ctx, tmp_path, "UWU")
+    doc = t["UWU"].doc
+    monkeypatch.setattr(prog_scorer, "player_pulls",
+                        lambda client, code, name, enc, server=None: ({"startTime": 0}, [{"id": 3, "startTime": 0,
+                                                                                         "kill": False, "name": "x"}]))
+
+    def score_pull(client, code, meta, f, d):
+        pt = next(p for p in d["points"] if p["idx"] == 18)
+        return {"highest": {"idx": 18, "phase": pt["phase"], "name": pt["name"], "t": 1.0},
+                "reached": [{"idx": i} for i in range(19)]}
+    monkeypatch.setattr(prog_scorer, "score_pull", score_pull)
+    logs = ScriptedLogs(reports=[("R1", 3000, 59)], fights={"R1": [fpull(3, 1074, 4, 10.0)]}, actors={"R1": ANN})
+    scan(ctx, logs)
+    assert ctx.db.progress_of("LANN")[t["UWU"].fight_id]["checkpoint_idx"] == 18
+    assert progscore.get_scores(ctx.db, 1, doc["encounter_id"])["confirmed_idx"] == 18

@@ -184,12 +184,9 @@ class DebugGroup(app_commands.Group):
         await handlers.debug_score(self.ctx, interaction, member, mode.value, count, character, reset, content, hours)
 
     @app_commands.command(name="apicost", description="Testing: what registering this character costs in FFLogs API points")
-    @app_commands.describe(name="Character name, as registered with the bot", world="Their world (server)",
-                           reports="Furthest pulls to read per fight (default: the setting)",
-                           scan="Newest reports to list (default: the setting, at most 100)")
-    async def apicost(self, interaction: discord.Interaction, name: str, world: str,
-                      reports: Optional[int] = None, scan: Optional[int] = None):
-        await handlers.debug_apicost(self.ctx, interaction, name, world, reports, scan)
+    @app_commands.describe(name="Character name", world="Their world (server)")
+    async def apicost(self, interaction: discord.Interaction, name: str, world: str):
+        await handlers.debug_apicost(self.ctx, interaction, name, world)
 
     @app_commands.command(name="apilist", description="Testing: FFLogs API points to list a character's newest reports with their pulls")
     @app_commands.describe(name="Character name", world="Their world (server)",
