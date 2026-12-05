@@ -125,9 +125,13 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   FFLogs prog map: `✅ FFLogs` (FFLogs shows the selected checkpoint or further), `⚠ FFLogs N below` (FFLogs shows N
   checkpoints less), `⏳ FFLogs check queued`, `FFLogs: no logs` (scanned, nothing of this fight), `FFLogs: not
   checked` (a character, but no finished scan) or `no character`. The
-  overview counts the FFLogs checks still queued for the event's players. The slot editor's player picker and
-  filter name prog points (`P2 Nails`) instead of numbers. Buttons open **Edit parties**
+  overview counts the FFLogs checks still queued for the event's players. Buttons open **Edit parties**
   (the slot editor, even when the slot has no party), **Dashboard**, **Helpers** and **Edit event**.
+* **The slot editor** (Edit parties / Edit composition) shows each party's members with their role emoji, prog point by
+  name and the same FFLogs mark as the hub, and the standby pool best prog first. Its dropdowns carry the seat's role
+  emoji and a second line with prog, roles and FFLogs. Swapping or adding lists the players who can play the open seat
+  first ("can play Regen healer"). It opens on *Add a player* only when a party is short, else on *Swap*. A text too
+  long for one message moves into embeds. Every pick names prog points (`P2 Nails`), never their numbers.
 * **Change notices**: a player taken out of a party is DMed first (with the *Why was I swapped?* button); if their DMs are closed the notice goes to the parties channel instead, and the organizer is told which players that happened to.
 * **Request help**: every party message has a 🚩 *Request help* button (players in the party and organizers). It asks for
   an optional note, flags the party (🚩 line on the party message, a line in `/run hub`, an urgent issue on the

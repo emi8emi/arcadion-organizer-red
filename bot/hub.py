@@ -14,7 +14,8 @@ from . import dashboard, handlers, helper_panel, run_edit, slot_editor, support
 from .config import ROLES, ROLE_SHORT, role_label
 from .db import split_roles
 from .heatmap import estimate_parties
-from .services import checkpoint_label, checkpoint_name, clip_message, day_label, day_state, day_summary_lines, role_icons
+from .services import (checkpoint_label, checkpoint_name, clip_message, day_label, day_state, day_summary_lines,
+                       fflogs_mark, role_icons, split_for_embeds)
 
 log = logging.getLogger("raidbot")
 
@@ -102,20 +103,6 @@ def fflogs_queue_lines(ctx, run):
     ids = sorted({r["discord_id"] for r in ctx.db.tick_rows(run["id"])})
     n = sum(ctx.db.fflogs_checks_queued(run["fight_id"], ids).values())
     return [f"⏳ {n} FFLogs check(s) queued for this event's players."] if n else []
-
-
-def fflogs_mark(selected, state, queued):
-    """The sign-up list's FFLogs note for one player. `state` is DB.fflogs_state_of_players' entry (None: no
-    character linked)."""
-    if queued:
-        return " · ⏳ FFLogs check queued"
-    if state is None:
-        return " · no character"
-    if state["idx"] is None:
-        return " · FFLogs: no logs" if state["scanned"] else " · FFLogs: not checked"
-    if selected is None:
-        return ""
-    return " · ✅ FFLogs" if state["idx"] >= selected else f" · ⚠ FFLogs {selected - state['idx']} below"
 
 
 def overview_text(ctx, run, day, rows, slot_id=None):
@@ -208,28 +195,6 @@ def signup_pages(ctx, run, row, role=None, room=SIGNUP_ROOM):
 def signup_text(ctx, run, row, room=SIGNUP_ROOM):
     """The first page of signup_pages, with every role."""
     return signup_pages(ctx, run, row, room=room)[0]
-
-
-def split_for_embeds(text):
-    """(content, [embed texts]): a text too long for one message keeps its first line as the message and the rest
-    goes into embeds (up to 4096 characters each, 6000 in all), cut at line breaks."""
-    if len(text) <= 1990:
-        return text, []
-    first, rest = text.split("\n", 1)
-    chunks, cur = [], ""
-    for line in rest.splitlines():
-        if cur and len(cur) + len(line) + 1 > 4000:
-            chunks.append(cur)
-            cur = ""
-        cur += ("\n" if cur else "") + line
-    chunks.append(cur)
-    out, total = [], 0
-    for c in chunks:
-        if total + len(c) > 5900:
-            break
-        out.append(c)
-        total += len(c)
-    return clip_message(first), out
 
 
 # ---------------------------------------------------------------- the view
