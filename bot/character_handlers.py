@@ -88,7 +88,7 @@ async def character_remove(ctx, interaction, character_id):
     char = ch.get_character(ctx.db, interaction.user.id, character_id)
     if char is None:
         return await say(interaction, "You have no such character.")
-    ch.delete_character(ctx.db, interaction.user.id, character_id)
+    ch.delete_character(ctx.db, interaction.user.id, character_id, now=ctx.now())
     await say(interaction, f"Removed **{ch.label(char)}**.")
 
 

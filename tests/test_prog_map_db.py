@@ -1,0 +1,96 @@
+"""Storage of the FFLogs prog map: per-character progress keyed by Lodestone id, cached after an unlink."""
+from datetime import timedelta
+
+from bot import characters as ch
+from conftest import NOW
+
+FIGHT = 1                                                    # the fixture database's UWU
+
+
+def add_char(ctx, uid, lodestone):
+    ctx.db.upsert_player(uid, f"P{uid}", now=NOW)
+    return ctx.db.conn.execute(
+        "INSERT INTO characters (discord_id, lodestone_id, name, world, verified_utc) VALUES (?, ?, ?, 'Exodus', 'x') "
+        "RETURNING id", (str(uid), lodestone, f"Char {lodestone}")).fetchone()["id"]
+
+
+def row(**kw):
+    base = {"kills": 0, "cleared": 0, "best_report": None, "best_fight_id": None, "best_encounter": None,
+            "best_phase": None, "best_phase_abs": None, "best_intermission": None, "best_boss_pct": None,
+            "best_at_utc": None, "checkpoint_idx": None}
+    return {**base, **kw}
+
+
+def test_progress_only_goes_up(ctx):
+    db = ctx.db
+    db.upsert_progress("L1", FIGHT, row(best_phase_abs=3, best_boss_pct=40.0, best_report="A", kills=7,
+                                        checkpoint_idx=5, cleared=1), NOW)
+    db.upsert_progress("L1", FIGHT, row(best_phase_abs=2, best_boss_pct=10.0, best_report="B", kills=3,
+                                        checkpoint_idx=4, cleared=0), NOW)
+    r = db.progress_of("L1")[FIGHT]
+    assert (r["best_phase_abs"], r["best_boss_pct"], r["best_report"]) == (3, 40.0, "A")
+    assert (r["kills"], r["checkpoint_idx"], r["cleared"]) == (7, 5, 1)
+    db.upsert_progress("L1", FIGHT, row(best_phase_abs=3, best_boss_pct=20.0, best_report="C"), NOW)
+    r = db.progress_of("L1")[FIGHT]
+    assert (r["best_phase_abs"], r["best_boss_pct"], r["best_report"]) == (3, 20.0, "C")
+
+
+def test_a_partial_row_leaves_the_other_fields(ctx):
+    ctx.db.upsert_progress("L1", FIGHT, row(best_phase_abs=3, best_boss_pct=40.0, kills=2), NOW)
+    ctx.db.upsert_progress("L1", FIGHT, {"checkpoint_idx": 6}, NOW)
+    r = ctx.db.progress_of("L1")[FIGHT]
+    assert (r["best_phase_abs"], r["kills"], r["checkpoint_idx"]) == (3, 2, 6)
+
+
+def test_player_reach_uses_only_linked_characters(ctx):
+    a, b = add_char(ctx, 7, "LA"), add_char(ctx, 7, "LB")
+    ctx.db.upsert_progress("LA", FIGHT, row(cleared=1, kills=4, checkpoint_idx=20), NOW)
+    ctx.db.upsert_progress("LB", FIGHT, row(best_phase_abs=2, best_boss_pct=50.0, checkpoint_idx=9), NOW)
+    assert ctx.db.player_reach(7)[FIGHT]["cleared"] == 1
+    assert ch.delete_character(ctx.db, 7, a, now=NOW)
+    reach = ctx.db.player_reach(7)[FIGHT]
+    assert (reach["cleared"], reach["checkpoint_idx"]) == (0, 9)
+    assert ctx.db.progress_of("LA")[FIGHT]["cleared"] == 1                 # cached, just not the player's any more
+    assert ctx.db.player_reach(8) == {}
+
+
+def test_unlinking_marks_the_scan_only_when_no_link_is_left(ctx):
+    a = add_char(ctx, 7, "LA")
+    ctx.db.save_scan("LA", 900, 1000.0, NOW)
+    assert ctx.db.character_scan("LA")["unlinked_utc"] is None
+    ch.delete_character(ctx.db, 7, a, now=NOW)
+    assert ctx.db.character_scan("LA")["unlinked_utc"] is not None
+    assert ctx.db.mark_unlinked_if_orphaned("nobody", NOW) is False
+
+
+def test_purge_removes_only_old_unlinked_rows(ctx):
+    for lid, days in (("OLD", 31), ("NEW", 29)):
+        ctx.db.save_scan(lid, None, None, NOW)
+        ctx.db.upsert_progress(lid, FIGHT, row(kills=1), NOW)
+        add = add_char(ctx, 50 + days, lid)
+        ch.delete_character(ctx.db, 50 + days, add, now=NOW - timedelta(days=days))
+    add_char(ctx, 9, "LINKED")
+    ctx.db.save_scan("LINKED", None, None, NOW)
+    ctx.db.upsert_progress("LINKED", FIGHT, row(kills=1), NOW)
+    assert ctx.db.purge_unlinked_progress(NOW - timedelta(days=30)) == 1
+    assert ctx.db.character_scan("OLD") is None and ctx.db.progress_of("OLD") == {}
+    assert ctx.db.progress_of("NEW") and ctx.db.progress_of("LINKED")
+
+
+def test_relink_clears_unlinked(ctx):
+    a = add_char(ctx, 7, "LA")
+    ctx.db.save_scan("LA", None, None, NOW)
+    ch.delete_character(ctx.db, 7, a, now=NOW)
+    assert ctx.db.relink_scan("LA") is True
+    assert ctx.db.character_scan("LA")["unlinked_utc"] is None
+    assert ctx.db.relink_scan("unknown") is False
+
+
+def test_characters_due_refresh(ctx):
+    old, fresh, queued, never = (add_char(ctx, i, f"L{i}") for i in (1, 2, 3, 4))
+    ctx.db.save_scan("L1", None, None, NOW - timedelta(days=8))
+    ctx.db.save_scan("L2", None, None, NOW - timedelta(days=1))
+    ctx.db.save_scan("L3", None, None, NOW - timedelta(days=8))
+    ctx.db.enqueue_prog_job(queued, "refresh", NOW, NOW)
+    due = {r["id"] for r in ctx.db.characters_due_refresh(NOW - timedelta(days=7))}
+    assert due == {old, never}

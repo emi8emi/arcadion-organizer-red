@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 17
+REQUIRED_SCHEMA_VERSION = 18
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -940,6 +940,106 @@ class DB:
             """SELECT c.* FROM characters c WHERE NOT EXISTS (SELECT 1 FROM prog_scores s WHERE s.character_id = c.id
                  AND s.encounter = ?) AND NOT EXISTS (SELECT 1 FROM prog_jobs j WHERE j.character_id = c.id
                  AND j.reason = 'register' AND j.status = 'queued')""", (encounter,)).fetchall()
+
+    # ------------------------------------------------------------ FFLogs prog map (keyed by Lodestone id)
+
+    BEST_FIELDS = ("best_report", "best_fight_id", "best_encounter", "best_phase", "best_phase_abs",
+                   "best_intermission", "best_boss_pct", "best_at_utc")
+
+    def progress_of(self, lodestone_id):
+        rows = self.conn.execute("SELECT * FROM character_progress WHERE lodestone_id = ?", (lodestone_id,)).fetchall()
+        return {r["fight_id"]: r for r in rows}
+
+    def upsert_progress(self, lodestone_id, fight_id, row, now):
+        """Merge `row` into the stored progress; nothing ever goes down. Missing keys leave their field alone.
+        The best pull (`best_*`) is replaced as a whole by a later phase, or the same phase at a lower boss %."""
+        old = self.progress_of(lodestone_id).get(fight_id)
+        cur = {k: old[k] for k in old.keys()} if old else {"kills": 0, "cleared": 0}
+        for key in ("kills", "cleared", "checkpoint_idx"):
+            if row.get(key) is not None:
+                cur[key] = max(row[key], cur.get(key) if cur.get(key) is not None else row[key])
+
+        def rank(r):
+            return (r.get("best_phase_abs"), -(100.0 if r.get("best_boss_pct") is None else r["best_boss_pct"]))
+        if row.get("best_phase_abs") is not None and (cur.get("best_phase_abs") is None or rank(row) > rank(cur)):
+            cur.update({k: row.get(k) for k in self.BEST_FIELDS})
+        cols = ("kills", "cleared", *self.BEST_FIELDS, "checkpoint_idx")
+        with self.conn:
+            self.conn.execute(
+                f"INSERT INTO character_progress (lodestone_id, fight_id, {', '.join(cols)}, checked_utc) "
+                f"VALUES (?, ?, {', '.join('?' for _ in cols)}, ?) ON CONFLICT (lodestone_id, fight_id) DO UPDATE SET "
+                + ", ".join(f"{c} = EXCLUDED.{c}" for c in (*cols, "checked_utc")),
+                (lodestone_id, fight_id, *(cur.get(c) for c in cols), iso(now)))
+
+    def player_reach(self, discord_id):
+        """{fight_id: progress row}: the best row per fight over the characters the player has linked now."""
+        rows = self.conn.execute(
+            "SELECT p.* FROM character_progress p JOIN characters c ON c.lodestone_id = p.lodestone_id "
+            "WHERE c.discord_id = ?", (str(discord_id),)).fetchall()
+        best = {}
+
+        def key(r):
+            return (r["cleared"], -1 if r["checkpoint_idx"] is None else r["checkpoint_idx"],
+                    -1 if r["best_phase_abs"] is None else r["best_phase_abs"],
+                    -(100.0 if r["best_boss_pct"] is None else r["best_boss_pct"]))
+        for r in rows:
+            if r["fight_id"] not in best or key(r) > key(best[r["fight_id"]]):
+                best[r["fight_id"]] = r
+        return best
+
+    def character_scan(self, lodestone_id):
+        return self.conn.execute("SELECT * FROM character_scans WHERE lodestone_id = ?", (lodestone_id,)).fetchone()
+
+    def save_scan(self, lodestone_id, fflogs_id, newest_report_start, now):
+        """Record a finished scan. The newest report seen only moves forward; the character is linked again."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO character_scans (lodestone_id, fflogs_id, scanned_utc, newest_report_start) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT (lodestone_id) DO UPDATE SET "
+                "fflogs_id = COALESCE(EXCLUDED.fflogs_id, character_scans.fflogs_id), scanned_utc = EXCLUDED.scanned_utc, "
+                "newest_report_start = GREATEST(EXCLUDED.newest_report_start, character_scans.newest_report_start), "
+                "unlinked_utc = NULL", (lodestone_id, fflogs_id, iso(now), newest_report_start))
+
+    def mark_unlinked_if_orphaned(self, lodestone_id, now):
+        """No player has this character any more: start its cache clock. Returns True when it was marked."""
+        if self.conn.execute("SELECT 1 FROM characters WHERE lodestone_id = ?", (lodestone_id,)).fetchone():
+            return False
+        if not (self.character_scan(lodestone_id) or self.progress_of(lodestone_id)):
+            return False
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO character_scans (lodestone_id, scanned_utc, unlinked_utc) VALUES (?, ?, ?) "
+                "ON CONFLICT (lodestone_id) DO UPDATE SET unlinked_utc = EXCLUDED.unlinked_utc",
+                (lodestone_id, iso(now), iso(now)))
+        return True
+
+    def relink_scan(self, lodestone_id):
+        """The character is linked again. Returns False when nothing is cached for it."""
+        if self.character_scan(lodestone_id) is None:
+            return False
+        with self.conn:
+            self.conn.execute("UPDATE character_scans SET unlinked_utc = NULL WHERE lodestone_id = ?", (lodestone_id,))
+        return True
+
+    def purge_unlinked_progress(self, cutoff):
+        """Forget characters unlinked before `cutoff`. Returns how many characters were forgotten."""
+        gone = [r["lodestone_id"] for r in self.conn.execute(
+            "SELECT lodestone_id FROM character_scans WHERE unlinked_utc IS NOT NULL AND unlinked_utc < ? "
+            "AND NOT EXISTS (SELECT 1 FROM characters c WHERE c.lodestone_id = character_scans.lodestone_id)",
+            (iso(cutoff),)).fetchall()]
+        with self.conn:
+            for lid in gone:
+                self.conn.execute("DELETE FROM character_progress WHERE lodestone_id = ?", (lid,))
+                self.conn.execute("DELETE FROM character_scans WHERE lodestone_id = ?", (lid,))
+        return len(gone)
+
+    def characters_due_refresh(self, cutoff):
+        """Linked characters not scanned since `cutoff` (or never), with no lookup already waiting."""
+        return self.conn.execute(
+            "SELECT c.* FROM characters c LEFT JOIN character_scans s ON s.lodestone_id = c.lodestone_id "
+            "WHERE (s.scanned_utc IS NULL OR s.scanned_utc < ?) AND NOT EXISTS (SELECT 1 FROM prog_jobs j "
+            "WHERE j.character_id = c.id AND j.reason IN ('register', 'refresh') AND j.status = 'queued') ORDER BY c.id",
+            (iso(cutoff),)).fetchall()
 
     # ------------------------------------------------------------ service status (FFLogs)
 
