@@ -753,19 +753,20 @@ async def feedback_summary(ctx, interaction):
         await interaction.followup.send(msg, ephemeral=True)
 
 
-async def debug_apicost(ctx, interaction, member, reports=None, scan=None):
-    """Organizers: what registering this player's character costs in FFLogs API points (for every fight with a prog
-    point file). It rescans from scratch and stores the result like a real registration."""
+async def debug_apicost(ctx, interaction, name, world, reports=None, scan=None):
+    """Organizers: what registering this character (name + world, already registered with the bot) costs in FFLogs
+    API points (for every fight with a prog point file). It rescans from scratch and stores the result like a real registration."""
     if not await require_organizer(ctx, interaction):
         return
     if ctx.fflogs is None:
         return await say(interaction, "FFLogs is not configured (fflogs_client_id / fflogs_client_secret).")
     from . import apicost
     from .prog_queue import scoreable_fights
-    chars = ch.list_characters(ctx.db, member.id)
-    if len(chars) != 1:
-        return await say(interaction, f"{member.display_name} needs exactly one verified character for this "
-                                      f"(they have {len(chars)}).")
+    char = ctx.db.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
+                               (name.strip(), world.strip())).fetchone()
+    if char is None:
+        return await say(interaction, f"No registered character called {name.strip()} on {world.strip()}. "
+                                      "It has to be verified with the bot first.")
     fights = scoreable_fights(ctx)
     if not fights:
         return await say(interaction, "No fight has a usable prog point file (see /debug sync_checkpoints).")
@@ -773,7 +774,7 @@ async def debug_apicost(ctx, interaction, member, reports=None, scan=None):
     scan = scan or ctx.cfg.get("prog_register_scan", 100)
     await interaction.response.defer(ephemeral=True)
     try:
-        result = await apicost.measure_registration(ctx, chars[0], fights, want, scan)
+        result = await apicost.measure_registration(ctx, char, fights, want, scan)
     except FFLogsError as e:
         return await say(interaction, f"FFLogs problem: {e}")
     await say(interaction, "\n".join(apicost.lines(result))[:1990])

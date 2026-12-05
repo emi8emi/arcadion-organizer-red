@@ -117,3 +117,17 @@ def test_an_archived_report_is_skipped_not_retried_forever(ctx, monkeypatch):
             raise FFLogsError("down")
         monkeypatch.setattr(prog_scorer, "score_player_async", boom)
         run_async(progscore.score_character(ctx, char, doc, codes=["A", "B"]))
+
+
+def test_apicost_command_finds_the_character_by_name_and_world(ctx, scorer):
+    from bot import handlers
+    from conftest import organizer
+    synced(ctx)
+    ctx.fflogs = Metered(NOW)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    it = organizer()
+    run_async(handlers.debug_apicost(ctx, it, "Nobody Here", "Exodus"))
+    assert "No registered character" in it.text
+    it = organizer()
+    run_async(handlers.debug_apicost(ctx, it, "ann tank", "exodus"))
+    assert "FFLogs cost of one registration" in it.text

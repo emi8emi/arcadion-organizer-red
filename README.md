@@ -352,7 +352,7 @@ the database for pair-compatibility work later, but nobody is asked for them and
     registrations is spread out. Reached prog never changes the selected prog: the selection stays the player's max and is
     only lowered by the demotion rule. The solver export carries the reached checkpoint as `players[].scores.verified_prog`
     (null if unknown); the solver ignores it for now, and it is not part of the draft fingerprint.
-  * **`/debug apicost <player>`** (organizers, FFLogs configured): re-scans that player's single verified character from
+  * **`/debug apicost <name> <world>`** (organizers, FFLogs configured): re-scans that registered character from
     scratch like a registration and reports the API points spent per request kind (from FFLogs' own `rateLimitData`),
     reports looked at and pulls scored per fight, and how many registrations fit in the hourly budget. It overwrites the
     character's stored scores with the fresh result. Run it on a few players (and when nothing else uses the same API
