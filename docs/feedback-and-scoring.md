@@ -18,7 +18,7 @@ the database for pair-compatibility work later, but nobody is asked for them and
 `export_votes` is true.)
 
 * **Who can answer:** players in the same confirmed party of a slot that has ended, until the party's thread is
-  deleted (`thread_cleanup_days` after the end, default 2), or within `vote_window_hours` after the end when threads
+  deleted (`thread_cleanup_days` after the end, default 2, or earlier with `/debug cleanup`), or within `vote_window_hours` after the end when threads
   are kept (`thread_cleanup_days` 0). Press "Rate party N" in the party's thread (the button id is unchanged), or use `/rate` if that message is lost.
 * **How:** an ephemeral message "Did the party meet your expectations?" with **Yes, it did** (one tap) and **Not quite…**, a form: who (any member, yourself included), why (not ready / didn't know the fight, tired or not focused,
   late, left early or no-show, needed more helpers, caused a lot of early wipes, something else) and optional details.

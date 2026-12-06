@@ -59,24 +59,36 @@ def run_cleanup_days(db, cfg, run_id):
     return cleanup_days(db, cfg, run["guild_id"]) if run else 0
 
 
+def thread_gone(row):
+    """When the party's thread was deleted (cleanup or /debug cleanup), or None. Rows without the column: None."""
+    gone = row["thread_gone_utc"] if "thread_gone_utc" in row.keys() else None
+    return parse_iso(gone) if gone else None
+
+
 def window_closes(row, cfg, days=0):
-    """Ratings close when the party's thread is deleted (`days` after the party ended), or `vote_window_hours`
-    after it when threads are kept (days = 0)."""
+    """Ratings close when the party's thread is deleted (`days` after the party ended, or earlier if it was deleted
+    early), or `vote_window_hours` after it when threads are kept (days = 0)."""
     if days:
-        return party_end(row) + timedelta(days=days)
-    return party_end(row) + timedelta(hours=cfg["vote_window_hours"])
+        closes = party_end(row) + timedelta(days=days)
+    else:
+        closes = party_end(row) + timedelta(hours=cfg["vote_window_hours"])
+    gone = thread_gone(row)
+    return min(closes, gone) if gone else closes
 
 
 def rating_open(row, cfg, now, days=0):
     """The party has ended and the rating window after it is still open."""
-    return party_end(row) <= now <= window_closes(row, cfg, days)
+    gone = thread_gone(row)
+    return party_end(row) <= now <= window_closes(row, cfg, days) and not (gone and now >= gone)
 
 
 def time_reason(row, cfg, now, days=0):
     """Why ratings are closed for this party right now, or '' when they are open."""
     if now < party_end(row):
         return "That party has not ended yet. Ratings open when it does."
-    if now > window_closes(row, cfg, days):
+    if now > window_closes(row, cfg, days) or (thread_gone(row) and now >= thread_gone(row)):
+        if thread_gone(row):
+            return "The rating window closed when the party's thread was deleted."
         if days:
             return f"The rating window closed when the party's thread was deleted, {days} days after the party ended."
         return f"The rating window closed {cfg['vote_window_hours']} hours after the slot ended."

@@ -1364,14 +1364,16 @@ class DB:
     def party(self, party_id):
         """A party row joined with its slot (start, minutes, actual_minutes, key)."""
         return self.conn.execute(
-            """SELECT p.*, s.slot_key, s.start_utc, s.minutes, s.actual_minutes, s.thread_id AS slot_thread_id
+            """SELECT p.*, s.slot_key, s.start_utc, s.minutes, s.actual_minutes, s.thread_id AS slot_thread_id,
+                      COALESCE(p.thread_deleted_utc, CASE WHEN p.thread_id IS NULL THEN s.thread_deleted_utc END) AS thread_gone_utc
                FROM parties p JOIN slots s ON s.id = p.slot_id WHERE p.id = ?""", (party_id,)).fetchone()
 
     def member_parties(self, discord_id):
         """Every approved party the player is in, newest first (all runs), joined with its slot."""
         return self.conn.execute(
             """SELECT p.id AS party_id, p.run_id, p.party_index, p.status, s.id AS slot_id, s.slot_key,
-                      s.start_utc, s.minutes, s.actual_minutes, p.ended_utc
+                      s.start_utc, s.minutes, s.actual_minutes, p.ended_utc,
+                      COALESCE(p.thread_deleted_utc, CASE WHEN p.thread_id IS NULL THEN s.thread_deleted_utc END) AS thread_gone_utc
                FROM party_members m JOIN parties p ON p.id = m.party_id JOIN slots s ON s.id = p.slot_id
                WHERE m.discord_id = ? AND p.status IN ('confirmed', 'done') ORDER BY s.start_utc DESC, p.id""",
             (str(discord_id),)).fetchall()

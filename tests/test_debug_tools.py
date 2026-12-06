@@ -91,3 +91,18 @@ def test_the_debug_commands_answer_organizers_only(ctx, make_run, clock):
     it = organizer()
     run_async(handlers.debug_cleanup(ctx, it, D2))
     assert "Deleted 0 thread" in it.text
+
+
+def test_ratings_close_when_the_thread_is_deleted_early(ctx, make_run, clock):
+    from bot.votes import check_rater, rateable_parties
+    run, ids = two_parties(ctx, make_run)
+    attach(ctx, Channel())
+    approve(ctx)
+    p1, p2 = ctx.db.parties(run["id"])
+    clock["now"] = slot_end(ctx.db.party(p1["id"]))
+    voter = str(ids[0][0])
+    assert [p["party_id"] for p in rateable_parties(ctx, voter)] == [p1["id"]]
+    run_async(debug_tools.cleanup_now(ctx, run, D2))
+    assert rateable_parties(ctx, voter) == []
+    _, why = check_rater(ctx.db, ctx.cfg, clock["now"], voter, p1["id"])
+    assert "thread was deleted" in why
