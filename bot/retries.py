@@ -11,6 +11,8 @@ again when the last one there worked. `/settings retry` runs a server's actions 
 """
 import json
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import timedelta
 
 import discord
@@ -21,6 +23,18 @@ from .services import find_channel, server_setting
 log = logging.getLogger("raidbot")
 
 RUNNERS = {}            # kind -> async (ctx, payload) -> True | None | False
+_COVERED = ContextVar("retries_covered", default=False)
+
+
+@contextmanager
+def covered():
+    """Inside this, refusals are not stored: the caller retries the whole thing itself (posting a day re-asks for
+    confirmations; the reminder loop tries again every minute). Storing them too would ping players twice."""
+    token = _COVERED.set(True)
+    try:
+        yield
+    finally:
+        _COVERED.reset(token)
 
 
 def runner(kind):
@@ -35,10 +49,13 @@ def payload_of(row):
 
 
 def _merge(old, new):
-    """Lists are joined (members to add or remove collect over several failures); anything else is replaced."""
+    """Lists are joined (members to add or remove collect over several failures); None next to a list stays None
+    (a confirmation request for everyone pending covers any list); anything else is replaced."""
     out = dict(old)
     for k, v in new.items():
-        if isinstance(v, list) and isinstance(out.get(k), list):
+        if (v is None and isinstance(out.get(k), list)) or (isinstance(v, list) and k in out and out[k] is None):
+            out[k] = None
+        elif isinstance(v, list) and isinstance(out.get(k), list):
             out[k] = out[k] + [x for x in v if x not in out[k]]
         else:
             out[k] = v
@@ -64,7 +81,8 @@ async def add(ctx, kind, key, *, guild_id, channel_id, what, payload=None, error
     merged = _merge(payload_of(old), payload or {}) if old else (payload or {})
     new = db.add_retry(kind, key, guild_id, channel_id, what, json.dumps(merged, sort_keys=True),
                        str(error or "")[:300] or None, now, now + _wait(ctx))
-    if new:
+    moved = old is not None and str(old["channel_id"]) != str(channel_id)      # e.g. the panel channel was changed
+    if new or moved:
         log.warning("missing permission in channel %s of server %s: could not %s; retrying every %s minutes",
                     channel_id, guild_id, what, ctx.cfg.get("retry_minutes", 10))
         if db.retries_in(guild_id, channel_id) == 1:
@@ -78,7 +96,8 @@ async def add_if_forbidden(ctx, error, kind, key, **kw):
     """`add()` when `error` is a missing permission. Returns True when the action will be retried."""
     if not isinstance(error, discord.Forbidden):
         return False
-    await add(ctx, kind, key, error=error, **kw)
+    if not _COVERED.get():
+        await add(ctx, kind, key, error=error, **kw)
     return True
 
 
@@ -89,6 +108,9 @@ async def run_due(ctx, guild_id=None, force=False):
     db, now = ctx.db, ctx.now()
     done, failing, worked = [], [], set()
     for row in db.retries_due(now, guild_id, force):
+        row = db.retry_by_id(row["id"])                  # an earlier action of this pass may have done or bumped it
+        if row is None:
+            continue
         if now - parse_iso(row["created_utc"]) > timedelta(days=ctx.cfg.get("retry_days", 7)):
             log.warning("giving up on '%s' in channel %s of server %s after %s attempts",
                         row["what"], row["channel_id"], row["guild_id"], row["attempts"])

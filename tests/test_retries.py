@@ -262,3 +262,85 @@ def test_refused_thread_changes_from_the_slot_editor_are_made_later(ctx, make_ru
     done, failing = run_async(retries.run_due(ctx))
     assert len(done) == 2 and not failing
     assert thread.removed == [8] and "A Caster seat is open" in thread.sent[-1]["content"]
+
+
+# ---------------------------------------------------------------- review fixes
+
+def test_parties_posted_late_ping_each_player_once(ctx, make_run, clock, monkeypatch):
+    from bot.confirm_views import ConfirmView
+    from test_approve import FakeParties, FakeThread, approve, attach, party_posts, setup_day
+    run, ids = setup_day(ctx, make_run)
+    chan = FakeParties()
+    attach(ctx, chan)
+    state, real = {"blocked": True}, FakeThread.send
+
+    async def send(self, *a, **kw):
+        if state["blocked"]:
+            raise forbidden()
+        return await real(self, *a, **kw)
+    monkeypatch.setattr(FakeThread, "send", send)
+    approve(ctx)
+    assert [r["kind"] for r in ctx.db.retries_of(100)] == ["post_day"]   # the prompt is part of posting the day
+    state["blocked"] = False
+    clock["now"] += timedelta(minutes=10)
+    run_async(retries.run_due(ctx))
+    t = chan.threads[7000]
+    assert len(party_posts(t)) == 1 and len([m for m in t.sent if isinstance(m.get("view"), ConfirmView)]) == 1
+
+
+def test_a_refused_starts_soon_reminder_stores_nothing(ctx, make_run, clock):
+    from datetime import datetime, timezone
+    from bot.confirmations import send_confirmation_reminders
+    from test_party_edit import two_parties
+    run, slot, (a, b), thread, chan = two_parties(ctx, make_run)
+    blockable(thread, "send")
+    clock["now"] = datetime(2026, 11, 2, 21, 0, tzinfo=timezone.utc)      # an hour before the slot
+    run_async(send_confirmation_reminders(ctx))
+    assert ctx.db.retries_of(100) == []                                   # the reminder loop retries it itself
+
+
+def test_parties_of_slots_that_are_over_are_not_posted_late(ctx, make_run, clock):
+    from datetime import datetime, timezone
+    from test_approve import FakeParties, approve, attach, setup_day
+    run, ids = setup_day(ctx, make_run)
+    chan = FakeParties()
+    attach(ctx, chan)
+    gate = blockable(chan, "create_thread")
+    clock["now"] = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
+    approve(ctx)
+    gate["blocked"] = False
+    clock["now"] = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)      # the slot was on the 2nd
+    assert run_async(retries.run_due(ctx)) == ([], [])
+    assert chan.threads == {} and ctx.db.retries_of(100) == []
+
+
+def test_a_party_message_whose_thread_is_gone_is_dropped(ctx, make_run, clock):
+    from bot import parties
+    from test_party_edit import two_parties
+    run, slot, (a, b), thread, chan = two_parties(ctx, make_run)
+
+    def get_partial_message(mid):
+        class M:
+            async def edit(self, **kw):
+                raise forbidden()
+        return M()
+    thread.get_partial_message = get_partial_message
+    run_async(parties.refresh_party_message(ctx, a))
+    del chan.threads[thread.id]                                           # deleted by hand meanwhile
+    clock["now"] += timedelta(minutes=10)
+    assert run_async(retries.run_due(ctx)) == ([], []) and ctx.db.retries_of(100) == []
+
+
+def test_a_retry_refused_again_in_another_channel_moves_there(ctx, clock):
+    s = server(ctx)
+    add(ctx, 1, channel=PARTIES)
+    add(ctx, 1, channel=OTHER)
+    assert ctx.db.retries_of(G)[0]["channel_id"] == str(OTHER)
+    assert len(s.chans[REMIND].sent) == 2 and f"<#{OTHER}>" in s.chans[REMIND].sent[-1]
+
+
+def test_everyone_pending_stays_everyone_when_merged(ctx, clock):
+    server(ctx)
+    add(ctx, 1, payload={"ping": None})
+    add(ctx, 1, payload={"ping": ["5"]})
+    assert retries.payload_of(ctx.db.retries_of(G)[0])["ping"] is None

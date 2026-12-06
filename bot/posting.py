@@ -59,7 +59,7 @@ async def party_thread(ctx, run, slot, party, channel):
     return thread
 
 
-async def post_day_parties(ctx, run, day, channel):
+async def post_day_parties(ctx, run, day, channel, skip_ended=False):
     """Create one thread per approved party of the day and post its message there, then ask its members to confirm.
     Returns (parties posted, errors).
 
@@ -69,8 +69,9 @@ async def post_day_parties(ctx, run, day, channel):
     posted, errors, refused = 0, [], False
     for slot, parties in ctx.db.approved_slots(run["id"], day):
         todo = [(p, m) for p, m in parties if not p["message_id"]]
-        if not todo:
+        if not todo or (skip_ended and slot_end(slot) <= ctx.now()):
             continue
+        slot_refused = False
         for party, members in todo:
             where = f"{slot['slot_key']} party {party['party_index'] + 1}"
             try:
@@ -78,7 +79,7 @@ async def post_day_parties(ctx, run, day, channel):
             except Exception as e:
                 log.exception("could not create the thread for %s", where)
                 errors.append(f"{where}: {e}")
-                refused = refused or isinstance(e, discord.Forbidden)
+                slot_refused = slot_refused or isinstance(e, discord.Forbidden)
                 continue
             try:
                 msg = await thread.send(party_message(run, slot, party, members, checkpoints,
@@ -87,14 +88,19 @@ async def post_day_parties(ctx, run, day, channel):
             except Exception as e:
                 log.exception("could not post %s", where)
                 errors.append(f"{where}: {e}")
-                refused = refused or isinstance(e, discord.Forbidden)
+                slot_refused = slot_refused or isinstance(e, discord.Forbidden)
                 continue
             ctx.db.set_party_message(party["id"], msg.id)
             posted += 1
         from .confirmations import thread_prompt              # ask whoever has not confirmed yet, in their thread
-        err = await thread_prompt(ctx, slot["id"])
+        if slot_refused:                                      # retried with the day (below): don't store it twice
+            with retries.covered():
+                err = await thread_prompt(ctx, slot["id"])
+        else:
+            err = await thread_prompt(ctx, slot["id"])
         if err:
             errors.append(f"{slot['slot_key']}: {err}")
+        refused = refused or slot_refused
     if refused:                                            # missing permission: post them once it is given
         await retries.add(ctx, "post_day", day_retry_key(run, day), guild_id=run["guild_id"], channel_id=channel.id,
                           payload={"run_id": run["id"], "day": day}, error="Forbidden",
@@ -132,11 +138,18 @@ async def _retry_post_day(ctx, payload):
     run = ctx.db.run(payload["run_id"])
     if run is None:
         return None
-    channel = await find_channel(ctx, server_setting(ctx, run["guild_id"], "parties_channel_id"))
-    if channel is None:                                    # unset or gone: /draft approve tells the organizer
+    now = ctx.now()
+    if not any(slot_end(s) > now and any(not p["message_id"] for p, _ in ps)
+               for s, ps in ctx.db.approved_slots(run["id"], payload["day"])):
+        return None                                        # posted meanwhile, or those slots are over
+    channel_id = server_setting(ctx, run["guild_id"], "parties_channel_id")
+    if not channel_id:
         return None
-    _, errors = await post_day_parties(ctx, run, payload["day"], channel)
-    return not errors
+    channel = await ctx.get_channel(int(channel_id))       # a refusal here is a missing permission too
+    if channel is None:
+        return None
+    _, errors = await post_day_parties(ctx, run, payload["day"], channel, skip_ended=True)
+    return None if errors else True                        # refused again: counted by add(); anything else: give up
 
 
 async def post_rating_prompts(ctx):

@@ -852,8 +852,9 @@ class DB:
                                     (kind, str(key))).fetchone()
             if row:
                 self.conn.execute("""UPDATE discord_retries SET attempts = attempts + 1, next_utc = ?, last_error = ?,
-                                     payload = ?, what = ? WHERE id = ?""",
-                                  (iso(next_try), error, payload, what, row["id"]))
+                                     payload = ?, what = ?, channel_id = ? WHERE id = ?""",
+                                  (iso(next_try), error, payload, what,
+                                   None if channel_id is None else str(channel_id), row["id"]))
                 return False
             self.conn.execute("""INSERT INTO discord_retries (kind, key, guild_id, channel_id, what, payload,
                                      created_utc, next_utc, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -891,6 +892,11 @@ class DB:
         with self.conn:
             self.conn.execute("UPDATE discord_retries SET attempts = attempts + 1, next_utc = ?, last_error = ? "
                               "WHERE id = ?", (iso(next_try), error, retry_id))
+
+    def forget_retry(self, kind, key):
+        """The action was done some other way (a later attempt worked)."""
+        with self.conn:
+            self.conn.execute("DELETE FROM discord_retries WHERE kind = ? AND key = ?", (kind, str(key)))
 
     def delete_retry(self, retry_id):
         with self.conn:

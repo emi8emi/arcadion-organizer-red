@@ -177,9 +177,11 @@ async def refresh_party_message(ctx, party_id):
 
 @retries.runner("party_message")
 async def _retry_party_message(ctx, payload):
-    if ctx.db.party(payload["party_id"]) is None:
-        return None
-    return not await refresh_party_message(ctx, payload["party_id"])
+    party = ctx.db.party(payload["party_id"])
+    if party is None or await thread_of(ctx, party) is None:
+        return None                                     # disbanded, or its thread was deleted
+    err = await refresh_party_message(ctx, payload["party_id"])
+    return None if err else True                        # refused again: counted by add(); anything else: give up
 
 
 async def post_party_rating_prompt(ctx, party_id):
