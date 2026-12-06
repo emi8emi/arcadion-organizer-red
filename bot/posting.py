@@ -9,7 +9,7 @@ import discord
 from .config import ROLES, role_label
 from .db import parse_iso
 from .services import checkpoint_label, day_label, find_channel
-from .votes import slot_end, window_closes
+from .votes import cleanup_days, slot_end, window_closes
 from .views import RatePromptView
 from .party_views import PartyActionsView
 
@@ -94,37 +94,38 @@ async def post_day_parties(ctx, run, day, channel):
 
 
 async def post_rating_prompts(ctx):
-    """For every slot that has ended (and whose window is open) post the rate buttons once in its thread.
+    """Once a slot has ended (and the window is open), post the rate button of each party not prompted yet in its
+    thread: one message per party thread; parties posted before share one message in their slot's thread.
 
-    Marked as posted only after Discord accepted the message, so a failure is retried next minute.
-    Nothing about votes goes into the message. Returns the number of prompts posted.
+    Marked as posted only after Discord accepted the message, so a failure is retried next minute; a thread that is
+    gone is given up on. Nothing about votes goes into the message. Returns the number of messages posted.
     """
     now = ctx.now()
+    if ctx.get_channel is None:
+        return 0
+    groups = {}                                            # thread id -> parties posted there
+    for p in ctx.db.parties_awaiting_rating():
+        days = cleanup_days(ctx.db, ctx.cfg, p["guild_id"])
+        if slot_end(p) <= now <= window_closes(p, ctx.cfg, days):
+            groups.setdefault(ctx.db.party_thread_id(p), []).append(p)
     sent = 0
-    for slot in ctx.db.slots_awaiting_rating():
-        if not (slot_end(slot) <= now <= window_closes(slot, ctx.cfg)) or ctx.get_channel is None:
-            continue
-        parties = [p for p in ctx.db.approved_parties_of_slot(slot["id"]) if not p["rating_posted_utc"]]
-        if not parties:                                    # every party already got its own button when it ended
-            ctx.db.mark_rating_posted(slot["id"], now)
-            continue
-        thread = await find_channel(ctx, slot["thread_id"])
+    for thread_id, parties in groups.items():
+        thread = await find_channel(ctx, thread_id)
         if thread is None:                                 # deleted, archived out of reach, or no access: stop trying
-            log.warning("thread %s for slot %s is gone; no rating prompt (players can use /rate)",
-                        slot["thread_id"], slot["slot_key"])
-            for p in parties:
-                ctx.db.mark_party_rating_posted(p["id"], now)
-            ctx.db.mark_rating_posted(slot["id"], now)
-            continue
-        try:
-            await thread.send("This slot has ended. Did the party meet your expectations? Press your party's button "
-                              "(one tap if it did). Answers are private; only organizers see them, without names.",
-                              view=RatePromptView(parties))
-        except Exception:
-            log.exception("could not post the rating prompt for %s", slot["slot_key"])
-            continue
+            log.warning("thread %s for %s is gone; no rating prompt (players can use /rate)",
+                        thread_id, parties[0]["slot_key"])
+        else:
+            if len(parties) == 1 and parties[0]["thread_id"]:
+                text = f"Party {parties[0]['party_index'] + 1} has ended. Did the party meet your expectations? Press the button"
+            else:
+                text = "This slot has ended. Did the party meet your expectations? Press your party's button"
+            try:
+                await thread.send(text + " (one tap if it did). Answers are private; only organizers see them, "
+                                  "without names.", view=RatePromptView(parties))
+            except Exception:
+                log.exception("could not post the rating prompt for %s", parties[0]["slot_key"])
+                continue
+            sent += 1
         for p in parties:
             ctx.db.mark_party_rating_posted(p["id"], now)
-        ctx.db.mark_rating_posted(slot["id"], now)
-        sent += 1
     return sent

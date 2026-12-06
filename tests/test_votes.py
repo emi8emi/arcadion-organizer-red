@@ -68,6 +68,7 @@ def test_a_draft_party_is_not_rateable(ctx, make_run, clock):
 
 def test_the_window_opens_at_the_end_and_closes_after_vote_window_hours(ctx, make_run, clock):
     run, pa, _ = two_parties(ctx, make_run)
+    ctx.cfg["thread_cleanup_days"] = 0                  # threads kept: the window is vote_window_hours
     end = datetime(2026, 11, 2, 23, 30, tzinfo=UTC)
     check = lambda t: check_rater(ctx.db, ctx.cfg, t, 1, pa)[0]            # noqa: E731
     assert not check(end - timedelta(seconds=1)) and check(end)
@@ -522,7 +523,7 @@ def test_the_prompt_says_nothing_about_votes_and_a_failed_post_is_retried(ctx, m
     at(clock, ENDED)
     chan.threads[7000].fail = 1
     assert run_async(post_rating_prompts(ctx)) == 0
-    assert ctx.db.slots_awaiting_rating()[0]["rating_posted_utc"] is None
+    assert ctx.db.party(pa)["rating_posted_utc"] is None
     ctx.db.add_vote(run["id"], 1, 1, 2, "like", clock["now"])
     assert run_async(post_rating_prompts(ctx)) == 1
     text = chan.threads[7000].sent[-1]["content"]

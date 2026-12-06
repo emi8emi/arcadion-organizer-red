@@ -222,3 +222,47 @@ def test_deleting_a_party_deletes_its_own_thread(ctx, make_run, clock):
                                                     reason_code="other", reason_text="test"))
     assert not error
     assert thread.deleted
+
+
+# ---------------------------------------------------------------- Task 3: ratings per party, window follows the thread
+
+def ended_two_parties(ctx, make_run, clock):
+    """Two approved parties in their own threads, the clock just after the slot ended."""
+    from bot.db import parse_iso
+    from bot.votes import slot_end
+    run, ids = two_parties(ctx, make_run)
+    chan = Channel()
+    attach(ctx, chan)
+    approve(ctx)
+    p1, p2 = ctx.db.parties(run["id"])
+    end = slot_end(ctx.db.party(p1["id"]))
+    clock["now"] = end
+    return run, ids, chan, (p1, p2), end
+
+
+def test_each_party_gets_its_rate_button_in_its_own_thread(ctx, make_run, clock):
+    from bot.posting import post_rating_prompts
+    from bot.views import RatePromptView
+    run, ids, chan, parties, end = ended_two_parties(ctx, make_run, clock)
+    assert run_async(post_rating_prompts(ctx)) == 2
+    for p in parties:
+        msg = chan.threads[int(p["thread_id"])].sent[-1]
+        assert isinstance(msg["view"], RatePromptView)
+        assert [c.item.custom_id for c in msg["view"].children] == [f"rate:{p['id']}"]
+        assert f"Party {p['party_index'] + 1} has ended" in msg["content"]
+    assert run_async(post_rating_prompts(ctx)) == 0
+
+
+def test_the_rating_window_closes_with_the_thread(ctx, make_run, clock):
+    from datetime import timedelta
+    from bot.votes import check_rater
+    run, ids, chan, (p1, _), end = ended_two_parties(ctx, make_run, clock)
+    voter = str(ids[0][0])
+    assert check_rater(ctx.db, ctx.cfg, end + timedelta(hours=47), voter, p1["id"])[0] is not None
+    _, why = check_rater(ctx.db, ctx.cfg, end + timedelta(hours=49), voter, p1["id"])
+    assert "thread was deleted" in why
+    ctx.db.set_guild_cleanup_days(run["guild_id"], 0)                    # never deleted: the old 72 hours
+    assert check_rater(ctx.db, ctx.cfg, end + timedelta(hours=71), voter, p1["id"])[0] is not None
+    assert check_rater(ctx.db, ctx.cfg, end + timedelta(hours=73), voter, p1["id"])[0] is None
+    ctx.db.set_guild_cleanup_days(run["guild_id"], 5)
+    assert check_rater(ctx.db, ctx.cfg, end + timedelta(days=4), voter, p1["id"])[0] is not None

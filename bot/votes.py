@@ -48,20 +48,37 @@ def party_end(row):
     return min(parse_iso(ended), slot_end(row)) if ended else slot_end(row)
 
 
-def window_closes(row, cfg):
+def cleanup_days(db, cfg, guild_id):
+    """After how many days a party's thread is deleted on this server (/settings thread_cleanup_days); 0 = never."""
+    own = db.guild_cleanup_days(guild_id)
+    return int(cfg.get("thread_cleanup_days", 2) if own is None else own)
+
+
+def run_cleanup_days(db, cfg, run_id):
+    run = db.run(run_id)
+    return cleanup_days(db, cfg, run["guild_id"]) if run else 0
+
+
+def window_closes(row, cfg, days=0):
+    """Ratings close when the party's thread is deleted (`days` after the party ended), or `vote_window_hours`
+    after it when threads are kept (days = 0)."""
+    if days:
+        return party_end(row) + timedelta(days=days)
     return party_end(row) + timedelta(hours=cfg["vote_window_hours"])
 
 
-def rating_open(row, cfg, now):
+def rating_open(row, cfg, now, days=0):
     """The party has ended and the rating window after it is still open."""
-    return party_end(row) <= now <= window_closes(row, cfg)
+    return party_end(row) <= now <= window_closes(row, cfg, days)
 
 
-def time_reason(row, cfg, now):
+def time_reason(row, cfg, now, days=0):
     """Why ratings are closed for this party right now, or '' when they are open."""
     if now < party_end(row):
         return "That party has not ended yet. Ratings open when it does."
-    if now > window_closes(row, cfg):
+    if now > window_closes(row, cfg, days):
+        if days:
+            return f"The rating window closed when the party's thread was deleted, {days} days after the party ended."
         return f"The rating window closed {cfg['vote_window_hours']} hours after the slot ended."
     return ""
 
@@ -78,7 +95,7 @@ def check_rater(db, cfg, now, voter_id, party_id):
         return None, "That party is not confirmed."
     if str(voter_id) not in {m["discord_id"] for m in db.party_members(party_id)}:
         return None, "You were not in that party."
-    why = time_reason(party, cfg, now)
+    why = time_reason(party, cfg, now, run_cleanup_days(db, cfg, party["run_id"]))
     return (None, why) if why else (party, "")
 
 
@@ -118,7 +135,8 @@ def rateable_parties(ctx, user_id):
     now = ctx.now()
     out = []
     for p in ctx.db.member_parties(user_id):
-        if rating_open(p, ctx.cfg, now) and len(ctx.db.party_members(p["party_id"])) > 1:
+        if (rating_open(p, ctx.cfg, now, run_cleanup_days(ctx.db, ctx.cfg, p["run_id"]))
+                and len(ctx.db.party_members(p["party_id"])) > 1):
             out.append(p)
     return out
 

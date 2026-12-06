@@ -867,10 +867,6 @@ class DB:
         with self.conn:
             self.conn.execute("UPDATE parties SET message_id = ? WHERE id = ?", (str(message_id), party_id))
 
-    def mark_rating_posted(self, slot_id, now):
-        with self.conn:
-            self.conn.execute("UPDATE slots SET rating_posted_utc = ? WHERE id = ?", (iso(now), slot_id))
-
     def guild_setting(self, guild_id, key, default=None):
         """A per-server setting set with /settings, or `default` (the .env / config.json value) when unset."""
         if key not in GUILD_SETTING_KEYS:
@@ -1353,12 +1349,16 @@ class DB:
         with self.conn:
             self.conn.execute("UPDATE slots SET start_utc = ? WHERE id = ?", (iso(start_utc), slot_id))
 
-    def slots_awaiting_rating(self):
-        """Slots with a thread, approved parties and no "Rate your party" message yet (the caller checks the end)."""
+    def parties_awaiting_rating(self):
+        """Approved parties in a thread (their own or their slot's) without a "Rate" button yet, with their slot's
+        timing and the run's server (the caller checks the end and the window)."""
         return self.conn.execute(
-            """SELECT s.* FROM slots s WHERE s.thread_id IS NOT NULL AND s.rating_posted_utc IS NULL
-                 AND EXISTS (SELECT 1 FROM parties p WHERE p.slot_id = s.id AND p.status IN ('confirmed', 'done'))
-               ORDER BY s.start_utc, s.id""").fetchall()
+            """SELECT p.*, s.slot_key, s.start_utc, s.minutes, s.actual_minutes, s.thread_id AS slot_thread_id,
+                      r.guild_id
+               FROM parties p JOIN slots s ON s.id = p.slot_id JOIN runs r ON r.id = p.run_id
+               WHERE p.status IN ('confirmed', 'done') AND p.rating_posted_utc IS NULL
+                 AND (p.thread_id IS NOT NULL OR s.thread_id IS NOT NULL)
+               ORDER BY s.start_utc, p.party_index""").fetchall()
 
     def party(self, party_id):
         """A party row joined with its slot (start, minutes, actual_minutes, key)."""

@@ -165,7 +165,6 @@ def test_the_slot_prompt_skips_parties_that_already_have_their_button(ctx, make_
     at(clock, "2026-11-03T01:00")
     assert run_async(post_rating_prompts(ctx)) == 0                      # nothing left to prompt in slot 1
     assert len(thread.sent) == sent
-    assert {r["slot_key"]: r["rating_posted_utc"] for r in ctx.db.run_slots(run["id"])}[S2]
 
 
 # ---------------------------------------------------------------- swapping

@@ -7,7 +7,7 @@ from . import characters as ch
 from .config import ROLES, role_label
 from .db import parse_iso, split_roles
 from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, submit_holdbacks, submit_nobody, submit_reached,
-                    time_reason)
+                    time_reason, run_cleanup_days)
 from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
                        profile_text, signup_open, snapshot_note, tick_lines, validate_limits)
 
@@ -494,7 +494,7 @@ async def open_rating(ctx, interaction, party_id):
     if party is None or party["status"] not in ("confirmed", "done") or me not in {m["discord_id"] for m in members}:
         await interaction.response.send_message("You were not in that party.", ephemeral=True)
         return
-    why = time_reason(party, ctx.cfg, ctx.now())
+    why = time_reason(party, ctx.cfg, ctx.now(), run_cleanup_days(ctx.db, ctx.cfg, party["run_id"]))
     if why:
         await interaction.response.send_message(why, ephemeral=True)
         return
