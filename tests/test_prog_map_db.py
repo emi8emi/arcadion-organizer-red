@@ -110,7 +110,7 @@ def test_fight_dates_include_the_newest_report(ctx):
     ctx.db.save_scan("L1", 900, 5000.0, NOW)
     got = ctx.db.fight_dates(["L1", "L2"], FIGHT)
     assert got == {"L1": {"last_played_utc": "2026-11-01T00:00:00+00:00", "last_kill_utc": None,
-                          "best_at_utc": None, "newest_report_start": 5000.0}}
+                          "best_at_utc": None, "kills": 0, "newest_report_start": 5000.0}}
 
 
 def test_trust_override_set_clear(ctx):

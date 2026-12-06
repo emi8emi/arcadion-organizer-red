@@ -36,7 +36,8 @@ def test_export_has_the_shape_the_solver_reads(ctx, world):
     p = data["players"][0]
     assert set(p) == {"id", "name", "roles", "helper", "prog", "max_per_day", "max_per_run", "drop",
                       "unmatched_last_run", "available", "scores"}
-    assert p["scores"] == {"reliability": 0.5, "consistency": 0.5, "skill": 0.5, "verified_prog": None}
+    assert p["scores"] == {"reliability": 0.5, "consistency": 0.5, "skill": 0.5, "verified_prog": None,
+                           "ready_prog": 0, "max_prog": 0}             # no logs: the claim stands
     assert p["id"] == "1" and p["roles"] == ["main_tank"] and p["available"] == [SLOT]
     assert p["drop"] == {"opt_in": False, "max_drop": 0}
 
@@ -233,3 +234,49 @@ def test_end_to_end_with_the_real_solver(ctx, world, tmp_path):
     summary = import_draft(ctx.db, run, draft, ctx.cfg)
     assert summary["parties"] == 1 and summary["seated"] == 8
     assert len(ctx.db.parties(run["id"])) == 1
+
+
+# ---------------------------------------------------------------- prog trust
+
+def lowered(ctx, uid=1, claim=9, shown=2):
+    """Player uid claims `claim` but FFLogs confirms only `shown`: a medium-trust stretch, seated at what they showed."""
+    from bot import progscore
+    from bot.db import iso
+    ctx.db.upsert_player(uid, f"Player {uid}", prog_index=claim)
+    cid = ctx.db.conn.execute(
+        "INSERT INTO characters (discord_id, lodestone_id, name, world, fflogs_id, verified_utc) "
+        "VALUES (?, ?, 'Char', 'Exodus', 900, 'x') RETURNING id", (str(uid), f"L{uid}")).fetchone()["id"]
+    return cid, progscore.load_doc(ctx.cfg, ctx.db.fight(1))["encounter_id"], iso(NOW)
+
+
+def test_export_carries_ready_and_max(ctx, world):
+    run, ids = world
+    data, _ = build_signups(ctx.db, run, ctx.cfg)
+    assert all({"ready_prog", "max_prog"} <= set(p["scores"]) for p in data["players"])
+
+
+def test_a_lowered_player_is_listed_and_the_fingerprint_does_not_move(ctx, world):
+    run, ids = world
+    cid, enc, now = lowered(ctx)
+    before, warn0 = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    assert not any(w.startswith("Trust:") for w in warn0)
+    ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc, confirmed_idx, confirmed_utc) "
+                        "VALUES (?, ?, '{}', ?, 2, ?)", (cid, enc, now, now))
+    ctx.db.conn.commit()
+    data, warnings = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    p1 = next(p for p in data["players"] if p["id"] == "1")
+    assert p1["prog"] == 9 and p1["scores"]["max_prog"] == 2 and p1["scores"]["ready_prog"] == 2
+    note = next(w for w in warnings if w.startswith("Trust:"))
+    assert "Player 1" in note and "medium trust" in note
+    assert fingerprint(data) == fingerprint(before)
+
+
+def test_export_without_a_prog_point_file_has_no_trust_fields(ctx, world, monkeypatch):
+    from bot import progscore
+    run, ids = world
+
+    def missing(cfg, fight):
+        raise progscore.ProgPointError("no file")
+    monkeypatch.setattr(progscore, "load_doc", missing)
+    data, _ = build_signups(ctx.db, run, ctx.cfg)
+    assert all("ready_prog" not in p["scores"] for p in data["players"])

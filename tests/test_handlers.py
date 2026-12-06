@@ -541,3 +541,31 @@ def test_done_names_everything_missing_and_logs_it(ctx, make_run, caplog):
         assert "⚠ Also: no prog point selected" in text
         assert "Done with missing data" in caplog.text and "user=8" in caplog.text
     run_async(scenario())
+
+
+def test_export_lists_who_trust_seats_below_their_claim(ctx, make_run):
+    from test_solver_io import lowered
+    run = make_run(status="closed")
+    fill_one_party(ctx, run, SLOT)
+    cid, enc, now = lowered(ctx)
+    ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc, confirmed_idx, confirmed_utc) "
+                        "VALUES (?, ?, '{}', ?, 2, ?)", (cid, enc, now, now))
+    ctx.db.conn.commit()
+    it = do(ctx, handlers.draft_export, organizer())
+    assert "Trust: Player 1: claims" in it.text and "medium trust" in it.text
+
+
+def test_a_long_export_reply_goes_on_in_follow_ups(ctx, make_run, monkeypatch):
+    from bot import solver_io
+    run = make_run(status="closed")
+    fill_one_party(ctx, run, SLOT)
+    real = solver_io.build_signups
+
+    def noisy(*a, **kw):
+        data, warnings = real(*a, **kw)
+        return data, warnings + [f"Trust: Player {i}: claims a lot, seated lower: " + "x" * 80 for i in range(40)]
+    monkeypatch.setattr(handlers, "build_signups", noisy)
+    it = do(ctx, handlers.draft_export, organizer())
+    assert it.response.sent and it.followup.sent
+    assert all(len(m["content"]) <= 2000 for m in it.response.sent + it.followup.sent)
+    assert "Player 39" in it.followup.sent[-1]["content"]

@@ -1059,14 +1059,15 @@ class DB:
                 (lodestone_id, fight_id, *(cur.get(c) for c in cols), iso(now)))
 
     def fight_dates(self, lodestone_ids, fight_id):
-        """{lodestone: {"last_played_utc", "last_kill_utc", "newest_report_start"}} for rust and momentum."""
+        """{lodestone: {"last_played_utc", "last_kill_utc", "best_at_utc", "kills", "newest_report_start"}}."""
         if not lodestone_ids:
             return {}
-        keys = ("last_played_utc", "last_kill_utc", "best_at_utc", "newest_report_start")
+        keys = ("last_played_utc", "last_kill_utc", "best_at_utc", "kills", "newest_report_start")
         out = {}
-        for r in self.conn.execute("SELECT lodestone_id, last_played_utc, last_kill_utc, best_at_utc FROM character_progress "
-                                   "WHERE fight_id = ? AND lodestone_id = ANY(?)", (fight_id, list(lodestone_ids))):
-            out[r["lodestone_id"]] = {**dict.fromkeys(keys), **{k: r[k] for k in keys[:3]}}
+        for r in self.conn.execute("SELECT lodestone_id, last_played_utc, last_kill_utc, best_at_utc, kills "
+                                   "FROM character_progress WHERE fight_id = ? AND lodestone_id = ANY(?)",
+                                   (fight_id, list(lodestone_ids))):
+            out[r["lodestone_id"]] = {**dict.fromkeys(keys), **{k: r[k] for k in keys[:4]}}
         for r in self.conn.execute("SELECT lodestone_id, newest_report_start FROM character_scans "
                                    "WHERE lodestone_id = ANY(?)", (list(lodestone_ids),)):
             out.setdefault(r["lodestone_id"], dict.fromkeys(keys))["newest_report_start"] = r["newest_report_start"]

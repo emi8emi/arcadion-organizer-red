@@ -237,3 +237,40 @@ def trust_of(db, cfg, ids, fight_id, at):
         ov = overrides.get((did, fight_id))
         out[did] = Trust(value, ov or band_of(value, cfg), len(mine.get(fight_id, [])), ov)
     return out
+
+
+# ------------------------------------------------------------------ the export's view
+
+def placements(db, cfg, run, claims, chars, helpers, shown, at):
+    """{discord_id: Placement} for the exported players of `run`, as of `at` (the day's snapshot time).
+
+    claims: {did: exported prog}; chars: {did: characters row or None} (the character they bring);
+    helpers: ids seated as helpers; shown: {did: FFLogs-confirmed checkpoint} (the export's verified_prog).
+    Empty when the fight has no prog point file."""
+    from datetime import timezone
+    from . import progscore
+    from .db import iso
+    try:
+        cps = progscore.load_doc(cfg, db.fight(run["fight_id"]))["points"]
+    except progscore.ProgPointError:
+        return {}
+    ids = list(claims)
+    trust = trust_of(db, cfg, ids, run["fight_id"], at)
+    lids = {did: c["lodestone_id"] for did, c in chars.items() if c and c["lodestone_id"]}
+    dates = db.fight_dates(list(lids.values()), run["fight_id"]) if lids else {}
+    party_end = db.last_party_end(ids, run["fight_id"], iso(at))
+    enc = progscore.load_doc(cfg, db.fight(run["fight_id"]))["encounter_id"]
+    scores = db.characters_with_scores([c["id"] for c in chars.values() if c])
+    out = {}
+    for did in ids:
+        c = chars.get(did)
+        d = dates.get(lids.get(did), {}) if c else {}
+        conf_utc = (scores.get(c["id"], {}).get("scores", {}).get(enc, (None, None))[1]) if c else None
+        played = [_parse(x) for x in (d.get("last_played_utc"), d.get("last_kill_utc"), d.get("best_at_utc"),
+                                      conf_utc, party_end.get(did)) if x]
+        played = [p for p in played if p <= at]
+        newest = d.get("newest_report_start")
+        active = datetime.fromtimestamp(newest / 1000, timezone.utc) if newest else None
+        ev = Evidence(shown.get(did), max(played, default=None), active, d.get("kills") or 0)
+        out[did] = place(cps, claims[did], ev, trust[did].band, at, cfg, helper=did in helpers)
+    return out
