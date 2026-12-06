@@ -11,10 +11,10 @@ from collections import defaultdict
 import discord
 
 from . import dashboard, handlers, helper_panel, run_edit, slot_editor, support
-from .config import ROLES, ROLE_SHORT
+from .config import ROLES, ROLE_SHORT, role_label
 from .db import split_roles
 from .heatmap import estimate_parties
-from .services import checkpoint_label, clip_message, day_label, day_state, day_summary_lines
+from .services import checkpoint_label, checkpoint_name, clip_message, day_label, day_state, day_summary_lines, role_icons
 
 log = logging.getLogger("raidbot")
 
@@ -97,6 +97,27 @@ def demotion_lines(ctx, run, limit=3):
     return lines
 
 
+def fflogs_queue_lines(ctx, run):
+    """FFLogs lookups still waiting for the event's players: what the sign-up list marks may change."""
+    ids = sorted({r["discord_id"] for r in ctx.db.tick_rows(run["id"])})
+    n = sum(ctx.db.fflogs_checks_queued(run["fight_id"], ids).values())
+    return [f"⏳ {n} FFLogs check(s) queued for this event's players."] if n else []
+
+
+def fflogs_mark(selected, state, queued):
+    """The sign-up list's FFLogs note for one player. `state` is DB.fflogs_state_of_players' entry (None: no
+    character linked)."""
+    if queued:
+        return " · ⏳ FFLogs check queued"
+    if state is None:
+        return " · no character"
+    if state["idx"] is None:
+        return " · FFLogs: no logs" if state["scanned"] else " · FFLogs: not checked"
+    if selected is None:
+        return ""
+    return " · ✅ FFLogs" if state["idx"] >= selected else f" · ⚠ FFLogs {selected - state['idx']} below"
+
+
 def overview_text(ctx, run, day, rows, slot_id=None):
     lines = [f"**{run['name']}** ({run['status']}) · {day_label(day)}"]
     lines += day_summary_lines(ctx, run, day)
@@ -117,6 +138,7 @@ def overview_text(ctx, run, day, rows, slot_id=None):
                              f"<@{p['help_by']}>" + (f" ({p['help_note']})" if p["help_note"] else ""))
     lines += support_suggestion_lines(ctx, run)
     lines += demotion_lines(ctx, run)
+    lines += fflogs_queue_lines(ctx, run)
     if slot_id is not None:
         lines += support.gap_lines(ctx, run, support.slot_gaps(ctx, run, slot_id))[:6]
     if short:
@@ -126,19 +148,35 @@ def overview_text(ctx, run, day, rows, slot_id=None):
     return clip_message("\n".join(lines))
 
 
-def signup_text(ctx, run, row):
-    """Who ticked the slot: prog, roles, helper and support marks. Best prog first."""
+SIGNUP_ROOM = 5800          # the list may spill into embeds (split_for_embeds): emojis are ~28 characters each
+
+
+def signup_pages(ctx, run, row, role=None, room=SIGNUP_ROOM):
+    """Who ticked the slot: prog, roles, helper and support marks, best prog first; only players who can play
+    `role` when given. Returns the pages (each a full text with its header), cut so each fits `room`."""
     db = ctx.db
     cps = db.checkpoints(run["fight_id"])
     helpers, needs = helpers_of(ctx, run), db.support_needs(run["fight_id"])
     slot = row["slot"]
-    lines = [f"**{run['name']}** · {slot['slot_key'].replace('T', ' ')} · {len(row['ticks'])} ticked"]
     ticks = sorted(row["ticks"], key=lambda r: (-(r["prog_index"] if r["prog_index"] is not None else -1),
                                                 r["display_name"].lower()))
+    head = f"**{run['name']}** · {slot['slot_key'].replace('T', ' ')} · {len(ticks)} ticked"
+    shown = [r for r in ticks if role is None or role in split_roles(r["roles"])]
+    if role is not None:
+        head += f" · {len(shown)} can play {role_label(role)}"
+    foot = []
     if not ticks:
-        lines.append("Nobody ticked this slot.")
+        foot.append("Nobody ticked this slot.")
+    elif not shown:
+        foot.append(f"Nobody who ticked this slot can play {role_label(role)}.")
+    held = [h for h in helpers if h not in {r["discord_id"] for r in ticks}]
+    if held and ticks:
+        foot.append(f"{len(held)} helper(s) did not tick this slot.")
+    ids = [r["discord_id"] for r in shown]
+    fflogs = db.fflogs_state_of_players(run["fight_id"], ids)
+    queued = db.fflogs_checks_queued(run["fight_id"], ids)
     body = []
-    for r in ticks:
+    for r in shown:
         roles = split_roles(r["roles"])
         did = r["discord_id"]
         marks = ""
@@ -146,27 +184,52 @@ def signup_text(ctx, run, row):
             marks += " ⭐ helper"
         if did in needs:
             marks += f" 🆘 needs {needs[did]['helpers']}" + (" (required)" if needs[did]["required"] else "")
-        prog = checkpoint_label(cps, r["prog_index"]) if r["prog_index"] is not None else "⚠ no prog"
+        prog = checkpoint_name(cps, r["prog_index"]) if r["prog_index"] is not None else "⚠ no prog"
         if r["prog_index"] is not None:
             drop = db.get_limits(run["id"], did, ctx.cfg)["drop_checkpoints"]
             low = max(0, r["prog_index"] - drop)
-            prog += f" (down to {checkpoint_label(cps, low)})" if drop and low < r["prog_index"] else " (no drop)"
-        body.append(f"{r['display_name'][:24]} · {prog} · "
-                    + ("/".join(ROLE_SHORT[x] for x in roles) if roles else "⚠ no roles") + marks)
-    room = 1850 - sum(len(x) + 1 for x in lines)
-    shown, used = [], 0
-    for b in body:
-        if used + len(b) + 1 > room:
+            prog += f" (down to {checkpoint_name(cps, low)})" if drop and low < r["prog_index"] else " (no drop)"
+        body.append(f"<@{did}> · {prog} · "                       # a mention: Discord shows the current name
+                    + (role_icons(ctx, roles) if roles else "⚠ no roles") + marks
+                    + fflogs_mark(r["prog_index"], fflogs.get(did), queued.get(did)))
+    space = room - len(head) - len(" · page 999/999") - sum(len(x) + 1 for x in foot) - 1
+    chunks, cur, used = [], [], 0
+    for line in body:
+        if cur and used + len(line) + 1 > space:
+            chunks.append(cur)
+            cur, used = [], 0
+        cur.append(line)
+        used += len(line) + 1
+    chunks.append(cur)
+    n = len(chunks)
+    return ["\n".join([head + (f" · page {i + 1}/{n}" if n > 1 else ""), *c, *foot]) for i, c in enumerate(chunks)]
+
+
+def signup_text(ctx, run, row, room=SIGNUP_ROOM):
+    """The first page of signup_pages, with every role."""
+    return signup_pages(ctx, run, row, room=room)[0]
+
+
+def split_for_embeds(text):
+    """(content, [embed texts]): a text too long for one message keeps its first line as the message and the rest
+    goes into embeds (up to 4096 characters each, 6000 in all), cut at line breaks."""
+    if len(text) <= 1990:
+        return text, []
+    first, rest = text.split("\n", 1)
+    chunks, cur = [], ""
+    for line in rest.splitlines():
+        if cur and len(cur) + len(line) + 1 > 4000:
+            chunks.append(cur)
+            cur = ""
+        cur += ("\n" if cur else "") + line
+    chunks.append(cur)
+    out, total = [], 0
+    for c in chunks:
+        if total + len(c) > 5900:
             break
-        shown.append(b)
-        used += len(b) + 1
-    lines += shown
-    if len(shown) < len(body):
-        lines.append(f"…and {len(body) - len(shown)} more.")
-    held = [h for h in helpers if h not in {r["discord_id"] for r in ticks}]
-    if held and ticks:
-        lines.append(f"{len(held)} helper(s) did not tick this slot.")
-    return clip_message("\n".join(lines))
+        out.append(c)
+        total += len(c)
+    return clip_message(first), out
 
 
 # ---------------------------------------------------------------- the view
@@ -181,6 +244,7 @@ class HubView(discord.ui.View):
         pending = [d["day"] for d in days if d["day"] in busy and day_state(ctx, run, d) != "exported"]
         self.day = (pending or [d["day"] for d in days if d["day"] in busy] or [days[0]["day"]])[0]   # first day with work
         self.slot_id, self.page, self.notice = None, "overview", ""
+        self.list_page, self.role_filter, self.pages = 0, None, []
         self.rows = []
         self.reload()
 
@@ -198,6 +262,9 @@ class HubView(discord.ui.View):
         if self.slot_id not in [r["slot"]["id"] for r in self.rows]:
             first = next((r for r in self.rows if r["ticks"] or r["approved"] or r["draft"]), self.rows[0] if self.rows else None)
             self.slot_id = first["slot"]["id"] if first else None
+        row = self.current()
+        self.pages = (signup_pages(ctx, run, row, self.role_filter) if self.page == "signups" and row else [])
+        self.list_page = max(0, min(self.list_page, len(self.pages) - 1))
         self.clear_items()
         self.add_item(DaySelect(days, self.day))
         if self.rows:
@@ -205,15 +272,25 @@ class HubView(discord.ui.View):
         for b in (PageButton(self.page), EditPartiesButton(), DashboardButton(), HelpersButton(), EditEventButton(),
                   RefreshButton()):
             self.add_item(b)
+        if self.pages:
+            self.add_item(ListPageButton(-1, self.list_page > 0))
+            self.add_item(ListPageButton(1, self.list_page < len(self.pages) - 1))
+            self.add_item(RoleFilterSelect(ctx, self.role_filter))
 
     def current(self):
         return next((r for r in self.rows if r["slot"]["id"] == self.slot_id), None)
 
-    def text(self):
+    def render(self):
+        """(content, embeds) for the current page."""
         run, row = self.run(), self.current()
-        body = (signup_text(self.ctx, run, row) if self.page == "signups" and row
-                else overview_text(self.ctx, run, self.day, self.rows, self.slot_id))
-        return clip_message(body + (f"\n{self.notice}" if self.notice else ""))
+        note = f"\n{self.notice}" if self.notice else ""
+        if self.page == "signups" and row and self.pages:
+            content, parts = split_for_embeds(self.pages[self.list_page] + note)
+            return content, [discord.Embed(description=p) for p in parts]
+        return clip_message(overview_text(self.ctx, run, self.day, self.rows, self.slot_id) + note), []
+
+    def text(self):
+        return self.render()[0]
 
     async def interaction_check(self, interaction):
         if str(interaction.user.id) != self.user_id or not handlers.is_organizer(self.ctx, interaction.user):
@@ -228,7 +305,8 @@ class HubView(discord.ui.View):
     async def show(self, interaction, notice=""):
         self.notice = notice
         self.reload()
-        await interaction.response.edit_message(content=self.text(), view=self)
+        content, embeds = self.render()
+        await interaction.response.edit_message(content=content, embeds=embeds, view=self)
 
 
 class DaySelect(discord.ui.Select):
@@ -237,7 +315,7 @@ class DaySelect(discord.ui.Select):
             discord.SelectOption(label=day_label(d["day"]), value=d["day"], default=d["day"] == day) for d in days[:25]])
 
     async def callback(self, interaction):
-        self.view.day, self.view.slot_id = self.values[0], None
+        self.view.day, self.view.slot_id, self.view.list_page = self.values[0], None, 0
         await self.view.show(interaction)
 
 
@@ -248,7 +326,7 @@ class SlotSelect(discord.ui.Select):
                                  default=r["slot"]["id"] == slot_id) for r in rows[:25]])
 
     async def callback(self, interaction):
-        self.view.slot_id = int(self.values[0])
+        self.view.slot_id, self.view.list_page = int(self.values[0]), 0
         await self.view.show(interaction)
 
 
@@ -258,6 +336,35 @@ class PageButton(discord.ui.Button):
 
     async def callback(self, interaction):
         self.view.page = "overview" if self.view.page == "signups" else "signups"
+        await self.view.show(interaction)
+
+
+class ListPageButton(discord.ui.Button):
+    """◀ / ▶ through a sign-up list too long for one message."""
+    def __init__(self, step, enabled):
+        super().__init__(label="◀" if step < 0 else "▶", style=discord.ButtonStyle.secondary, row=3,
+                         disabled=not enabled)
+        self.step = step
+
+    async def callback(self, interaction):
+        self.view.list_page += self.step
+        await self.view.show(interaction)
+
+
+class RoleFilterSelect(discord.ui.Select):
+    """Only the players who can play one role (with the bot's role emojis)."""
+    def __init__(self, ctx, role):
+        from .config import ROLE_EMOJI
+        options = [discord.SelectOption(label="All roles", value="all", default=role is None)]
+        for r in ROLES:
+            icon = ctx.emojis.get(ROLE_EMOJI.get(r, ""))
+            options.append(discord.SelectOption(label=role_label(r), value=r, default=r == role,
+                                                emoji=discord.PartialEmoji.from_str(icon) if icon else None))
+        super().__init__(placeholder="Filter by role", row=4, options=options)
+
+    async def callback(self, interaction):
+        value = self.values[0]
+        self.view.role_filter, self.view.list_page = (None if value == "all" else value), 0
         await self.view.show(interaction)
 
 
@@ -322,4 +429,5 @@ async def start(ctx, interaction, name=None):
         return await handlers.say(interaction, f"**{run['name']}** has no days yet.")
     handlers._ensure_snapshots(ctx, run, None)
     view = HubView(ctx, run["id"], interaction.user.id, interaction.guild_id)
-    await interaction.response.send_message(view.text(), view=view, ephemeral=True)
+    content, embeds = view.render()
+    await interaction.response.send_message(content, embeds=embeds, view=view, ephemeral=True)

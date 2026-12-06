@@ -281,6 +281,20 @@ def record_result(db, char_id, encounter, chosen, mode, state, now):
     return get_scores(db, char_id, encounter), raised
 
 
+def store_reached(ctx, char, doc, state, mode=None):
+    """Store the highest point `state` shows under `mode` as this character's reached prog (it only ever goes up).
+    Returns (prog_scores row, raised). The prog the player selected when signing up is never touched."""
+    enc = doc["encounter_id"]
+    stored = get_scores(ctx.db, char["id"], enc)
+    if stored is None:
+        with ctx.db.conn:
+            ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc) VALUES (?, ?, ?, ?) "
+                                "ON CONFLICT DO NOTHING", (char["id"], enc, json.dumps(state), iso(ctx.now())))
+        stored = get_scores(ctx.db, char["id"], enc)
+    chosen = effective_highest(doc, state, mode or ctx.cfg.get("prog_mode", "normal"), stored["confirmed_idx"])
+    return record_result(ctx.db, char["id"], enc, chosen, mode or ctx.cfg.get("prog_mode", "normal"), state, ctx.now())
+
+
 # ------------------------------------------------------------------ scoring
 
 async def recent_codes(ctx, char, count, hours):
@@ -312,25 +326,64 @@ async def recent_codes(ctx, char, count, hours):
     return codes[:count]
 
 
-async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, progress=None):
+def is_unreadable_report(error):
+    """A report FFLogs will never show us (archived for subscribers only): skip it, do not retry the job."""
+    return "archived" in str(error).lower()
+
+
+async def score_character(ctx, char, doc, *, count=10, hours=24, reset=False, progress=None, codes=None,
+                          persist=True, state=None):
     """Score a character's recent logs, keeping the stored state up to date after every report.
 
     Only reports from the last `hours` hours are read (0 = no limit; `count` always applies). Returns
-    (state, restarted_reason or None). Raises FFLogsError (FFLogs trouble) or ProgPointError."""
+    (state, restarted_reason or None). Raises FFLogsError (FFLogs trouble) or ProgPointError.
+    persist=False reads and writes nothing in the database (the character need not be registered; pass the `state`
+    of an earlier call to continue it)."""
     enc = prog_scorer.resolve_encounter(doc, None)
-    state, restarted = (None if reset else load_state(ctx.db, char["id"], enc)), None
-    if state is not None:
+    state, restarted = state if not persist else (None if reset else load_state(ctx.db, char["id"], enc)), None
+    if state is not None and persist:
         try:
             prog_scorer.check_state(state, doc, char["name"], enc)
         except ScorerError as e:                  # prog points edited, or the character was renamed
             state, restarted = None, str(e)
     if state is None:
         state = prog_scorer.new_state(doc, char["name"], enc)
-    codes = await recent_codes(ctx, char, count, hours)
-    if codes:                                     # (an empty list would make the scorer fetch its own)
-        state = await prog_scorer.score_player_async(
-            ctx.fflogs.query, doc, state, char["name"], enc, reports=codes, progress=progress,
+    if codes is None:                              # a caller scoring several fights lists the reports once and passes them
+        codes = await recent_codes(ctx, char, count, hours)
+    async def run(part):
+        return await prog_scorer.score_player_async(
+            ctx.fflogs.query, doc, state, char["name"], enc, reports=part, progress=progress,
             server=char["world"].lower(),
-            checkpoint=lambda st: save_state(ctx.db, char["id"], enc, st, ctx.now()))
-    save_state(ctx.db, char["id"], enc, state, ctx.now())
+            checkpoint=(lambda st: save_state(ctx.db, char["id"], enc, st, ctx.now())) if persist else None)
+    if codes:                                     # (an empty list would make the scorer fetch its own)
+        try:
+            state = await run(codes)
+        except FFLogsError as e:
+            if not is_unreadable_report(e) or len(codes) == 1:
+                if is_unreadable_report(e):
+                    codes = []                    # the only report is archived: nothing to read
+                else:
+                    raise
+            for code in codes if len(codes) > 1 else []:      # find the unreadable one(s): go report by report
+                try:
+                    state = await run([code])
+                except FFLogsError as e2:
+                    if not is_unreadable_report(e2):
+                        raise
+    if persist:
+        save_state(ctx.db, char["id"], enc, state, ctx.now())
     return state, restarted
+
+
+# ------------------------------------------------------------------ registration lookups
+
+def reached_idx(db, cfg, fight, char_id):
+    """The highest checkpoint FFLogs showed this character reaching in `fight`, or None."""
+    if not char_id:
+        return None
+    try:
+        doc = load_doc(cfg, fight)
+    except ProgPointError:
+        return None
+    row = get_scores(db, char_id, doc["encounter_id"])
+    return row["confirmed_idx"] if row else None

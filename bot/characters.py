@@ -9,7 +9,7 @@ The tables themselves belong to the dashboard's migrations (dashboard/server/app
 """
 import re
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from .db import iso, parse_iso
 
@@ -57,10 +57,14 @@ def owns(db, discord_id, name, world):
         (str(discord_id), name, world)).fetchone() is not None
 
 
-def delete_character(db, discord_id, char_id):
+def delete_character(db, discord_id, char_id, now=None):
+    """Unlink a character. Its FFLogs progress stays cached (by Lodestone id) but no longer counts for the player."""
+    row = get_character(db, discord_id, char_id)
     with db.conn:
         cur = db.conn.execute("DELETE FROM characters WHERE id = ? AND discord_id = ?",
                               (char_id, str(discord_id)))
+    if cur.rowcount > 0 and row is not None:
+        db.mark_unlinked_if_orphaned(row["lodestone_id"], now or datetime.now(timezone.utc))
     return cur.rowcount > 0
 
 

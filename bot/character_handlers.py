@@ -69,6 +69,8 @@ async def character_verify(ctx, interaction):
                                       "Profile. Save the profile and try again (Lodestone can take a minute).")
     char, displaced = ch.complete_claim(db, uid, profile, now)
     char, _ = await ch.refresh(db, getattr(ctx, "fflogs", None), char, now)
+    from .prog_queue import enqueue_registration
+    enqueue_registration(ctx, char)                  # read their FFLogs history in the background
     text = f"Verified: **{ch.label(char)}** is now one of your characters. You can remove the code."
     if displaced:
         text += " Someone else had verified this character before; their link was removed."
@@ -86,7 +88,7 @@ async def character_remove(ctx, interaction, character_id):
     char = ch.get_character(ctx.db, interaction.user.id, character_id)
     if char is None:
         return await say(interaction, "You have no such character.")
-    ch.delete_character(ctx.db, interaction.user.id, character_id)
+    ch.delete_character(ctx.db, interaction.user.id, character_id, now=ctx.now())
     await say(interaction, f"Removed **{ch.label(char)}**.")
 
 

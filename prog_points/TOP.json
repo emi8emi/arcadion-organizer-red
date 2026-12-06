@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "encounter": "TOP",
+  "display_name": "The Omega Protocol (Ultimate)",
+  "encounter_id": 1077,
+  "encounter_name": "The Omega Protocol",
+  "fflogs": {
+    "encounters": [
+      {
+        "id": 1077,
+        "zone": 59
+      },
+      {
+        "id": 1068,
+        "zone": 53
+      }
+    ],
+    "difficulty": 0
+  },
+  "points": [
+    {
+      "phase": "P1: Omega",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "time",
+          "gte": 0
+        }
+      ],
+      "tags": [],
+      "idx": 0
+    },
+    {
+      "phase": "P2: Omega-M/F",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 2
+        }
+      ],
+      "tags": [],
+      "idx": 1
+    },
+    {
+      "phase": "P3: Omega Reconfigured",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 3
+        }
+      ],
+      "tags": [],
+      "idx": 2
+    },
+    {
+      "phase": "P4: Blue Screen",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 4
+        }
+      ],
+      "tags": [],
+      "idx": 3
+    },
+    {
+      "phase": "P5: Run: Dynamis",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 5
+        }
+      ],
+      "tags": [],
+      "idx": 4
+    },
+    {
+      "phase": "P6: Alpha Omega",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 6
+        }
+      ],
+      "tags": [],
+      "idx": 5
+    }
+  ]
+}

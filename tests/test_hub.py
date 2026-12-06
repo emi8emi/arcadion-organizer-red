@@ -42,14 +42,16 @@ def test_who_signed_up_shows_prog_roles_helpers_and_support(ctx, make_run, clock
     text = it2.response.edits[-1]["content"]
     lines = text.splitlines()
     assert "5 ticked" not in text and "4 ticked" in text
-    assert lines[1].startswith("Bob") and "⭐ helper" in lines[1]                      # best prog first
-    alice = next(x for x in lines if x.startswith("Alice"))
+    assert lines[1].startswith("<@2> ") and "⭐ helper" in lines[1]                      # best prog first
+    alice = next(x for x in lines if x.startswith("<@1>"))
     assert "MT/OT" in alice and "🆘 needs 2 (required)" in alice
     from bot.services import checkpoint_label
     cps = ctx.db.checkpoints(run["fight_id"])
-    assert f"(down to {checkpoint_label(cps, 3)})" in next(x for x in lines if x.startswith("Cy"))
+    from bot.services import checkpoint_name
+    assert f"(down to {checkpoint_name(cps, 3)})" in next(x for x in lines if x.startswith("<@3>"))
+    assert f"<@2> · {checkpoint_name(cps, 8)} (no drop)" in lines[1]                 # no checkpoint number
     assert "(no drop)" in lines[1] and "(no drop)" in alice
-    assert "⚠ no roles" in next(x for x in lines if x.startswith("Dee")) and "⚠ no prog" in text
+    assert "⚠ no roles" in next(x for x in lines if x.startswith("<@4>")) and "⚠ no prog" in text
 
 
 def test_the_role_holders_count_as_helpers_in_the_list(ctx, make_run, clock):
@@ -59,7 +61,7 @@ def test_the_role_holders_count_as_helpers_in_the_list(ctx, make_run, clock):
     ctx.role_members = lambda g, r: ["1"] if str(r) == "77" else []
     it, view = open_hub(ctx)
     text = press(view, hub.PageButton).response.edits[-1]["content"]
-    assert "Bob" in text and "⭐ helper" in text
+    assert "<@1>" in text and "⭐ helper" in text
 
 
 def test_the_shortcuts_open_the_other_panels(ctx, make_run, clock):
@@ -100,3 +102,119 @@ def test_the_day_and_slot_pickers_move_the_page(ctx, make_run, clock):
     page = press(view, hub.PageButton).response.edits[-1]["content"]
     assert "Nobody ticked this slot." in page                                    # the page follows the slot picked
     assert all(len(getattr(c, "options", [])) <= 25 for c in view.children)
+
+
+def test_the_sign_up_list_marks_what_fflogs_shows(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["main_tank"], 2, [S2], name="Alice")                  # FFLogs shows 3: fine
+    add_player(ctx, run, 2, ["regen"], 8, [S2], name="Bob")                        # FFLogs shows 5: 3 above
+    add_player(ctx, run, 3, ["melee"], 5, [S2], name="Cy")                         # nothing known
+    add_player(ctx, run, 4, ["caster"], 5, [S2], name="Dee")                       # check queued
+    add_player(ctx, run, 5, ["caster"], 0, [S2], name="Eve")                       # scanned, no logs of this fight
+    add_player(ctx, run, 6, ["caster"], 0, [S2], name="Fay")                       # linked, never scanned
+    for uid in (1, 2, 4, 5, 6):
+        ctx.db.conn.execute("INSERT INTO characters (discord_id, lodestone_id, name, world, verified_utc) "
+                            "VALUES (?, ?, ?, 'Exodus', 'x')", (str(uid), f"L{uid}", f"Char {uid}"))
+    ctx.db.conn.commit()
+    ctx.db.upsert_progress("L1", run["fight_id"], {"checkpoint_idx": 3}, ctx.now())
+    ctx.db.upsert_progress("L2", run["fight_id"], {"checkpoint_idx": 5}, ctx.now())
+    ctx.db.save_scan("L5", 900, None, ctx.now())
+    dee = ctx.db.conn.execute("SELECT id FROM characters WHERE discord_id = '4'").fetchone()["id"]
+    ctx.db.enqueue_prog_job(dee, "register", ctx.now(), ctx.now())
+    it, view = open_hub(ctx)
+    assert "⏳ 1 FFLogs check(s) queued for this event's players" in it.response.sent[0]["content"]
+    lines = press(view, hub.PageButton).response.edits[-1]["content"].splitlines()
+    line = lambda who: next(x for x in lines if x.startswith(who))                 # noqa: E731
+    assert "✅ FFLogs" in line("<@1>")
+    assert "⚠ FFLogs 3 below" in line("<@2>")
+    assert line("<@3>").endswith(" · no character")
+    assert "⏳ FFLogs check queued" in line("<@4>")
+    assert line("<@5>").endswith(" · FFLogs: no logs")
+    assert line("<@6>").endswith(" · FFLogs: not checked")
+
+
+EMOJIS = {"MT": "<:MT:11>", "OT": "<:OT:12>", "REGEN": "<:REGEN:13>", "SHIELD": "<:SHIELD:14>",
+          "MELEE": "<:MELEE:15>", "PRANGE": "<:PRANGE:16>", "CASTER": "<:CASTER:17>"}
+ALL_ROLES = ["main_tank", "off_tank", "regen", "shield", "melee", "ranged", "caster"]
+
+
+def test_roles_are_shown_with_the_bots_emojis(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["main_tank", "ranged"], 2, [S2], name="Alice")
+    add_player(ctx, run, 2, ["caster"], 2, [S2], name="Bob")
+    ctx.emojis = {k: v for k, v in EMOJIS.items() if k != "CASTER"}                 # one missing: falls back
+    it, view = open_hub(ctx)
+    lines = press(view, hub.PageButton).response.edits[-1]["content"].splitlines()
+    assert "<:MT:11><:PRANGE:16>" in next(x for x in lines if x.startswith("<@1>"))
+    assert " · CS" in next(x for x in lines if x.startswith("<@2>"))
+
+
+def test_a_long_sign_up_list_with_emojis_moves_into_embeds_and_shows_everyone(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    for uid in range(1, 31):
+        add_player(ctx, run, uid, ALL_ROLES, uid % 20, [S2], name=f"Player {uid}")
+    ctx.emojis = dict(EMOJIS)
+    it, view = open_hub(ctx)
+    edit = press(view, hub.PageButton).response.edits[-1]
+    texts = [e.description for e in edit["embeds"]]
+    assert len(edit["content"]) <= 2000 and texts and all(len(t) <= 4096 for t in texts)
+    assert sum(len(t) for t in texts) <= 6000
+    shown = "\n".join([edit["content"], *texts])
+    assert all(f"<@{uid}> " in shown for uid in range(1, 31)) and "more" not in shown
+    back = press(view, hub.PageButton).response.edits[-1]                          # overview: embeds cleared
+    assert back["embeds"] == []
+
+
+def signups(view):
+    """Everything the sign-up page shows (message text and embeds)."""
+    content, embeds = view.render()
+    return "\n".join([content, *(e.description for e in embeds)])
+
+
+def test_a_hundred_sign_ups_are_paged_and_every_page_fits(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    for uid in range(1, 101):
+        add_player(ctx, run, uid, ALL_ROLES, uid % 20, [S2], name=f"Player {uid}")
+    ctx.emojis = dict(EMOJIS)
+    it, view = open_hub(ctx)
+    press(view, hub.PageButton)
+    seen, pages = set(), 0
+    while True:
+        content, embeds = view.render()
+        assert len(content) <= 2000 and sum(len(e.description) for e in embeds) <= 6000
+        text = signups(view)
+        assert f"page {pages + 1}/" in content
+        seen |= {uid for uid in range(1, 101) if f"<@{uid}> " in text}
+        pages += 1
+        nxt = next(c for c in view.children if isinstance(c, hub.ListPageButton) and c.step == 1)
+        if nxt.disabled:
+            break
+        run_async(nxt.callback(organizer(user_id=500)))
+    assert seen == set(range(1, 101)) and 3 <= pages <= 5
+    prev = next(c for c in view.children if isinstance(c, hub.ListPageButton) and c.step == -1)
+    run_async(prev.callback(organizer(user_id=500)))
+    assert f"page {pages - 1}/{pages}" in view.render()[0]
+
+
+def test_the_role_filter_narrows_the_list_and_starts_at_page_one(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["main_tank"], 2, [S2], name="Alice")
+    add_player(ctx, run, 2, ["regen", "caster"], 5, [S2], name="Bob")
+    add_player(ctx, run, 3, ["regen"], 1, [S2], name="Cy")
+    ctx.emojis = dict(EMOJIS)
+    it, view = open_hub(ctx)
+    assert not any(isinstance(c, hub.RoleFilterSelect) for c in view.children)    # only on the sign-up page
+    press(view, hub.PageButton)
+    pick = next(c for c in view.children if isinstance(c, hub.RoleFilterSelect))
+    assert [o.value for o in pick.options] == ["all", *ALL_ROLES]
+    assert str(pick.options[1].emoji) == "<:MT:11>"
+    pick._values = ["regen"]
+    run_async(pick.callback(organizer(user_id=500)))
+    text = signups(view)
+    assert "<@2> " in text and "<@3> " in text and "<@1> " not in text
+    assert "3 ticked" in text and "2 can play Regen" in text
+    pick = next(c for c in view.children if isinstance(c, hub.RoleFilterSelect))
+    assert next(o for o in pick.options if o.value == "regen").default
+    pick._values = ["all"]
+    run_async(pick.callback(organizer(user_id=500)))
+    assert "<@1> " in signups(view)

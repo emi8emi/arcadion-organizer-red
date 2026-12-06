@@ -42,6 +42,14 @@ class FFLogsClient:
     def __init__(self, client_id, client_secret):
         self.client_id, self.client_secret = client_id, client_secret
         self._token, self._expires = None, 0.0
+        self.monitor = None                         # optional callable(ok: bool, error: str | None), set by the bot
+
+    def _note(self, ok, error=None):
+        if self.monitor is not None:
+            try:
+                self.monitor(ok, error)
+            except Exception:                       # watching must never break a lookup
+                pass
 
     async def _post(self, session, url, **kw):
         async with session.post(url, **kw) as resp:
@@ -50,6 +58,16 @@ class FFLogsClient:
             return await resp.json()
 
     async def query(self, query, variables):
+        """One FFLogs call. Every outcome is reported to `monitor` so the bot knows when FFLogs stops answering."""
+        try:
+            data = await self._query_once(query, variables)
+        except FFLogsError as e:
+            self._note(False, str(e))
+            raise
+        self._note(True)
+        return data
+
+    async def _query_once(self, query, variables):
         import aiohttp
         try:
             timeout = aiohttp.ClientTimeout(total=TIMEOUT_S)
@@ -68,6 +86,12 @@ class FFLogsClient:
         return body.get("data")
 
     _query = query                                  # old name, still used by identity()
+
+    async def rate_limit(self):
+        """(points per hour, points spent this hour, seconds until the hour resets). Asking costs no points."""
+        data = await self.query("{ rateLimitData { limitPerHour pointsSpentThisHour pointsResetIn } }", {})
+        r = (data or {}).get("rateLimitData") or {}
+        return r.get("limitPerHour"), r.get("pointsSpentThisHour"), r.get("pointsResetIn")
 
     async def identity(self, lodestone_id=None, fflogs_id=None):
         """LogsIdentity of the character's most recent name/server, or None if FFLogs does not know it."""

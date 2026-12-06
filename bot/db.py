@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 15
+REQUIRED_SCHEMA_VERSION = 18
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -866,6 +866,244 @@ class DB:
                 "INSERT INTO party_wrapups (party_id, reporter_id, nobody, reached_target, created_utc) "
                 "VALUES (?, ?, NULL, ?, ?) ON CONFLICT (party_id, reporter_id) DO UPDATE SET "
                 "reached_target = EXCLUDED.reached_target", (party["id"], str(reporter_id), bool(reached), iso(now)))
+
+    def set_reached_idx(self, party, reporter_id, idx, now):
+        """The checkpoint this player says the party got furthest to (kept apart from the other two answers)."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO party_wrapups (party_id, reporter_id, nobody, reached_idx, created_utc) "
+                "VALUES (?, ?, NULL, ?, ?) ON CONFLICT (party_id, reporter_id) DO UPDATE SET "
+                "reached_idx = EXCLUDED.reached_idx", (party["id"], str(reporter_id), int(idx), iso(now)))
+
+    def reached_idx_answers(self, party_id):
+        return [r["reached_idx"] for r in self.conn.execute(
+            "SELECT reached_idx FROM party_wrapups WHERE party_id = ? AND reached_idx IS NOT NULL ORDER BY reporter_id",
+            (party_id,)).fetchall()]
+
+    # ------------------------------------------------------------ FFLogs jobs
+
+    def enqueue_prog_job(self, character_id, reason, due, now, fight_id=None, party_id=None, window=None):
+        """Queue one lookup unless an identical one is already waiting. Returns the job id or None."""
+        dup = self.conn.execute(
+            "SELECT id FROM prog_jobs WHERE status = 'queued' AND character_id = ? AND reason = ? "
+            "AND fight_id IS NOT DISTINCT FROM ? AND party_id IS NOT DISTINCT FROM ?",
+            (character_id, reason, fight_id, party_id)).fetchone()
+        if dup:
+            return None
+        with self.conn:
+            return self.conn.execute(
+                "INSERT INTO prog_jobs (character_id, fight_id, reason, party_id, window_start_utc, window_end_utc, "
+                "due_utc, created_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                (character_id, fight_id, reason, party_id, iso(window[0]) if window else None,
+                 iso(window[1]) if window else None, iso(due), iso(now))).fetchone()["id"]
+
+    def due_prog_jobs(self, reason, now, limit):
+        return self.conn.execute(
+            "SELECT * FROM prog_jobs WHERE status = 'queued' AND reason = ? AND due_utc <= ? ORDER BY due_utc, id LIMIT ?",
+            (reason, iso(now), limit)).fetchall()
+
+    def prog_job(self, job_id):
+        return self.conn.execute("SELECT * FROM prog_jobs WHERE id = ?", (job_id,)).fetchone()
+
+    def finish_prog_job(self, job_id, status, now, error=None):
+        with self.conn:
+            self.conn.execute("UPDATE prog_jobs SET status = ?, finished_utc = ?, last_error = ? WHERE id = ?",
+                              (status, iso(now), (error or "")[:300] or None, job_id))
+
+    def retry_prog_job(self, job_id, due, error=None):
+        with self.conn:
+            self.conn.execute("UPDATE prog_jobs SET attempts = attempts + 1, due_utc = ?, last_error = ? WHERE id = ?",
+                              (iso(due), (error or "")[:300] or None, job_id))
+
+    def queued_prog_jobs_of_party(self, party_id):
+        return self.conn.execute("SELECT id FROM prog_jobs WHERE party_id = ? AND status = 'queued'", (party_id,)).fetchall()
+
+    def fflogs_state_of_players(self, fight_id, discord_ids):
+        """{discord_id: {"idx": highest prog map checkpoint of this fight or None, "scanned": any finished scan}}
+        over each player's linked characters, for players with at least one character (one query)."""
+        if not discord_ids:
+            return {}
+        marks = ", ".join("?" for _ in discord_ids)
+        return {r["discord_id"]: {"idx": r["idx"], "scanned": bool(r["scanned"])} for r in self.conn.execute(
+            f"SELECT c.discord_id, MAX(p.checkpoint_idx) AS idx, COUNT(s.lodestone_id) AS scanned "
+            f"FROM characters c LEFT JOIN character_progress p ON p.lodestone_id = c.lodestone_id AND p.fight_id = ? "
+            f"LEFT JOIN character_scans s ON s.lodestone_id = c.lodestone_id AND s.fflogs_id IS NOT NULL "
+            f"WHERE c.discord_id IN ({marks}) GROUP BY c.discord_id",
+            (fight_id, *[str(d) for d in discord_ids])).fetchall()}
+
+    def fflogs_checks_queued(self, fight_id, discord_ids):
+        """{discord_id: waiting lookups} that can change what FFLogs shows for this fight (one query)."""
+        if not discord_ids:
+            return {}
+        marks = ", ".join("?" for _ in discord_ids)
+        return {r["discord_id"]: r["n"] for r in self.conn.execute(
+            f"SELECT c.discord_id, COUNT(*) AS n FROM prog_jobs j JOIN characters c ON c.id = j.character_id "
+            f"WHERE j.status = 'queued' AND c.discord_id IN ({marks}) "
+            f"AND (j.reason IN ('register', 'refresh') OR j.fight_id = ?) GROUP BY c.discord_id",
+            (*[str(d) for d in discord_ids], fight_id)).fetchall()}
+
+    def queued_prog_jobs_of_player(self, discord_id):
+        """Waiting FFLogs lookups for a player's characters, with how many scans run before each (registrations
+        go before refreshes; party-end lookups have their own lane, so their `ahead` is 0)."""
+        return self.conn.execute(
+            "SELECT j.*, c.name, c.world, CASE WHEN j.reason = 'party_end' THEN 0 ELSE ("
+            "  SELECT COUNT(*) FROM prog_jobs o WHERE o.status = 'queued' AND o.id <> j.id AND ("
+            "    (o.reason = j.reason AND (o.due_utc, o.id) < (j.due_utc, j.id))"
+            "    OR (j.reason = 'refresh' AND o.reason = 'register' AND o.due_utc <= j.due_utc))) END AS ahead "
+            "FROM prog_jobs j JOIN characters c ON c.id = j.character_id "
+            "WHERE c.discord_id = ? AND j.status = 'queued' ORDER BY j.id", (str(discord_id),)).fetchall()
+
+    def prog_job_counts(self):
+        return {r["status"]: r["n"] for r in self.conn.execute(
+            "SELECT status, COUNT(*) AS n FROM prog_jobs GROUP BY status").fetchall()}
+
+    def set_party_fflogs(self, party_id, status, reached_idx, checked, total, now):
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO party_fflogs (party_id, status, reached_idx, members_checked, members_total, checked_utc) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (party_id) DO UPDATE SET status = EXCLUDED.status, "
+                "reached_idx = EXCLUDED.reached_idx, members_checked = EXCLUDED.members_checked, "
+                "members_total = EXCLUDED.members_total, checked_utc = EXCLUDED.checked_utc",
+                (party_id, status, reached_idx, checked, total, iso(now)))
+
+    def party_fflogs(self, party_id):
+        return self.conn.execute("SELECT * FROM party_fflogs WHERE party_id = ?", (party_id,)).fetchone()
+
+    # ------------------------------------------------------------ FFLogs prog map (keyed by Lodestone id)
+
+    BEST_FIELDS = ("best_report", "best_fight_id", "best_encounter", "best_phase", "best_phase_abs",
+                   "best_intermission", "best_boss_pct", "best_at_utc")
+
+    def progress_of(self, lodestone_id):
+        rows = self.conn.execute("SELECT * FROM character_progress WHERE lodestone_id = ?", (lodestone_id,)).fetchall()
+        return {r["fight_id"]: r for r in rows}
+
+    def upsert_progress(self, lodestone_id, fight_id, row, now, rank=None):
+        """Merge `row` into the stored progress; nothing ever goes down. Missing keys leave their field alone.
+        The best pull (`best_*`) is replaced as a whole by a better one: by `rank(row)` when given (the prog map
+        passes one that knows the parts of a split fight), else a later phase or the same phase at a lower boss %."""
+        old = self.progress_of(lodestone_id).get(fight_id)
+        cur = {k: old[k] for k in old.keys()} if old else {"kills": 0, "cleared": 0}
+        for key in ("kills", "cleared", "checkpoint_idx"):
+            if row.get(key) is not None:
+                cur[key] = max(row[key], cur.get(key) if cur.get(key) is not None else row[key])
+
+        rank = rank or (lambda r: (r.get("best_phase_abs"),
+                                   -(100.0 if r.get("best_boss_pct") is None else r["best_boss_pct"])))
+        if row.get("best_phase_abs") is not None and (cur.get("best_phase_abs") is None or rank(row) > rank(cur)):
+            cur.update({k: row.get(k) for k in self.BEST_FIELDS})
+        cols = ("kills", "cleared", *self.BEST_FIELDS, "checkpoint_idx")
+        with self.conn:
+            self.conn.execute(
+                f"INSERT INTO character_progress (lodestone_id, fight_id, {', '.join(cols)}, checked_utc) "
+                f"VALUES (?, ?, {', '.join('?' for _ in cols)}, ?) ON CONFLICT (lodestone_id, fight_id) DO UPDATE SET "
+                + ", ".join(f"{c} = EXCLUDED.{c}" for c in (*cols, "checked_utc")),
+                (lodestone_id, fight_id, *(cur.get(c) for c in cols), iso(now)))
+
+    def player_reach(self, discord_id):
+        """{fight_id: progress row}: the best row per fight over the characters the player has linked now."""
+        rows = self.conn.execute(
+            "SELECT p.* FROM character_progress p JOIN characters c ON c.lodestone_id = p.lodestone_id "
+            "WHERE c.discord_id = ?", (str(discord_id),)).fetchall()
+        best = {}
+
+        def key(r):
+            return (r["cleared"], -1 if r["checkpoint_idx"] is None else r["checkpoint_idx"],
+                    -1 if r["best_phase_abs"] is None else r["best_phase_abs"],
+                    -(100.0 if r["best_boss_pct"] is None else r["best_boss_pct"]))
+        for r in rows:
+            if r["fight_id"] not in best or key(r) > key(best[r["fight_id"]]):
+                best[r["fight_id"]] = r
+        return best
+
+    def character_scan(self, lodestone_id):
+        return self.conn.execute("SELECT * FROM character_scans WHERE lodestone_id = ?", (lodestone_id,)).fetchone()
+
+    def save_scan(self, lodestone_id, fflogs_id, newest_report_start, now):
+        """Record a finished scan. The newest report seen only moves forward; the character is linked again."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO character_scans (lodestone_id, fflogs_id, scanned_utc, newest_report_start) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT (lodestone_id) DO UPDATE SET "
+                "fflogs_id = COALESCE(EXCLUDED.fflogs_id, character_scans.fflogs_id), scanned_utc = EXCLUDED.scanned_utc, "
+                "newest_report_start = GREATEST(EXCLUDED.newest_report_start, character_scans.newest_report_start), "
+                "unlinked_utc = NULL", (lodestone_id, fflogs_id, iso(now), newest_report_start))
+
+    def mark_unlinked_if_orphaned(self, lodestone_id, now):
+        """No player has this character any more: start its cache clock. Returns True when it was marked."""
+        if self.conn.execute("SELECT 1 FROM characters WHERE lodestone_id = ?", (lodestone_id,)).fetchone():
+            return False
+        if not (self.character_scan(lodestone_id) or self.progress_of(lodestone_id)):
+            return False
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO character_scans (lodestone_id, scanned_utc, unlinked_utc) VALUES (?, ?, ?) "
+                "ON CONFLICT (lodestone_id) DO UPDATE SET unlinked_utc = EXCLUDED.unlinked_utc",
+                (lodestone_id, iso(now), iso(now)))
+        return True
+
+    def relink_scan(self, lodestone_id):
+        """The character is linked again. Returns False when no real scan is cached for it (none, or only the row
+        an unlink of party-end progress created, or a character FFLogs did not know)."""
+        scan = self.character_scan(lodestone_id)
+        if scan is None or scan["fflogs_id"] is None:
+            return False
+        with self.conn:
+            self.conn.execute("UPDATE character_scans SET unlinked_utc = NULL WHERE lodestone_id = ?", (lodestone_id,))
+        return True
+
+    def purge_unlinked_progress(self, cutoff):
+        """Forget characters unlinked before `cutoff`. Returns how many characters were forgotten."""
+        gone = [r["lodestone_id"] for r in self.conn.execute(
+            "SELECT lodestone_id FROM character_scans WHERE unlinked_utc IS NOT NULL AND unlinked_utc < ? "
+            "AND NOT EXISTS (SELECT 1 FROM characters c WHERE c.lodestone_id = character_scans.lodestone_id)",
+            (iso(cutoff),)).fetchall()]
+        with self.conn:
+            for lid in gone:
+                self.conn.execute("DELETE FROM character_progress WHERE lodestone_id = ?", (lid,))
+                self.conn.execute("DELETE FROM character_scans WHERE lodestone_id = ?", (lid,))
+        return len(gone)
+
+    def characters_missing_progress(self, fight_id):
+        """Linked characters with no prog map row for this fight and no scan already waiting."""
+        return self.conn.execute(
+            "SELECT c.* FROM characters c WHERE NOT EXISTS (SELECT 1 FROM character_progress p "
+            "WHERE p.lodestone_id = c.lodestone_id AND p.fight_id = ?) AND NOT EXISTS (SELECT 1 FROM prog_jobs j "
+            "WHERE j.character_id = c.id AND j.reason IN ('register', 'refresh') AND j.status = 'queued') ORDER BY c.id",
+            (fight_id,)).fetchall()
+
+    def characters_due_refresh(self, cutoff):
+        """Linked characters not scanned since `cutoff` (or never), with no lookup already waiting."""
+        return self.conn.execute(
+            "SELECT c.* FROM characters c LEFT JOIN character_scans s ON s.lodestone_id = c.lodestone_id "
+            "WHERE (s.scanned_utc IS NULL OR s.scanned_utc < ?) AND NOT EXISTS (SELECT 1 FROM prog_jobs j "
+            "WHERE j.character_id = c.id AND j.reason IN ('register', 'refresh') AND j.status = 'queued') ORDER BY c.id",
+            (iso(cutoff),)).fetchall()
+
+    # ------------------------------------------------------------ service status (FFLogs)
+
+    def service_status(self, name):
+        return self.conn.execute("SELECT * FROM service_status WHERE name = ?", (name,)).fetchone()
+
+    def record_service(self, name, ok, now, error=None):
+        """Note one call to an outside service. Returns True when this call ended a run of failures."""
+        before = self.service_status(name)
+        was_down = bool(before and before["fail_since_utc"])
+        with self.conn:
+            self.conn.execute("INSERT INTO service_status (name) VALUES (?) ON CONFLICT DO NOTHING", (name,))
+            if ok:
+                self.conn.execute("UPDATE service_status SET ok_utc = ?, fail_since_utc = NULL WHERE name = ?",
+                                  (iso(now), name))
+            else:
+                self.conn.execute(
+                    "UPDATE service_status SET last_fail_utc = ?, last_error = ?, "
+                    "fail_since_utc = COALESCE(fail_since_utc, ?) WHERE name = ?",
+                    (iso(now), (error or "")[:300], iso(now), name))
+        return bool(ok and was_down)
+
+    def mark_service_alerted(self, name, now):
+        with self.conn:
+            self.conn.execute("UPDATE service_status SET alerted_utc = ? WHERE name = ?", (iso(now) if now else None, name))
 
     def reached_counts(self, party_id):
         """(said yes, said no) to "did the party reach its target?"."""

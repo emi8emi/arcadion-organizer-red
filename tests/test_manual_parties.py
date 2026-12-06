@@ -84,7 +84,9 @@ def test_the_filter_modal_sets_the_filters_and_the_list_text_says_so(ctx, make_r
     modal.role._values, modal.lo._values, modal.hi._values, modal.scope._values = ["main_tank"], ["5"], ["-"], ["slot"]
     run_async(modal.on_submit(organizer(user_id=500)))
     assert (view.f_role, view.f_min, view.f_max) == ("main_tank", 5, None)
-    assert "Filter: Main tank, prog ≥ 5" in view.render() and "1 match" in view.render()
+    from bot.services import checkpoint_name
+    five = checkpoint_name(ctx.db.checkpoints(run["fight_id"]), 5)
+    assert f"Filter: Main tank, prog ≥ {five}" in view.render() and "1 match" in view.render()
     modal = slot_editor.FilterModal(view)
     modal.lo._values, modal.hi._values = ["8"], ["2"]
     run_async(modal.on_submit(organizer(user_id=500)))
@@ -236,3 +238,16 @@ def test_with_more_than_24_parties_the_party_filter_is_typed(ctx, make_run, cloc
     modal.party._value = "99"
     run_async(modal.on_submit(organizer(user_id=500)))
     assert view.f_party is None and "There is no party 99" in view.notice
+
+
+def test_the_player_picker_names_the_prog_point(ctx, make_run, clock):
+    from bot.services import checkpoint_name
+    run, slot, chan = setup(ctx, make_run)
+    view = editor(ctx, slot)
+    make_party(view)
+    pick(view, view.action_select, "add")
+    labels = [o.label for o in view.object_select.options]
+    cps = ctx.db.checkpoints(run["fight_id"])
+    assert any(lab.endswith(f" · {checkpoint_name(cps, 8)}") for lab in labels)
+    assert not any("prog " in lab for lab in labels)
+    assert checkpoint_name(cps, 8).startswith("P") and not checkpoint_name(cps, 8)[0].isdigit()

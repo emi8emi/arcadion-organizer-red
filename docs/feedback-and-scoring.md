@@ -1,0 +1,160 @@
+# Feedback, scores and prog
+
+How party feedback, FFLogs prog and player scores are collected and what reaches the solver. Config keys are listed in the [README](../README.md#settings).
+
+## Scores
+
+Each exported player carries `scores` (reliability, consistency, skill, each 0..1, 0.5 = neutral; `bot/scores.py`). Reliability is
+provisional: (parties played + 1) / (parties played + no-shows + 2), where a no-show is a swap or removal with the reason
+"Did not show up". Consistency and skill are neutral until the FFLogs scorer and a skill measurement feed them. **Scores are
+left out of the fingerprint** on both sides, so a score change never makes a draft stale, while helper grants, the helper
+role and support needs do. The solver turns reliability and consistency into soft costs (its CONFIG.md).
+
+## Expectation reports: did anyone hold the party back?
+
+Party feedback is no longer about liking a party. After a party ends the bot asks one question, and only
+players who fell short of expectations are named. (The older 👍/👎 party ratings, tagged feedback and per-player votes stay in
+the database for pair-compatibility work later, but nobody is asked for them and they are not exported unless
+`export_votes` is true.)
+
+* **Who can answer:** players in the same confirmed party of a slot that has ended, within `vote_window_hours` after
+  the end. Press "Rate party N" in the slot's thread (the button id is unchanged), or use `/rate` if that message is lost.
+* **How:** an ephemeral message "Did the party meet your expectations?" with **Yes, it did** (one tap) and **Not quite…**, a form: who (any member, yourself included), why (not ready / didn't know the fight, tired or not focused,
+  late, left early or no-show, needed more helpers, caused a lot of early wipes, something else) and optional details.
+  Naming a player again replaces your earlier report on them; one reason per submit. "No" removes your reports for the party.
+* **Party result:** the same message has **We reached the target** / **We didn't reach the target**, saved apart from the
+  held-back answer (migration 0015). The dashboard's party page shows the counts. Later FFLogs will record the real result.
+* **Progress when FFLogs can't say (migration 0016):** the same message has an optional dropdown, "How far did the party
+  get?" (the fight's checkpoints; with more than 25, the 25 around the target). The party's value is the **most common
+  answer** (a tie goes to the lower checkpoint). It is labelled **mixed** (answers differ, not trusted), **single**
+  or **agreed**, and always as players' claim until FFLogs can check it, so misuse shows up as a spread on the
+  dashboard party page ("#4×2, #7×1"). `/feedback prog` marks FFLogs data older than `fflogs_stale_days` (3) as stale
+  and then says the selection is unverified. FFLogs calls are recorded in `service_status`; when it keeps failing for
+  `fflogs_alert_minutes` (60) the bot posts once in the **reminder channel** ("FFLogs has not been answering since…"),
+  retries every `fflogs_probe_minutes` (10) and posts again when it answers. Only FFLogs-derived prog is ever
+  marked as verified; a player's answer never overwrites it.
+* **Automatic FFLogs lookups (`bot/prog_queue.py`, migration 0017):** a job queue, worked once a minute in its own loop
+  (so a slow FFLogs never delays reminders). It needs `fflogs_client_id` / `fflogs_client_secret`; `prog_jobs_enabled`
+  switches it off. Reached prog is stored in `prog_scores` and only goes up; the prog a player *selected* is never changed.
+  * **The prog map (`bot/prog_map.py`, migration 0018):** every fight with a prog point file is mapped per
+    character. Each file's `fflogs` block lists every expansion's version of the fight (UWU: 1074, 1061, 1048, 1042)
+    with its zone, and the savage difficulty (101); a fight FFLogs splits in two (M12S: Lindwurm, then Lindwurm II) is
+    one file whose encounters carry a `part`. The bundled files cover every ultimate and the AAC Heavyweight savage tier;
+    all but UWU are placeholders (one point per FFLogs phase, or boss below 75 / 50 / 25 %) for the editor to refine.
+    1. **Kills** (lifetime): one query asks FFLogs' rankings for every encounter of every fight, about 1 point each
+       (about 22 in all). A kill of any version (of the last part, for a split fight) means cleared, checkpoint Clear.
+    2. **Uncleared fights only:** the newest 500 reports are listed (2 points per 100; FFLogs allows no more), the pulls
+       of the reports in those fights' zones are read (1 point per report), and the furthest pull (later phase, then
+       lower boss %) that the character was really in (checked by name and world in the report's players, 1 point per
+       report, at most `prog_best_pull_candidates` (25) reports per fight: shared logs hold many other groups' pulls) is then scored by the full scorer
+       (boss casts, HP and phases, as `/debug score` and the party-end lookup do; about 3–4 points), as the version of
+       the fight it was pulled in and, for a split fight, against its own part's points. The checkpoint is the higher of
+       that and what the pull's phase and boss % alone show. A kill found in a report counts as cleared even when it did not rank.
+       Archived reports are skipped (FFLogs rejects a whole request for one, so that batch is read again one report
+       at a time). For a split fight a pull of a later part always beats one of an earlier part, even a kill.
+    3. Measured on 2026-12-05: 22 points for a character who cleared everything, 30 for a light one, 193 for a heavy
+       progger (500 reports listed, 129 read, two fights fully scored).
+    * **Storage:** `character_progress` (per Lodestone id and fight: kills, cleared, the best pull, the checkpoint) and
+      `character_scans`. Everything only goes up, and is mirrored into `prog_scores`, so `verified_prog`,
+      `/feedback prog` and the demotion rule work as before. A player's reach is read only through the characters they
+      have linked **now**: removing a character takes its progress away from the player at once. The rows stay cached
+      for `prog_cache_days` (30); linking the character again within that time (by anyone) costs no FFLogs points; its
+      `prog_scores` are rebuilt from the cache. A character FFLogs does not know (or hides) is asked again only at the
+      weekly refresh.
+    * **Jobs:** a newly verified character gets a `register` job; every linked character gets an incremental `refresh`
+      (only reports newer than the last scan) every `prog_refresh_days` (7); a new prog point file queues `register`
+      jobs for characters with nothing mapped on it. `prog_register_per_minute` (1) per minute. **Budget guard:**
+      registrations and refreshes run only while this hour's points are under `prog_register_budget_share` (0.5) of
+      the limit, party-end lookups under `prog_party_budget_share` (0.9). Each scan logs its cost.
+    * Reached prog never changes the selected prog: the selection stays the player's max and is only lowered by the
+      demotion rule. The solver export carries the reached checkpoint as `players[].scores.verified_prog` (null if
+      unknown); the solver ignores it for now, and it is not part of the draft fingerprint.
+    * `/feedback prog member` ends with the player's **FFLogs map**: one line per fight, cleared (×kills), the furthest
+      checkpoint with its boss %, date and report link, or no logs. While a lookup for one of the player's characters is still waiting
+      (registration, weekly refresh, or a party-end lookup of that fight) a ⏳ line says so, with how many scans run
+      first and whether it is retrying after an FFLogs error.
+  * **`/debug apicost <name> <world>`** (organizers, FFLogs configured): runs the prog map scan for any FFLogs character
+    (registered with the bot or not) from scratch and reports the points spent per request kind (FFLogs' own
+    per-request figure, so other users of the client do not count), reports listed and read, the result per fight, and
+    how many registrations fit in the hourly budget. It stores nothing.
+  * **`/debug apilist <name> <world> [sizes]`** (organizers): measures what listing the newest N reports (default 30, 60
+    and 90) costs when every report carries its pulls of the fight (`fights(encounterID)` with `kill`, `lastPhase`,
+    `fightPercentage`), and shows how many reports had pulls, the top phase and whether the fight was cleared. Stores nothing.
+  * **Party ended** (button or end of the slot): each member's character is looked up `prog_party_delay_minutes` (15) later,
+    reading only pulls inside the slot window (± `prog_window_margin_minutes`). No pulls yet: retried after 2 h and 12 h.
+    The party's **furthest checkpoint** is the highest one at least two members reached in the window; once two members
+    have logs the others are not waited for. It is shown on the dashboard party page next to the players' answers, with
+    "⚠ players said more than FFLogs shows" when they overshoot (the misuse signal), and in `/feedback prog`.
+  * FFLogs failing keeps the job queued and retried 10 minutes later; the outage notice above tells the organizers.
+* **Storage (migration 0014):** `party_holdbacks` (one row per reporter, player and reason; kept when the party is
+  deleted, with the reporter's name, which only the database holds) and `party_wrapups` (who answered, yes or no).
+* **Organizers:** `/feedback summary` shows per player how many different players named them for each reason and
+  whether they said so themselves. `/feedback player [player]` lists the reports with their notes, never the reporter,
+  and lets you **Flag as needing support** (the organizer's decision; reports only suggest it) or **Dismiss** one that looks like misuse (it stops counting everywhere but stays on record; **Restore** undoes it).
+  The `/run hub` overview adds "💡 Consider flagging <player> as needing support" when `holdback_suggest_reporters` (2)
+  different players named them for not ready / needed more helpers / early wipes, or they said so themselves, and they are not flagged yet.
+* **Scores (`bot/scores.py`):** reports lower the player's score towards the solver, only reports from *other* players
+  count (a self-report never lowers your own score), only after `holdback_min_reporters` (2) different players, each by
+  `holdback_weights[reason] * 0.1` fading linearly over `vote_expiry_days`: skill (not ready, needed helpers, early
+  wipes; capped at -0.35), consistency (tired; -0.3) and reliability (late, left early, no-show; -0.3). Dismissed
+  reports are ignored. Scores stay out of the draft fingerprint.
+
+* **Temporary demotion (`votes.demoted_players`, used by the export):** a player is placed one checkpoint below the prog
+  they chose when other players reported them for the mechanics (`demote_reasons`: not ready, early wipes) in one party
+  (`demote_one_party_reporters`, 4 different players) or in several (`demote_multi_party_reporters` 2 in each of
+  `demote_multi_party_count` 2 parties), for this fight. It lifts after `demote_recover_parties` (2) parties that ended
+  after the last such report and got none, and dismissing the reports lifts it right away. Helpers are never demoted.
+  The export warns which players were moved and why, and the changed prog makes an existing draft stale (re-export).
+  Support (the organizer's flag, suggested from 2 reporters) is the first step; this is the second.
+* **Seeing it:** `/run hub` lists players currently placed lower ("⬇ … clean parties 0/2"). `/feedback prog member` shows one
+  player's **selected** prog, what **FFLogs** shows they reached per verified character (highest confirmed and latest run, from
+  `/debug score`), the **expected** prog the solver uses and why, a ✅/⚠ check of the selection against FFLogs, their reports
+  and support flag. `/debug score` only records the reached prog
+  (`prog_scores`); it never changes the prog a player selected, so the two can be compared.
+
+## Older ratings (kept, not asked for any more)
+
+* **Who can rate:** players who were in the same confirmed party of a slot that has ended (its start plus
+  `minutes`, or `actual_minutes` if the slot ended early), within `vote_window_hours` after the end.
+* **Storage (migration 0005):** `party_ratings` is append-only (the latest row per voter and party is current);
+  `party_feedback` has one row per player named. A player swapped out of a party takes their ratings and the
+  feedback they gave or got for it with them. The old per-player `votes` table is no longer written, but its
+  rows still count until they pass `vote_expiry_days`.
+* **Into the solver (only when `export_votes` is true):** for each directed pair (voter, player) the bot adds up three things and exports one entry
+  `{"from", "to", "vote": "like"|"dislike", "weight"}` (`weight` is left out when it is exactly 1, so data with
+  only old votes exports exactly as before):
+  1. an old per-player vote, +1 or -1;
+  2. an **inferred** like or dislike: how much better (or worse) the voter rated the parties that had the
+     player than the ones that did not, `(mean with - mean without) / 2` with 👍 = +1 and 👎 = -1, times
+     `n / (n + compat_prior)` where `n` combines both sample sizes. It needs `compat_min_parties` (3) rated
+     parties together and at least one without; someone who rates everything alike, or only ever plays with
+     the same people, infers nothing;
+  3. **tagged feedback**, a dislike of `feedback_weights[category]` that fades linearly to 0 over
+     `vote_expiry_days`. Defaults: toxic 1.0, communication 0.5, late or no-show 0.2, performance 0,
+     other 0 (lateness belongs to reliability and performance to skill scoring, so they count little or not at all
+     here). Feedback that names nobody has no effect on the solver.
+
+  The sign of the sum picks like or dislike; a like weighs at most 1 and a dislike at most 3. Everything is read as
+  of the day's snapshot time, drops anything older than `vote_expiry_days`, and keeps only pairs where both
+  players are in that export, so a rating cast after the cutoff never changes that day's export, fingerprint or
+  import. The solver multiplies its `like` and `dislike` weights by each entry's `weight`.
+  Inferred scores start weak and sharpen as ratings build up; "liked" also reflects how the fight went, which the
+  bot cannot separate.
+* **Organizers:** `/votes summary` still shows the older per-player votes.
+
+**Privacy, honestly.** Players never see anyone's ratings, and organizers using the bot see aggregates and
+anonymised notes only (a note's wording can still give its author away). But the exported signups file contains
+raw `from`/`to` entries, including the inferred and tagged ones, because the solver reads them. Whoever holds an
+export (it is also saved in `exports/` on the bot's machine) or runs the solver can see who rated whom. Hiding the
+direction would need an aggregated pair format and a small solver change. That is left for you to decide.
+
+## Prog points and FFLogs scoring
+
+A fight's checkpoints live in `prog_points/<SHORT>.json` (written by the prog point editor) and the bot syncs them
+into the database on every start, moving stored numbers (players' prog, snapshots, party targets, scorer results) to
+the new numbering by phase and name. Every fight gets a final `Clear` point automatically. The scorer reads a
+player's FFLogs reports, works out which prog points they reached and stores the highest. Points tagged `cleanup`
+have two modes: `normal` ignores the tag, `consistent` only counts a cleanup point reached in enough of the recent
+pulls (3 of 5 unless the file says otherwise). Setting `DEBUG_COMMANDS=1` adds the organizer testing commands
+`/debug score` (run the scorer for a member and store the highest prog they reached; their selected prog is not changed), `/debug setprog`, `/debug sync_checkpoints` (re-read
+the file now) and `/debug complete` (mark approved slots as ended so voting can start).

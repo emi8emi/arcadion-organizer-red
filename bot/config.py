@@ -10,6 +10,9 @@ ROLE_LABELS = {"main_tank": "Main tank", "off_tank": "Off tank", "regen": "Regen
                "melee": "Melee", "ranged": "Ranged", "caster": "Caster"}
 ROLE_SHORT = {"main_tank": "MT", "off_tank": "OT", "regen": "RG", "shield": "SH",
               "melee": "ML", "ranged": "RN", "caster": "CS"}
+# The bot application's emojis (uploaded in the Discord developer portal) shown for each role, by emoji name.
+ROLE_EMOJI = {"main_tank": "MT", "off_tank": "OT", "regen": "REGEN", "shield": "SHIELD", "melee": "MELEE",
+              "ranged": "PRANGE", "caster": "CASTER"}
 
 
 def role_label(role):
@@ -57,6 +60,20 @@ DEFAULTS = {
     "demote_multi_party_reporters": 2,  # ...or this many different reporters in each of...
     "demote_multi_party_count": 2,      # ...this many different parties
     "demote_recover_parties": 2,        # clean parties after the last report that put them back on their chosen prog
+    "fflogs_stale_days": 3,           # FFLogs data older than this is shown as stale in /feedback prog
+    "fflogs_alert_minutes": 60,       # FFLogs failing this long: tell the organizers in the reminder channel once
+    "fflogs_probe_minutes": 10,       # while it is failing, try it again this often to notice when it is back
+    "prog_jobs_enabled": True,          # look characters up on FFLogs by themselves (needs the FFLogs client id and secret)
+    "prog_register_per_minute": 1,      # characters looked up per minute, so a burst of registrations is spread out
+    "prog_party_delay_minutes": 15,     # a party's members are looked up this long after it ended (logs get uploaded late)
+    "prog_party_retry_minutes": [120, 720],   # no logs for the slot yet: try again after these delays, then give up
+    "prog_window_margin_minutes": 30,   # pulls this close to the slot's start / end still count as the party's
+    "prog_cache_days": 30,              # a character nobody has linked any more keeps its FFLogs progress this long
+    "prog_refresh_days": 7,             # linked characters are scanned again (only new reports) this often
+    "prog_register_budget_share": 0.5,  # registrations and refreshes run only under this share of the hourly points
+    "prog_party_budget_share": 0.9,     # party-end lookups run only under this share
+    "prog_best_pull_candidates": 25,    # reports whose players are read (1 point each) to find the furthest pull the character was in
+    "prog_mode": "normal",              # cleanup-tag handling for reached prog (see progscore.MODES)
     "export_votes": False,           # the old like/dislike compatibility is kept but no longer sent to the solver
     "compat_min_parties": 3,         # a like/dislike is inferred for a pair only after this many rated parties together
     "compat_prior": 2,               # shrinks inferred scores towards 0: score = diff * n / (n + prior)

@@ -71,7 +71,7 @@ def test_the_prompt_view_and_modal(ctx, make_run, clock):
         no = player(1)
         await view.children[0].callback(no)                                       # reports exist: asks first
         assert "Replace them?" in no.response.edits[-1]["content"] and ctx.db.holdbacks_by(pa, 1)
-        assert [c.label for c in view.children] == ["Yes, replace my reports", "Keep my reports"]
+        assert [c.label for c in view.children if hasattr(c, "label")] == ["Yes, replace my reports", "Keep my reports"]
         keep = player(1)
         await view.children[1].callback(keep)
         assert "Kept your reports" in keep.response.edits[-1]["content"] and ctx.db.holdbacks_by(pa, 1)
@@ -79,7 +79,7 @@ def test_the_prompt_view_and_modal(ctx, make_run, clock):
         sure = player(1)
         await view.children[0].callback(sure)
         assert "✅ Saved: the party met your expectations" in sure.response.edits[-1]["content"]
-        assert [c.label for c in view.children][:2] == ["Yes, it did", "Not quite…"]
+        assert [c.label for c in view.children if hasattr(c, "label")][:2] == ["Yes, it did", "Not quite…"]
         first = player(3)                                                         # no reports yet: saved straight away
         await open_rating(ctx, first, pa)
         v3 = first.response.sent[0]["view"]
@@ -192,7 +192,7 @@ def test_the_target_question_is_saved_apart_from_the_held_back_answer(ctx, make_
         it = player(1)
         await open_rating(ctx, it, pa)
         view = it.response.sent[0]["view"]
-        labels = [c.label for c in view.children]
+        labels = [c.label for c in view.children if hasattr(c, "label")]
         assert labels == ["Yes, it did", "Not quite…", "We reached the target", "We didn't reach the target"]
         yes = player(1)
         await view.children[2].callback(yes)
