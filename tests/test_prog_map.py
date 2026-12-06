@@ -175,7 +175,7 @@ def test_cleared_everywhere_reads_no_reports(ctx, tmp_path):
     t = use_files(ctx, tmp_path, "TEA", "M9S")
     logs = ScriptedLogs(kills={1062: {"totalKills": 3, "ranks": []}, 101: {"totalKills": 2, "ranks": []}})
     res = scan(ctx, logs)
-    assert len(logs.queries) == 1 and res.reports_listed == 0
+    assert len(logs.asked("recentReports")) == 1 and not logs.asked("fights(") and res.reports_read == 0
     tea = ctx.db.progress_of("LANN")[t["TEA"].fight_id]
     assert (tea["cleared"], tea["kills"], tea["checkpoint_idx"]) == (1, 3, prog_map.clear_idx(t["TEA"]))
     assert ctx.db.progress_of("LANN")[t["M9S"].fight_id]["cleared"] == 1
@@ -409,3 +409,29 @@ def test_a_lindwurm_ii_pull_is_scored_against_its_own_part(ctx, tmp_path, full):
     scan(ctx, logs)
     assert calls == [105, [4, 5, 6, 7, 8]]                               # Lindwurm II's points (and Clear) only
     assert ctx.db.progress_of("LANN")[t["M12S"].fight_id]["checkpoint_idx"] == 6
+
+
+def test_kill_dates_come_from_the_rankings(ctx, tmp_path):
+    t = use_files(ctx, tmp_path, "TEA")
+    logs = ScriptedLogs(kills={1062: {"totalKills": 2, "ranks": [{"startTime": 1_700_000_000_000},
+                                                                  {"startTime": 1_760_000_000_000}]}})
+    scan(ctx, logs)
+    assert ctx.db.progress_of("LANN")[t["TEA"].fight_id]["last_kill_utc"].startswith("2025-10-09")
+
+
+def test_cleared_everywhere_still_learns_the_newest_report(ctx, tmp_path):
+    use_files(ctx, tmp_path, "TEA")
+    logs = ScriptedLogs(kills={1062: {"totalKills": 1, "ranks": []}}, reports=[("R9", 5000, 77)], more=True)
+    scan(ctx, logs)
+    assert ctx.db.character_scan("LANN")["newest_report_start"] == 5000
+    assert len(logs.asked("recentReports")) == 1 and not logs.asked("fights(")
+
+
+def test_last_played_is_the_newest_report_with_a_pull_of_the_fight(ctx, tmp_path):
+    t = use_files(ctx, tmp_path, "TEA")
+    logs = ScriptedLogs(reports=[("R0", 4000, 77), ("R1", 3000, 59), ("R2", 2000, 59)],
+                        fights={"R1": [fpull(1, 1075, 1, 80.0)], "R2": [fpull(2, 1075, 2, 50.0)]},
+                        actors={"R1": ANN, "R2": ANN})
+    scan(ctx, logs)
+    row = ctx.db.progress_of("LANN")[t["TEA"].fight_id]
+    assert row["best_report"] == "R2" and row["last_played_utc"] == prog_map.iso_ms(3000)
