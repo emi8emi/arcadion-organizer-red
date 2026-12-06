@@ -276,7 +276,7 @@ def test_uwu_best_pull_is_scored_from_casts(ctx, tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- showing it
 
-ALL = ("UCoB", "UWU", "TEA", "DSR", "TOP", "FRU", "DM", "M9S", "M10S", "M11S", "M12S")
+ALL = ("UCoB", "UWU", "TEA", "DSR", "TOP", "FRU", "DMU", "M9S", "M10S", "M11S", "M12S")
 
 
 def test_feedback_prog_shows_the_map(ctx, tmp_path):

@@ -41,7 +41,7 @@ def test_bundled_prog_points_are_valid(ctx):
 def test_every_bundled_prog_point_file_loads_and_names_its_fflogs_encounters():
     import json
     files = sorted((ROOT / "prog_points").glob("*.json"))
-    assert {p.stem for p in files} >= {"UCoB", "UWU", "TEA", "DSR", "TOP", "FRU", "DM", "M9S", "M10S", "M11S", "M12S"}
+    assert {p.stem for p in files} >= {"UCoB", "UWU", "TEA", "DSR", "TOP", "FRU", "DMU", "M9S", "M10S", "M11S", "M12S"}
     seen = set()
     for path in files:
         doc = progscore.with_clear(progpoints.load_points(path))
