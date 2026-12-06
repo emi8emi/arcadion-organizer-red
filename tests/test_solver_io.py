@@ -280,3 +280,27 @@ def test_export_without_a_prog_point_file_has_no_trust_fields(ctx, world, monkey
     monkeypatch.setattr(progscore, "load_doc", missing)
     data, _ = build_signups(ctx.db, run, ctx.cfg)
     assert all("ready_prog" not in p["scores"] for p in data["players"])
+
+
+@pytest.mark.skipif(not (SOLVER_DIR / "solve.py").exists(), reason="raid-solver is not next to raid-bot")
+def test_end_to_end_with_trust_and_the_real_solver(ctx, world, tmp_path):
+    """Player 1 claims 3 but FFLogs shows 0: alone that claim fits no party with the others (all at 0); trust seats
+    them at 0, so the real solver fills the party, and their target stays within max_prog."""
+    run, ids = world
+    cid, enc, now = lowered(ctx, claim=3)
+    ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc, confirmed_idx, confirmed_utc) "
+                        "VALUES (?, ?, '{}', ?, 0, ?)", (cid, enc, now, now))
+    ctx.db.conn.commit()
+    data, _ = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    p1 = next(p for p in data["players"] if p["id"] == "1")
+    assert (p1["prog"], p1["scores"]["max_prog"]) == (3, 0)
+    signups = tmp_path / "signups.json"
+    signups.write_text(json.dumps(data))
+    out = tmp_path / "draft.json"
+    done = subprocess.run([sys.executable, str(SOLVER_DIR / "solve.py"), str(signups), "-o", str(out),
+                           "--config", str(SOLVER_DIR / "config.json")], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    draft = json.loads(out.read_text())
+    assert len(draft["parties"]) == 1 and draft["parties"][0]["target"]["index"] == 0
+    summary = import_draft(ctx.db, run, draft, ctx.cfg)
+    assert summary["parties"] == 1 and summary["seated"] == 8

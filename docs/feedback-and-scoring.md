@@ -158,3 +158,48 @@ have two modes: `normal` ignores the tag, `consistent` only counts a cleanup poi
 pulls (3 of 5 unless the file says otherwise). Setting `DEBUG_COMMANDS=1` adds the organizer testing commands
 `/debug score` (run the scorer for a member and store the highest prog they reached; their selected prog is not changed), `/debug setprog`, `/debug sync_checkpoints` (re-read
 the file now) and `/debug complete` (mark approved slots as ended so voting can start).
+
+## Prog trust: where the solver may seat a player
+
+Some players select a prog point above what they have reached. The export does not change the prog they selected;
+it adds two numbers to each player's `scores` (left out of the fingerprint, so trust never makes a draft stale):
+**`ready_prog`**, where the player belongs, and **`max_prog`**, the furthest the solver may seat them. The solver
+never goes above max and charges `unready` per checkpoint above ready, so a "try" between them is only used when it
+fills a party. Code: `bot/trust.py`; design: `docs/superpowers/specs/2026-12-05-prog-trust-design.md`.
+
+**What FFLogs shows (`s`)** is the export's `verified_prog`. Without it (no character, no logs, not checked yet) the
+claim stands, and the party-end check tests it later (see trust events).
+
+**The gap** between the claim `c` and `s`: *small* is the next checkpoint (enrage → next phase fresh counts) without
+crossing a roadblock; *stretch* is anything up to the end of the phase after `s`, or any claim past a roadblock (a
+point tagged `cleanup`, `s <= roadblock < c`); *far* is beyond that.
+
+| trust | small | stretch / roadblock | far |
+|---|---|---|---|
+| low (< 0.4) | at `s` | at `s` | at `s` |
+| medium | at the claim | at `s` | at `s` |
+| high (≥ 0.7) | at the claim | ready `s`, may try the claim | within the phase after `s` |
+
+- **Momentum:** not having played the fight for `trust_momentum_days` (30) judges a gap one band lower.
+- **Rust** (measured at the day's snapshot): days since the player last played the fight (newest pull, kill, best
+  pull, FFLogs-confirmed pull or ended bot party): 30 / 90 / 180 days → 1 / 2 / 3 checkpoints down (`rust_days`); no
+  report of anything for `rust_inactive_days` (14) → one more. 10+ kills cap it at 1 checkpoint ("just short of
+  Clear"), 1–9 kills at 2 (`rust_cap_experienced`, `rust_cap_some`). Trust cannot undo rust, except that high trust may
+  still try at what they reached. Playing again clears it; nothing is stored.
+- Helpers are never lowered.
+
+**Trust** is a number per player and fight: `(prior × k + sum of events) / (k + events)`, `k` =
+`trust_prior_weight` (3). The prior is the player's average on their other fights (0.5 for a new player), so a
+player trusted elsewhere starts high and one failure drops them to medium; a new player reaches high after two
+good events. Events, at most one per run and kind:
+
+- **1, backed claim:** at a snapshot the claim was at or below the FFLogs-confirmed checkpoint, or FFLogs confirmed it
+  within `trust_confirm_days` (30).
+- **0, unbacked claim:** 30+ days later FFLogs still does not show it, though the player has played the fight since.
+- **1, party held up:** an ended party whose party-end FFLogs check (one uploader is enough) reached the party's
+  target, while the player's claim was not backed by their own logs. This is how players without logs earn trust.
+- **0, held the party back:** a report that was not dismissed, `not_ready` or `early_wipes` (`needed_helpers` 0.5). A
+  party that fell short does not count against anyone without a report.
+
+Organizers see and override it with `/trust player [content] [level]` (high / low / auto). The export reply lists
+everyone seated below their claim, with the reason.
