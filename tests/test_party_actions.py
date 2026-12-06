@@ -31,6 +31,9 @@ class Thread(FakeThread):
     async def add_user(self, user):
         self.added.append(user.id)
 
+    async def delete(self):
+        self.thread_deleted = True
+
 
 class Channel(FakeParties):
     async def create_thread(self, name, type=None, auto_archive_duration=None):
@@ -98,7 +101,7 @@ def test_a_member_confirms_and_the_party_is_done_with_play_time_and_a_rate_butto
     logs = {r["discord_id"]: r["minutes"] for r in ctx.db.conn.execute("SELECT * FROM play_log")}
     assert logs == {str(i): 40 for i in range(1, 9)}
     assert "✅ Ended" in thread.edits[-1]["content"]
-    assert "meet your expectations" in thread.sent[-1]["content"] and thread.sent[-1]["view"] is not None
+    assert "share your feedback" in thread.sent[-1]["content"] and thread.sent[-1]["view"] is not None
     assert time_reason(p, ctx.cfg, clock["now"]) == ""                  # ratings open before the slot would end
 
 
@@ -162,7 +165,6 @@ def test_the_slot_prompt_skips_parties_that_already_have_their_button(ctx, make_
     at(clock, "2026-11-03T01:00")
     assert run_async(post_rating_prompts(ctx)) == 0                      # nothing left to prompt in slot 1
     assert len(thread.sent) == sent
-    assert {r["slot_key"]: r["rating_posted_utc"] for r in ctx.db.run_slots(run["id"])}[S2]
 
 
 # ---------------------------------------------------------------- swapping

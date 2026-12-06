@@ -45,7 +45,8 @@ DEFAULTS = {
     "reminder_interval_minutes": 30,
     "dm_on_confirm": True,           # DM a player the party time and thread link when they press "I'll be there"
     "parties_channel_id": None,      # where /draft approve posts the parties (one thread per slot)
-    "vote_window_hours": 72,         # how long after a slot ends its players may rate each other
+    "vote_window_hours": 72,         # how long after a slot ends its players may rate each other (thread cleanup off)
+    "thread_cleanup_days": 2,        # delete a party's thread this many days after it ended (0 = never; /settings)
     "vote_expiry_days": 90,          # older votes stop counting (export and /votes summary)
     "vote_floor": 3,                 # /votes summary and /feedback summary hide ratings of players with fewer votes than this
     # How strongly tagged feedback counts as a dislike from the reporter towards the player named (0 = not at all);

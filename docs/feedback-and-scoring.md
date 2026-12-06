@@ -17,13 +17,15 @@ players who fell short of expectations are named. (The older 👍/👎 party rat
 the database for pair-compatibility work later, but nobody is asked for them and they are not exported unless
 `export_votes` is true.)
 
-* **Who can answer:** players in the same confirmed party of a slot that has ended, within `vote_window_hours` after
-  the end. Press "Rate party N" in the slot's thread (the button id is unchanged), or use `/rate` if that message is lost.
-* **How:** an ephemeral message "Did the party meet your expectations?" with **Yes, it did** (one tap) and **Not quite…**, a form: who (any member, yourself included), why (not ready / didn't know the fight, tired or not focused,
+* **Who can answer:** players in the same confirmed party of a slot that has ended, until the party's thread is
+  deleted (`thread_cleanup_days` after the end, default 2, or earlier with `/debug cleanup`), or within `vote_window_hours` after the end when threads
+  are kept (`thread_cleanup_days` 0). Press "Rate party N" in the party's thread (the button id is unchanged), or use `/rate` if that message is lost.
+* **How:** an ephemeral message (wording in `bot/views.py` `RATE_TEXT`: gameplay, not the vibes; confidential) with
+  **All good** (one tap) and **I have notes**, a form: who (any member, yourself included), why (not ready / didn't know the fight, tired or not focused,
   late, left early or no-show, needed more helpers, caused a lot of early wipes, something else) and optional details.
-  Naming a player again replaces your earlier report on them; one reason per submit. "No" removes your reports for the party.
-* **Party result:** the same message has **We reached the target** / **We didn't reach the target**, saved apart from the
-  held-back answer (migration 0015). The dashboard's party page shows the counts. Later FFLogs will record the real result.
+  Naming a player again replaces your earlier report on them; one reason per submit. **All good** removes your reports for the party (after asking).
+* **Party result:** derived from the dropdown below (the furthest point at or past the party's target = reached),
+  saved apart from the held-back answer (migration 0015). The dashboard's party page shows the counts.
 * **Progress when FFLogs can't say (migration 0016):** the same message has an optional dropdown, "How far did the party
   get?" (the fight's checkpoints; with more than 25, the 25 around the target). The party's value is the **most common
   answer** (a tie goes to the lower checkpoint). It is labelled **mixed** (answers differ, not trusted), **single**
@@ -115,7 +117,8 @@ the database for pair-compatibility work later, but nobody is asked for them and
 ## Older ratings (kept, not asked for any more)
 
 * **Who can rate:** players who were in the same confirmed party of a slot that has ended (its start plus
-  `minutes`, or `actual_minutes` if the slot ended early), within `vote_window_hours` after the end.
+  `minutes`, or `actual_minutes` if the slot ended early), until its thread is deleted (`thread_cleanup_days`), or
+  within `vote_window_hours` after the end when cleanup is off.
 * **Storage (migration 0005):** `party_ratings` is append-only (the latest row per voter and party is current);
   `party_feedback` has one row per player named. A player swapped out of a party takes their ratings and the
   feedback they gave or got for it with them. The old per-player `votes` table is no longer written, but its
@@ -157,7 +160,8 @@ player's FFLogs reports, works out which prog points they reached and stores the
 have two modes: `normal` ignores the tag, `consistent` only counts a cleanup point reached in enough of the recent
 pulls (3 of 5 unless the file says otherwise). Setting `DEBUG_COMMANDS=1` adds the organizer testing commands
 `/debug score` (run the scorer for a member and store the highest prog they reached; their selected prog is not changed), `/debug setprog`, `/debug sync_checkpoints` (re-read
-the file now) and `/debug complete` (mark approved slots as ended so voting can start).
+the file now) and `/debug complete` (mark approved slots as ended so voting can start); the party-thread
+testing commands (`/debug parties`, `/debug clear_day`, `/debug cleanup`) are in [running-events.md](running-events.md).
 
 ## Prog trust: where the solver may seat a player
 

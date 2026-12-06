@@ -504,7 +504,7 @@ async def draft_confirm(ctx, interaction, name=None, day=None):
     drafts, approved = ctx.db.day_party_counts(run["id"], day_key)
     if drafts == 0:
         return await say(interaction, f"{day_label(day_key)} has no draft parties" +
-                         (" (it is already approved: players are asked in the slot threads)." if approved else
+                         (" (it is already approved: players are asked in their party threads)." if approved else
                           ". Import one with /draft import."))
     channel_id = server_setting(ctx, interaction.guild_id, "parties_channel_id")
     channel = await find_channel(ctx, channel_id)
@@ -539,7 +539,7 @@ async def party_dashboard(ctx, interaction, name=None, day=None):
 
 
 async def draft_approve(ctx, interaction, name=None, day=None):
-    """Confirm one day's draft parties and post them (one thread per slot, one message per party)."""
+    """Confirm one day's draft parties and post them (one thread per party, holding its message)."""
     if not await require_organizer(ctx, interaction):
         return
     run = await find_run(ctx, interaction, name)
@@ -654,7 +654,14 @@ def settings_lines(ctx, guild_id):
             lines.append(f"**{label}:** {_setting_mention(key, default)} (bot default)")
         else:
             lines.append(f"**{label}:** not set")
-    return lines
+    return lines + [cleanup_line(ctx, guild_id)]
+
+
+def cleanup_line(ctx, guild_id):
+    from .votes import cleanup_days
+    own, days = ctx.db.guild_cleanup_days(guild_id), cleanup_days(ctx.db, ctx.cfg, guild_id)
+    text = "never" if not days else f"{days} day{'s' if days != 1 else ''} after the party ends"
+    return f"**Thread cleanup:** {text}" + (" (bot default)" if own is None else "")
 
 
 async def settings_problems(ctx, interaction):
@@ -691,12 +698,16 @@ async def settings_show(ctx, interaction):
 
 
 async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=None, parties_channel=None,
-                       user_panel_channel=None):
+                       user_panel_channel=None, thread_cleanup_days=None):
     if not await require_manage_server(interaction):
         return
     given = {"organizer_role_id": organizer_role, "reminder_channel_id": reminder_channel,
              "parties_channel_id": parties_channel, "user_panel_channel_id": user_panel_channel}
     given = {k: v for k, v in given.items() if v is not None}
+    if thread_cleanup_days is not None:
+        ctx.db.set_guild_cleanup_days(interaction.guild_id, max(0, min(int(thread_cleanup_days), 60)))
+    if not given and thread_cleanup_days is not None:
+        return await say(interaction, "\n".join(["Saved.", *settings_lines(ctx, interaction.guild_id)]))
     if not given:
         return await say(interaction, "Pick at least one option to set.\n"
                          + "\n".join(settings_lines(ctx, interaction.guild_id)))
@@ -709,6 +720,11 @@ async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=N
             warnings.extend(await panel.install_panel(ctx, interaction.guild_id, obj))
             continue
         ctx.db.set_guild_setting(interaction.guild_id, key, obj.id)
+        if key == "reminder_channel_id":
+            from .party_views import channel_is_public
+            if channel_is_public(obj):
+                warnings.append(f"⚠ Everyone can read {obj.mention}. Private help requests go to this channel, so "
+                                "they will be refused until only organizers can see it.")
         if key != "organizer_role_id" and me is not None:
             perms = obj.permissions_for(me)
             if not perms.view_channel or not perms.send_messages:
@@ -716,13 +732,17 @@ async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=N
             elif key == "parties_channel_id" and not (perms.create_public_threads and perms.send_messages_in_threads):
                 warnings.append(f"⚠ I need Create Public Threads and Send Messages in Threads in {obj.mention}.")
             elif key == "parties_channel_id" and not perms.manage_threads:
-                warnings.append(f"⚠ I need Manage Threads in {obj.mention} to remove swapped-out players from a party thread.")
+                warnings.append(f"⚠ I need Manage Threads in {obj.mention} to remove swapped-out players from a party thread "
+                                f"and to delete old party threads.")
     await say(interaction, "\n".join(["Saved.", *settings_lines(ctx, interaction.guild_id), *warnings])[:1990])
 
 
 async def settings_clear(ctx, interaction, setting):
     if not await require_manage_server(interaction):
         return
+    if setting == "thread_cleanup_days":
+        ctx.db.set_guild_cleanup_days(interaction.guild_id, None)
+        return await say(interaction, "\n".join(["Cleared **Thread cleanup**.", *settings_lines(ctx, interaction.guild_id)]))
     if setting not in SETTING_LABELS:
         return await say(interaction, "That is not a setting.")
     if setting == "user_panel_channel_id":
@@ -863,8 +883,53 @@ async def debug_complete(ctx, interaction, name=None, day=None):
     lines = [f"Marked {len(moved)} slot(s) of **{run['name']}** as ended: {', '.join(moved) or 'none'}."]
     if already:
         lines.append(f"{already} slot(s) had already ended and were left alone.")
-    lines.append("The rating button appears in each slot's thread within a minute (or use /rate).")
+    lines.append("The rating button appears in each party's thread within a minute (or use /rate).")
     await say(interaction, "\n".join(lines)[:1990])
+
+
+async def _debug_day(ctx, interaction, name, day):
+    """(run, day key) for a /debug command, or (None, None) after telling the organizer what went wrong."""
+    if not await require_organizer(ctx, interaction):
+        return None, None
+    run = await find_run(ctx, interaction, name)
+    if run is None:
+        return None, None
+    if not day:
+        return run, None
+    row = await find_day(ctx, interaction, run, day)
+    return (run, row["day"]) if row else (None, None)
+
+
+async def debug_parties(ctx, interaction, member, day, count=1, role=None, time=None, name=None, target=0):
+    """Testing aid: `count` approved parties on `day` with `member` in each (one per slot) and test players."""
+    from . import debug_tools
+    run, day_key = await _debug_day(ctx, interaction, name, day)
+    if run is None:
+        return
+    await interaction.response.defer(ephemeral=True)              # creating threads takes a moment
+    lines = await debug_tools.make_parties(ctx, run, day_key, member.id, member.display_name, count=count, role=role,
+                                           time=time, target=target, actor_id=interaction.user.id)
+    await say(interaction, "\n".join(lines)[:1990])
+
+
+async def debug_clear_day(ctx, interaction, day, name=None):
+    """Testing aid: delete every party of a day, with its threads and confirmations."""
+    from . import debug_tools
+    run, day_key = await _debug_day(ctx, interaction, name, day)
+    if run is None:
+        return
+    await interaction.response.defer(ephemeral=True)
+    await say(interaction, "\n".join(await debug_tools.clear_day(ctx, run, day_key))[:1990])
+
+
+async def debug_cleanup(ctx, interaction, day=None, name=None):
+    """Testing aid: delete the threads of ended parties now, without waiting thread_cleanup_days."""
+    from . import debug_tools
+    run, day_key = await _debug_day(ctx, interaction, name, day)
+    if run is None:
+        return
+    await interaction.response.defer(ephemeral=True)
+    await say(interaction, "\n".join(await debug_tools.cleanup_now(ctx, run, day_key))[:1990])
 
 
 async def _debug_fight(ctx, interaction, content):

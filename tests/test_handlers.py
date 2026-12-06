@@ -514,7 +514,8 @@ def test_defaults_from_env_do_not_leak_into_another_server(ctx):
     ctx.db.set_guild_setting(200, "organizer_role_id", 4242)              # their own /settings
     assert is_organizer(ctx, player(6, role_ids=[4242], guild_id=200).user)
     assert not is_organizer(ctx, player(6, role_ids=[ORGANIZER_ROLE_ID], guild_id=200).user)
-    assert "(bot default)" in "\n".join(settings_lines(ctx, 100)) and "(bot default)" not in "\n".join(settings_lines(ctx, 300))
+    role_line = lambda g: next(x for x in settings_lines(ctx, g) if x.startswith("**Organizer role"))   # noqa: E731
+    assert "(bot default)" in role_line(100) and "(bot default)" not in role_line(300)
 
 
 def test_checkpoints_are_labelled_by_phase_number_not_boss_name():

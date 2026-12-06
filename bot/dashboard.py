@@ -48,7 +48,7 @@ def party_issues(ctx, party, members, slot, have, now, thread_ok=True):
                     f"<@{d}> can't make it ({why}). " + ("Swap them out." if approved
                                                           else "Re-export, run the solver and /draft import.")))
     if approved:
-        if not slot["thread_id"] or not party["message_id"]:
+        if not ctx.db.party_thread_id(party) or not party["message_id"]:
             out.append((URGENT, "Not posted in a thread yet. Run /draft approve again."))
         elif not thread_ok:
             out.append((URGENT, "Its thread cannot be found or opened."))
@@ -72,10 +72,11 @@ async def collect(ctx, run, day):
         have = cf.statuses(ctx.db, slot["id"])
         for party, members in cf.slot_parties(ctx.db, slot["id"]):
             ok = True
-            if party["status"] in ("confirmed", "done") and slot["thread_id"]:
-                if slot["id"] not in thread_state:
-                    thread_state[slot["id"]] = await cf._channel(ctx, slot["thread_id"]) is not None
-                ok = thread_state[slot["id"]]
+            thread_id = ctx.db.party_thread_id(party) if party["status"] != "draft" else None
+            if thread_id:
+                if thread_id not in thread_state:
+                    thread_state[thread_id] = await cf._channel(ctx, thread_id) is not None
+                ok = thread_state[thread_id]
             issues = party_issues(ctx, party, members, slot, have, now, ok)
             ids = [m["discord_id"] for m in members]
             rows.append({"slot": slot, "party": party, "members": members, "have": have, "issues": issues,
@@ -84,8 +85,7 @@ async def collect(ctx, run, day):
                          "checkpoints": ctx.db.checkpoints(run["fight_id"]),
                          "level": max((lvl for lvl, _ in issues), default=0),
                          "counts": cf.counts(ctx.db, slot["id"], ids),
-                         "url": (f"https://discord.com/channels/{run['guild_id']}/{slot['thread_id']}"
-                                 if slot["thread_id"] else None)})
+                         "url": cf.thread_url(run, thread_id)})
     return rows
 
 

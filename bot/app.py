@@ -22,6 +22,7 @@ from .parties import auto_end_parties
 from .party_views import PartyEditButton, PartyEndedButton, PartyHelpButton, WhySwappedButton
 from .confirm_views import CancelButton, ConfirmButton
 from .confirmations import send_confirmation_reminders
+from .threads_cleanup import cleanup_threads
 from .services import Ctx
 from .lodestone import LodestoneClient
 
@@ -116,6 +117,10 @@ class RaidBot(discord.Client):
             await send_confirmation_reminders(self.ctx)                          # unconfirmed players, slot starting soon
         except Exception:
             log.exception("confirmation reminders failed")
+        try:
+            await cleanup_threads(self.ctx)                                      # party threads N days after the end
+        except Exception:
+            log.exception("thread cleanup failed")
         try:
             await open_scheduled(self.ctx)                                       # events whose open_at has passed
         except Exception:

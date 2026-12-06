@@ -49,7 +49,7 @@ def test_the_wrap_up_has_a_progress_dropdown_that_keeps_the_other_answers(ctx, m
         await open_rating(ctx, it, pa)
         view = it.response.sent[0]["view"]
         sel = [c for c in view.children if isinstance(c, FurthestSelect)]
-        assert len(sel) == 1 and 1 <= len(sel[0].options) <= 25 and sel[0].row == 2
+        assert len(sel) == 1 and 1 <= len(sel[0].options) <= 25 and sel[0].row == 1
         pick = player(1)
         sel[0]._values = [sel[0].options[3].value]
         await sel[0].callback(pick)

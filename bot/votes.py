@@ -48,20 +48,49 @@ def party_end(row):
     return min(parse_iso(ended), slot_end(row)) if ended else slot_end(row)
 
 
-def window_closes(row, cfg):
-    return party_end(row) + timedelta(hours=cfg["vote_window_hours"])
+def cleanup_days(db, cfg, guild_id):
+    """After how many days a party's thread is deleted on this server (/settings thread_cleanup_days); 0 = never."""
+    own = db.guild_cleanup_days(guild_id)
+    return int(cfg.get("thread_cleanup_days", 2) if own is None else own)
 
 
-def rating_open(row, cfg, now):
+def run_cleanup_days(db, cfg, run_id):
+    run = db.run(run_id)
+    return cleanup_days(db, cfg, run["guild_id"]) if run else 0
+
+
+def thread_gone(row):
+    """When the party's thread was deleted (cleanup or /debug cleanup), or None. Rows without the column: None."""
+    gone = row["thread_gone_utc"] if "thread_gone_utc" in row.keys() else None
+    return parse_iso(gone) if gone else None
+
+
+def window_closes(row, cfg, days=0):
+    """Ratings close when the party's thread is deleted (`days` after the party ended, or earlier if it was deleted
+    early), or `vote_window_hours` after it when threads are kept (days = 0)."""
+    if days:
+        closes = party_end(row) + timedelta(days=days)
+    else:
+        closes = party_end(row) + timedelta(hours=cfg["vote_window_hours"])
+    gone = thread_gone(row)
+    return min(closes, gone) if gone else closes
+
+
+def rating_open(row, cfg, now, days=0):
     """The party has ended and the rating window after it is still open."""
-    return party_end(row) <= now <= window_closes(row, cfg)
+    gone = thread_gone(row)
+    return party_end(row) <= now <= window_closes(row, cfg, days) and not (gone and now >= gone)
 
 
-def time_reason(row, cfg, now):
+def time_reason(row, cfg, now, days=0):
     """Why ratings are closed for this party right now, or '' when they are open."""
     if now < party_end(row):
         return "That party has not ended yet. Ratings open when it does."
-    if now > window_closes(row, cfg):
+    if now > window_closes(row, cfg, days) or (thread_gone(row) and now >= thread_gone(row)):
+        if thread_gone(row):
+            return "The rating window closed when the party's thread was deleted."
+        if days:
+            return f"The rating window closed when the party's thread was deleted, {days} days after the party ended."
         return f"The rating window closed {cfg['vote_window_hours']} hours after the slot ended."
     return ""
 
@@ -78,7 +107,7 @@ def check_rater(db, cfg, now, voter_id, party_id):
         return None, "That party is not confirmed."
     if str(voter_id) not in {m["discord_id"] for m in db.party_members(party_id)}:
         return None, "You were not in that party."
-    why = time_reason(party, cfg, now)
+    why = time_reason(party, cfg, now, run_cleanup_days(db, cfg, party["run_id"]))
     return (None, why) if why else (party, "")
 
 
@@ -116,9 +145,13 @@ def submit_feedback(ctx, reporter_id, party_id, targets, category, note=""):
 def rateable_parties(ctx, user_id):
     """Approved parties of this player whose slot has ended and whose rating window is open, newest first."""
     now = ctx.now()
-    out = []
+    out, days = [], {}
     for p in ctx.db.member_parties(user_id):
-        if rating_open(p, ctx.cfg, now) and len(ctx.db.party_members(p["party_id"])) > 1:
+        if party_end(p) > now:                                  # cheap check first: no setting lookup needed
+            continue
+        if p["run_id"] not in days:
+            days[p["run_id"]] = run_cleanup_days(ctx.db, ctx.cfg, p["run_id"])
+        if rating_open(p, ctx.cfg, now, days[p["run_id"]]) and len(ctx.db.party_members(p["party_id"])) > 1:
             out.append(p)
     return out
 
@@ -334,15 +367,6 @@ def support_suggestions(db, cfg, now):
     return out
 
 
-def submit_reached(ctx, reporter_id, party_id, reached):
-    """Save this player's answer to "did the party reach its target?". Returns (ok, message)."""
-    party, why = check_rater(ctx.db, ctx.cfg, ctx.now(), reporter_id, party_id)
-    if party is None:
-        return False, why
-    ctx.db.set_reached_target(party, reporter_id, bool(reached), ctx.now())
-    return True, ""
-
-
 def demoted_players(db, cfg, as_of, fight_id):
     """{player_id: {"reporters": n, "parties": n}} for players the export places one checkpoint below the prog they chose.
 
@@ -401,6 +425,8 @@ def submit_furthest(ctx, reporter_id, party_id, idx):
     if int(idx) not in {c["idx"] for c in ctx.db.checkpoints(fight)}:
         return False, "That checkpoint is not part of this fight."
     ctx.db.set_reached_idx(party, reporter_id, idx, ctx.now())
+    if party["target_idx"] is not None:                                     # the dashboard's 🎯 line
+        ctx.db.set_reached_target(party, reporter_id, int(idx) >= party["target_idx"], ctx.now())
     return True, ""
 
 

@@ -1,4 +1,4 @@
-"""/draft approve: confirm a day's draft and post it (one thread per slot, one message per party)."""
+"""/draft approve: confirm a day's draft and post it (one thread per party, holding its message)."""
 from bot import handlers
 from bot.posting import party_message, post_day_parties
 from conftest import S2, add_party_players, confirm, draft_for_day, organizer, player, run_async
@@ -78,7 +78,7 @@ def approve(ctx, *args):
     return it
 
 
-def test_approve_confirms_and_posts_one_thread_per_slot_one_message_per_party(ctx, make_run, clock):
+def test_approve_confirms_and_posts_one_thread_per_party(ctx, make_run, clock):
     run, ids = setup_day(ctx, make_run, (S2, S2B))
     chan = FakeParties()
     attach(ctx, chan)
@@ -87,15 +87,15 @@ def test_approve_confirms_and_posts_one_thread_per_slot_one_message_per_party(ct
     assert {p["status"] for p in ctx.db.parties(run["id"])} == {"confirmed"}
     assert len(chan.threads) == 2
     first = chan.threads[7000]
-    assert first.name == "UWU week 1 · Mon 02 Nov 17:00" and len(party_posts(first)) == 1
+    assert first.name == "UWU week 1 · Mon 02 Nov 17:00 · Party 1" and len(party_posts(first)) == 1
     msg = party_posts(first)[0]
     assert msg["allowed_mentions"].users is True and msg["allowed_mentions"].everyone is False
     text = msg["content"]
     assert text.startswith("**Party 1** · <t:") and ":F>" in text and ":R>" in text
     assert "Target: 0: P1 Fresh" in text
     assert "<@" not in text                               # the member list lives in the confirmation message, not here
-    slots = {s["slot_key"]: s for s in ctx.db.run_slots(run["id"])}
-    assert slots[S2]["thread_id"] == "7000" and slots[S2B]["thread_id"] == "7001"
+    assert sorted(p["thread_id"] for p in ctx.db.parties(run["id"])) == ["7000", "7001"]
+    assert all(s["thread_id"] is None for s in ctx.db.run_slots(run["id"]))
     assert all(p["message_id"] for p in ctx.db.parties(run["id"]))
 
 

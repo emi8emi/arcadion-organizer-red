@@ -1,7 +1,7 @@
 """Player confirmations: "are you coming?" for draft and approved parties.
 
 Before approval the organizer runs /draft confirm and the bot posts one message per slot in the parties channel
-pinging that slot's members. After approval the same kind of message goes into the slot's thread for whoever has not
+pinging that slot's members. After approval the same kind of message goes into each party's thread for whoever has not
 confirmed, and again shortly before the slot. Each message has two buttons (see confirm_views.py): Confirm, and
 Can't make it, which asks for a reason (default: unavailable at that slot) and unticks the slot or day so the next
 export, solver run and /draft import can fill the party.
@@ -146,11 +146,14 @@ def _no_ping(ids=()):
     return discord.AllowedMentions(users=[discord.Object(id=int(i)) for i in ids], roles=False, everyone=False)
 
 
-def prompt_text(ctx, run, slot, ask=None, reminder=False):
-    """The text of a confirmation message: every member with a mark. `ask` is the headline sentence."""
+def prompt_text(ctx, run, slot, ask=None, reminder=False, party_ids=None):
+    """The text of a confirmation message: every member with a mark. `ask` is the headline sentence.
+    `party_ids` limits it to those parties (a party's own thread shows only that party)."""
     db = ctx.db
     start = parse_iso(slot["start_utc"])
     parties = slot_parties(db, slot["id"])
+    if party_ids is not None:
+        parties = [(p, ms) for p, ms in parties if p["id"] in party_ids]
     approved = any(p["status"] != "draft" for p, _ in parties)
     have = statuses(db, slot["id"])
     when = f"{discord.utils.format_dt(start, 'F')} ({discord.utils.format_dt(start, 'R')})"
@@ -212,25 +215,34 @@ async def refresh_prompts(ctx, slot_id):
         return []
     run = ctx.db.run(slot["run_id"])
     problems = []
-    for kind, row in prompt_rows(ctx.db, slot_id).items():
+    rows = [(kind, row, legacy_ids(ctx.db, slot_id) if kind == "thread" else None)
+            for kind, row in prompt_rows(ctx.db, slot_id).items()]
+    rows += [("party", row, {row["party_id"]}) for row in ctx.db.party_prompts_of_slot(slot_id)]
+    for kind, row, party_ids in rows:
         chan = await _channel(ctx, row["channel_id"])
         if chan is None:
             problems.append(f"I could not find the {kind} confirmation message to update.")
             continue
         try:
             await chan.get_partial_message(int(row["message_id"])).edit(
-                content=prompt_text(ctx, run, slot), view=ConfirmView(slot_id), allowed_mentions=_no_ping())
+                content=prompt_text(ctx, run, slot, party_ids=party_ids), view=ConfirmView(slot_id),
+                allowed_mentions=_no_ping())
         except Exception as e:
             log.exception("could not edit the confirmation message of slot %s", slot_id)
             problems.append(f"Could not update the {kind} confirmation message ({e}).")
     return problems
 
 
-async def _post_prompt(ctx, run, slot, kind, destination, ping, *, reminder=False, ask=None):
+def legacy_ids(db, slot_id):
+    """Approved parties of the slot without an own thread (posted before per-party threads): they use the slot's."""
+    return {p["id"] for p, _ in slot_parties(db, slot_id, ("confirmed", "done")) if not p["thread_id"]}
+
+
+async def _post_prompt(ctx, run, slot, kind, destination, ping, *, reminder=False, ask=None, party_ids=None):
     """Send a fresh prompt (pinging `ping`), drop the old one and remember the new one. Raises on Discord errors."""
     from .confirm_views import ConfirmView
     old = prompt_rows(ctx.db, slot["id"]).get(kind)
-    msg = await destination.send(prompt_text(ctx, run, slot, ask=ask, reminder=reminder),
+    msg = await destination.send(prompt_text(ctx, run, slot, ask=ask, reminder=reminder, party_ids=party_ids),
                                  allowed_mentions=_no_ping(ping), view=ConfirmView(slot["id"]))
     if old:
         await _forget(ctx, old)
@@ -261,50 +273,120 @@ async def post_draft_prompts(ctx, run, day, channel):
 
 
 async def thread_prompt(ctx, slot_id, *, ping=None, reminder=False):
-    """Approved parties: ask the members who have not confirmed, in the slot's thread. `ping` overrides who is
-    pinged. Returns an error text or ''. Does nothing when everyone has confirmed (a live prompt is refreshed)."""
+    """Approved parties: ask the members who have not confirmed, in their party's thread (parties posted before
+    per-party threads: in the slot's thread). `ping` overrides who is pinged. Returns an error text or ''. Posts
+    nothing where everyone has confirmed (a live prompt is refreshed)."""
     db = ctx.db
     slot = get_slot(db, slot_id)
-    if slot is None or not slot["thread_id"]:
+    if slot is None:
         return ""
     run = db.run(slot["run_id"])
-    ids = member_ids(db, slot_id, ("confirmed", "done"))
-    pending = request(db, run["id"], slot_id, ids, ctx.now())
-    ping = pending if ping is None else ping
+    errors, stale = [], False                           # stale: a live prompt nobody was pinged on needs a refresh
+    for party, members in slot_parties(db, slot_id, ("confirmed", "done")):
+        if party["thread_id"]:
+            err, refresh = await _party_prompt(ctx, run, slot, party, members, ping=ping, reminder=reminder)
+            errors.append(err)
+            stale = stale or refresh
+    err, refresh = await _slot_thread_prompt(ctx, run, slot, ping=ping, reminder=reminder)
+    errors.append(err)
+    if stale or refresh:                                # once for the whole slot, not once per party
+        errors += await refresh_prompts(ctx, slot_id)
+    return "; ".join(e for e in errors if e)
+
+
+async def party_prompt(ctx, run, slot, party, members, *, ping=None, reminder=False):
+    """Ask one party's members in its own thread. Returns an error text or ''."""
+    err, refresh = await _party_prompt(ctx, run, slot, party, members, ping=ping, reminder=reminder)
+    if refresh:
+        return "; ".join(await refresh_prompts(ctx, slot["id"]))
+    return err
+
+
+async def _party_prompt(ctx, run, slot, party, members, *, ping=None, reminder=False):
+    """(error text or '', whether the slot's prompts need a refresh because this one was not reposted)."""
+    from .confirm_views import ConfirmView
+    db = ctx.db
+    ids = [m["discord_id"] for m in members]
+    pending = request(db, run["id"], slot["id"], ids, ctx.now())
+    who = pending if ping is None else [u for u in ping if u in ids]
+    old = db.party_prompt(party["id"])
+    n = party["party_index"] + 1
+    if not who:
+        return "", old is not None
+    thread = await _channel(ctx, party["thread_id"])
+    if thread is None:
+        return f"I could not find party {n}'s thread to ask for confirmations.", False
+    try:
+        msg = await thread.send(prompt_text(ctx, run, slot, reminder=reminder, party_ids={party["id"]}),
+                                allowed_mentions=_no_ping(who), view=ConfirmView(slot["id"]))
+    except Exception as e:
+        log.exception("could not post the confirmation request in thread %s", party["thread_id"])
+        return f"Could not ask for confirmations in party {n}'s thread ({e}).", False
+    if old:
+        await _forget(ctx, old)
+    db.save_party_prompt(party["id"], thread.id, msg.id, ctx.now(), reminded=reminder)
+    return "", False
+
+
+async def _slot_thread_prompt(ctx, run, slot, *, ping=None, reminder=False):
+    """The old shared slot thread, for the parties that have no own thread. Returns (error or '', needs refresh)."""
+    db = ctx.db
+    legacy = legacy_ids(db, slot["id"])
+    if not legacy or not slot["thread_id"]:
+        return "", False
+    ids = [m["discord_id"] for p, ms in slot_parties(db, slot["id"], ("confirmed", "done")) if p["id"] in legacy
+           for m in ms]
+    pending = request(db, run["id"], slot["id"], ids, ctx.now())
+    ping = pending if ping is None else [u for u in ping if u in ids]
     if not ping:
-        return "; ".join(await refresh_prompts(ctx, slot_id))
+        return "", bool(prompt_rows(db, slot["id"]).get("thread"))
     thread = await _channel(ctx, slot["thread_id"])
     if thread is None:
-        return "I could not find the slot's thread to ask for confirmations."
+        return "I could not find the slot's thread to ask for confirmations.", False
     try:
-        await _post_prompt(ctx, run, slot, "thread", thread, ping, reminder=reminder)
+        await _post_prompt(ctx, run, slot, "thread", thread, ping, reminder=reminder, party_ids=legacy)
     except Exception as e:
         log.exception("could not post the confirmation request in thread %s", slot["thread_id"])
-        return f"Could not ask for confirmations in the thread ({e})."
-    return ""
+        return f"Could not ask for confirmations in the thread ({e}).", False
+    return "", False
 
 
 async def send_confirmation_reminders(ctx):
-    """Minute loop: approved slots starting within `confirm_reminder_hours` get one reminder in their thread
-    for the players who still have not confirmed. Returns the number of reminders sent."""
+    """Minute loop: approved parties starting within `confirm_reminder_hours` get one reminder in their thread
+    for the members who still have not confirmed. Returns the number of reminders sent."""
     now, sent = ctx.now(), 0
+    db = ctx.db
     window = timedelta(hours=ctx.cfg.get("confirm_reminder_hours", 3))
-    rows = ctx.db.conn.execute(
-        """SELECT DISTINCT s.id FROM slots s JOIN parties p ON p.slot_id = s.id
-           WHERE p.status = 'confirmed' AND s.thread_id IS NOT NULL""").fetchall()
+    rows = db.conn.execute(
+        """SELECT DISTINCT s.id, s.start_utc FROM slots s JOIN parties p ON p.slot_id = s.id
+           WHERE p.status = 'confirmed' AND (s.thread_id IS NOT NULL OR p.thread_id IS NOT NULL)
+           ORDER BY s.start_utc, s.id""").fetchall()
     for r in rows:
-        slot = get_slot(ctx.db, r["id"])
-        start = parse_iso(slot["start_utc"])
-        if not (now < start <= now + window):
+        if not (now < parse_iso(r["start_utc"]) <= now + window):
             continue
-        prompt = prompt_rows(ctx.db, slot["id"]).get("thread")
-        if prompt and prompt["reminded_utc"]:
-            continue
-        if not [d for d in member_ids(ctx.db, slot["id"], ("confirmed",))
-                if (statuses(ctx.db, slot["id"]).get(d) or {"status": "pending"})["status"] == "pending"]:
-            continue
-        if not await thread_prompt(ctx, slot["id"], reminder=True):
-            sent += 1
+        slot = get_slot(db, r["id"])
+        run = db.run(slot["run_id"])
+        have = statuses(db, slot["id"])
+
+        def waiting(members):
+            return [m["discord_id"] for m in members
+                    if (have.get(m["discord_id"]) or {"status": "pending"})["status"] == "pending"]
+        parties = slot_parties(db, slot["id"], ("confirmed",))
+        for party, members in parties:
+            if not party["thread_id"] or not waiting(members):
+                continue
+            row = db.party_prompt(party["id"])
+            if row and row["reminded_utc"]:
+                continue
+            if not await party_prompt(ctx, run, slot, party, members, reminder=True):
+                sent += 1
+        legacy = legacy_ids(db, slot["id"])
+        prompt = prompt_rows(db, slot["id"]).get("thread")
+        if (slot["thread_id"] and not (prompt and prompt["reminded_utc"])
+                and any(waiting(ms) for p, ms in parties if p["id"] in legacy)):
+            err, _ = await _slot_thread_prompt(ctx, run, slot, reminder=True)
+            if not err:
+                sent += 1
     return sent
 
 
@@ -325,25 +407,26 @@ async def notify_decline(ctx, channel, run, slot, discord_id, code, text, approv
         log.exception("could not tell the organizers about a decline")
 
 
-def thread_url(run, slot):
-    """Link to the slot's thread once the approved parties are posted, else None."""
-    if not slot["thread_id"]:
+def thread_url(run, thread_id):
+    """Link to a thread (a party's, see db.party_thread_id), or None when there is none yet."""
+    if not thread_id:
         return None
-    return f"https://discord.com/channels/{run['guild_id']}/{slot['thread_id']}"
+    return f"https://discord.com/channels/{run['guild_id']}/{thread_id}"
 
 
 def confirmation_dm_text(db, run, slot, discord_id):
     """What a player is DMed after confirming: which party, their role, when, and where the thread is."""
     start = parse_iso(slot["start_utc"])
-    where = ""
+    where, thread_id = "", None
     for party, members in slot_parties(db, slot["id"]):
         mine = next((m for m in members if str(m["discord_id"]) == str(discord_id)), None)
         if mine:
             where = f"**Party {party['party_index'] + 1}** as {role_label(mine['role'])}"
+            thread_id = db.party_thread_id(party) if party["status"] != "draft" else None
             break
     lines = [f"✅ You're confirmed for **{run['name']}**" + (f": {where}." if where else "."),
              f"When: {discord.utils.format_dt(start, 'F')} ({discord.utils.format_dt(start, 'R')})"]
-    url = thread_url(run, slot)
+    url = thread_url(run, thread_id)
     lines.append(f"Party thread: {url}" if url else
                  "The party thread does not exist yet: it is created when the organizers approve the parties.")
     return "\n".join(lines)
@@ -364,7 +447,7 @@ def is_over(slot, now):
 
 
 async def nudge_slot(ctx, slot_id):
-    """Ping the members of a slot who have not answered. Approved parties: in the slot's thread. Draft parties:
+    """Ping the members of a slot who have not answered. Approved parties: in their party threads. Draft parties:
     in the parties channel. Returns a sentence for the organizer."""
     db = ctx.db
     slot = get_slot(db, slot_id)
@@ -374,7 +457,7 @@ async def nudge_slot(ctx, slot_id):
         return "That slot has no parties."
     if any(p["status"] != "draft" for p, _ in parties):
         err = await thread_prompt(ctx, slot_id)
-        return err or "Asked the unconfirmed players in the slot's thread (nobody is pinged when all have confirmed)."
+        return err or "Asked the unconfirmed players in their party threads (nobody is pinged when all have confirmed)."
     channel_id = server_setting(ctx, run["guild_id"], "parties_channel_id")
     channel = await _channel(ctx, channel_id)
     if channel is None:

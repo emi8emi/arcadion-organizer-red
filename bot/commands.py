@@ -7,6 +7,7 @@ from discord import app_commands
 from zoneinfo import available_timezones
 
 from . import character_handlers, handlers, helper_panel, hub, run_edit, trust_handlers
+from .config import ROLES, role_label
 
 
 # 1. Cache the sorted list of timezones globally at startup 
@@ -161,6 +162,28 @@ class DebugGroup(app_commands.Group):
                        day: Optional[str] = None):
         await handlers.debug_complete(self.ctx, interaction, name, day)
 
+    @app_commands.command(name="parties", description="Testing: approved parties on a day with this member in each")
+    @app_commands.describe(member="The real player put in every party", day="Day, like 2026-11-02",
+                           count="How many parties (one per slot, from `time` on)", role="Their seat (default: their first role)",
+                           time="First slot, like 20:00 (default: the day's first slot)", name="Run name (default: the newest run)",
+                           target="Target checkpoint number (default 0)")
+    @app_commands.choices(role=[app_commands.Choice(name=role_label(r), value=r) for r in ROLES])
+    async def parties(self, interaction: discord.Interaction, member: discord.Member, day: str,
+                      count: app_commands.Range[int, 1, 10] = 1, role: Optional[app_commands.Choice[str]] = None,
+                      time: Optional[str] = None, name: Optional[str] = None, target: int = 0):
+        await handlers.debug_parties(self.ctx, interaction, member, day, count, role.value if role else None, time,
+                                     name, target)
+
+    @app_commands.command(name="clear_day", description="Testing: delete every party of a day with its threads")
+    @app_commands.describe(day="Day, like 2026-11-02", name="Run name (default: the newest run)")
+    async def clear_day(self, interaction: discord.Interaction, day: str, name: Optional[str] = None):
+        await handlers.debug_clear_day(self.ctx, interaction, day, name)
+
+    @app_commands.command(name="cleanup", description="Testing: delete ended parties' threads now (no waiting days)")
+    @app_commands.describe(day="Optional: only this day, like 2026-11-02", name="Run name (default: the newest run)")
+    async def cleanup(self, interaction: discord.Interaction, day: Optional[str] = None, name: Optional[str] = None):
+        await handlers.debug_cleanup(self.ctx, interaction, day, name)
+
     @app_commands.command(name="setprog", description="Testing: set a player's current prog point")
     @app_commands.describe(member="Whose prog", checkpoint="Checkpoint number (see /availability for the list)",
                            content="The fight (optional while there is only one)")
@@ -202,7 +225,7 @@ class DebugGroup(app_commands.Group):
 
 class SettingsGroup(app_commands.Group):
     def __init__(self, ctx):
-        super().__init__(name="settings", description="Server settings: organizer role and channels",
+        super().__init__(name="settings", description="Server settings: organizer role, channels, thread cleanup",
                          guild_only=True, default_permissions=discord.Permissions(manage_guild=True))
         self.ctx = ctx
 
@@ -214,19 +237,22 @@ class SettingsGroup(app_commands.Group):
     @app_commands.describe(organizer_role="Role that counts as organizer (Manage Server always counts)",
                            reminder_channel="Channel where I remind organizers to run /draft export",
                            parties_channel="Channel where I create the party threads after /draft approve",
-                           user_panel_channel="Channel where I post and pin the player panel (availability, characters)")
+                           user_panel_channel="Channel where I post and pin the player panel (availability, characters)",
+                           thread_cleanup_days="Delete a party's thread this many days after the party ends (0 = never)")
     async def set(self, interaction: discord.Interaction, organizer_role: Optional[discord.Role] = None,
                   reminder_channel: Optional[discord.TextChannel] = None,
                   parties_channel: Optional[discord.TextChannel] = None,
-                  user_panel_channel: Optional[discord.TextChannel] = None):
+                  user_panel_channel: Optional[discord.TextChannel] = None,
+                  thread_cleanup_days: Optional[app_commands.Range[int, 0, 60]] = None):
         await handlers.settings_set(self.ctx, interaction, organizer_role, reminder_channel, parties_channel,
-                                    user_panel_channel)
+                                    user_panel_channel, thread_cleanup_days)
 
     @app_commands.command(name="clear", description="Remove one setting, so the bot's default applies again")
     @app_commands.choices(setting=[app_commands.Choice(name="Organizer role", value="organizer_role_id"),
                                    app_commands.Choice(name="Reminder channel", value="reminder_channel_id"),
                                    app_commands.Choice(name="Parties channel", value="parties_channel_id"),
-                                   app_commands.Choice(name="User panel channel", value="user_panel_channel_id")])
+                                   app_commands.Choice(name="User panel channel", value="user_panel_channel_id"),
+                                   app_commands.Choice(name="Thread cleanup days", value="thread_cleanup_days")])
     async def clear(self, interaction: discord.Interaction, setting: app_commands.Choice[str]):
         await handlers.settings_clear(self.ctx, interaction, setting.value)
 

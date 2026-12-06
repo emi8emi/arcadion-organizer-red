@@ -125,7 +125,7 @@ def test_a_party_with_players_is_deleted_with_a_reason_they_can_read_afterwards(
     modal.code._values = ["cant_make_it"]
     run_async(modal.on_submit(organizer(user_id=500)))
     assert ctx.db.active_slot_parties(slot) == [] and "Deleted party 1" in view.render()
-    assert chan.threads[7000].deleted                                           # its message left the thread
+    assert chan.threads[7000].thread_deleted                                    # its own thread went with it
     note = next(m for m in chan.sent if "<@1>" in (m["content"] or ""))
     assert "cancelled" in note["content"] and note["view"] is not None
     [change] = [c for c in ctx.db.conn.execute("SELECT * FROM party_changes WHERE kind = 'remove'").fetchall()]

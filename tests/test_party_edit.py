@@ -158,8 +158,9 @@ def test_one_apply_sends_one_notice_per_affected_player(ctx, make_run, clock):
     assert not result.errors and len(ids) == 3
     notices = chan.sent[n:]
     assert len(notices) == 2 and "<@8>" in notices[0]["content"] and "<@13>" in notices[1]["content"]
-    joined = [m for m in thread.sent if m["content"] and "joins party" in m["content"]]
-    assert len(joined) == 1 and "<@30> joins party 1" in joined[0]["content"] and "<@31> joins party 2" in joined[0]["content"]
+    for t, who, n in ((thread, 30, 1), (chan.threads[7001], 31, 2)):      # each party's own thread, one message
+        joined = [m for m in t.sent if m["content"] and "joins party" in m["content"]]
+        assert len(joined) == 1 and f"<@{who}> joins party {n}" in joined[0]["content"]
     assert members(ctx, a)["7"] == "caster" and "30" in members(ctx, a)
 
 

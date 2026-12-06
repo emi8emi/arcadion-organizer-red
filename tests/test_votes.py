@@ -68,6 +68,7 @@ def test_a_draft_party_is_not_rateable(ctx, make_run, clock):
 
 def test_the_window_opens_at_the_end_and_closes_after_vote_window_hours(ctx, make_run, clock):
     run, pa, _ = two_parties(ctx, make_run)
+    ctx.cfg["thread_cleanup_days"] = 0                  # threads kept: the window is vote_window_hours
     end = datetime(2026, 11, 2, 23, 30, tzinfo=UTC)
     check = lambda t: check_rater(ctx.db, ctx.cfg, t, 1, pa)[0]            # noqa: E731
     assert not check(end - timedelta(seconds=1)) and check(end)
@@ -285,9 +286,8 @@ def test_pressing_the_thread_button_opens_a_private_rating_view(ctx, make_run, c
     it = pressed(ctx, 1, pa)
     sent = it.response.sent[0]
     assert sent["ephemeral"] is True and isinstance(sent["view"], RateView)
-    assert "Did the party meet your expectations?" in sent["content"]
-    assert [c.label for c in sent["view"].children if hasattr(c, "label")] == [
-        "Yes, it did", "Not quite…", "We reached the target", "We didn't reach the target"]
+    assert "Click **All good** if everything went well" in sent["content"]
+    assert [c.label for c in sent["view"].children if hasattr(c, "label")][:2] == ["All good", "I have notes"]
     assert "You were not in that party." in pressed(ctx, 9, pa).text
     assert "not ended" in pressed(ctx, 9, pb).text
     at(clock, "2026-11-20T00:00")
@@ -508,11 +508,11 @@ def test_the_loop_posts_the_rate_buttons_once_when_a_slot_ends(ctx, make_run, cl
     assert run_async(post_rating_prompts(ctx)) == 1                                  # S2 only
     thread = chan.threads[7000]
     msg = thread.sent[-1]
-    assert isinstance(msg["view"], RatePromptView) and "meet your expectations" in msg["content"]
+    assert isinstance(msg["view"], RatePromptView) and "share your feedback" in msg["content"]
     assert [c.item.label for c in msg["view"].children] == ["Rate party 1"]
     assert [c.item.custom_id for c in msg["view"].children] == [f"rate:{pa}"]
     assert run_async(post_rating_prompts(ctx)) == 0                                  # once only
-    assert not [m for m in chan.threads[7001].sent if "meet your expectations" in (m["content"] or "")]   # S2B had no prompt yet
+    assert not [m for m in chan.threads[7001].sent if "share your feedback" in (m["content"] or "")]   # S2B had no prompt yet
     at(clock, "2026-11-03T03:00")
     assert run_async(post_rating_prompts(ctx)) == 1
 
@@ -522,7 +522,7 @@ def test_the_prompt_says_nothing_about_votes_and_a_failed_post_is_retried(ctx, m
     at(clock, ENDED)
     chan.threads[7000].fail = 1
     assert run_async(post_rating_prompts(ctx)) == 0
-    assert ctx.db.slots_awaiting_rating()[0]["rating_posted_utc"] is None
+    assert ctx.db.party(pa)["rating_posted_utc"] is None
     ctx.db.add_vote(run["id"], 1, 1, 2, "like", clock["now"])
     assert run_async(post_rating_prompts(ctx)) == 1
     text = chan.threads[7000].sent[-1]["content"]

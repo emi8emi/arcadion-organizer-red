@@ -19,8 +19,9 @@ Nothing is solved automatically: at each cutoff the bot nags the organizers unti
 | 7 | organizer | `/draft export [day]`: the earliest closed day that is not exported yet. An open day is refused unless `force:true` (a forced early export does not stop the reminders). The bot attaches `<run>-<day>-signups.json` and saves it in `exports/`. The reply lists every player prog trust seats below their claim, with the reason (`Trust: …`, see [feedback-and-scoring.md](feedback-and-scoring.md#prog-trust-where-the-solver-may-seat-a-player)); `/trust` shows or overrides a player's trust per fight. `/run close [day]` closes a day now (no day: every remaining day) and `/run extend day new_cutoff` moves a cutoff. |
 | 8 | whoever runs the solver | `python ../raid-solver/solve.py exports/<file>.json -o draft.json` (the solver reads `ready_prog` / `max_prog` from `scores`). |
 | 9 | organizer | `/draft import [day]` with `draft.json`. Without `day` the bot finds the day by matching the draft's fingerprint to the exports. It replaces only that day's draft and refuses a stale file or a slot on another day. Nothing is posted to players yet. |
-| 10 | organizer | `/draft approve [day]` marks that day's draft parties `confirmed` and posts them in `parties_channel_id`: one thread per slot, one message per party (members as mentions with their role, the target checkpoint, helper and "placed below their prog" marks, Discord timestamps). Refused if the day has no draft or is already approved. With no channel configured (or one the bot cannot find) the day is still confirmed and you are told, and players see their party under `/myschedule`. If some posts fail, running it again posts only what is missing. A confirmed day can no longer be replaced by an import. |
-| 11 | players | When a slot ends, the bot (in its once-a-minute loop) posts once in that slot's thread a "Rate party N" button per party ("Did the party meet your expectations?"). See [Expectation reports](feedback-and-scoring.md#expectation-reports-did-anyone-hold-the-party-back). |
+| 10 | organizer | `/draft approve [day]` marks that day's draft parties `confirmed` and posts them in `parties_channel_id`: one public thread per party (`<event> · <day> <time> · Party <n>`), holding its message (members as mentions with their role, the target checkpoint, helper and "placed below their prog" marks, Discord timestamps). Refused if the day has no draft or is already approved. With no channel configured (or one the bot cannot find) the day is still confirmed and you are told, and players see their party under `/myschedule`. If some posts fail, running it again posts only what is missing. A confirmed day can no longer be replaced by an import. |
+| 11 | players | When a slot ends, the bot (in its once-a-minute loop) posts once in each party's thread its "Rate party N" button ("This slot has ended. Please share your feedback on the party's quality…"); a party ended early with its button gets it at once. See [Expectation reports](feedback-and-scoring.md#expectation-reports-did-anyone-hold-the-party-back). |
+| 12 | bot | `thread_cleanup_days` (default 2, per server with `/settings set thread_cleanup_days`, 0 = never) after a party ended (its **Party ended** button, else its slot's end) the bot deletes the party's thread. Ratings close at the same moment. Threads from before per-party threads (one per slot) go once every party of the slot is that old. Without **Manage Threads** the thread stays and the reminder channel is told once. |
 
 Carry-over between days is done by the bot, so the solver is unchanged: each player's `max_per_run` is reduced
 by the parties they already have on earlier days of the same run (players with none left are left out of that
@@ -44,7 +45,7 @@ will play. One prog point per player is still shared by all events (per-fight pr
   (✅ confirmed, ⏳ waiting, ❌ can't make it). Running it again pings only the people who have not answered and
   replaces the old message.
 * **A DM after confirming:** the first time a player presses **I'll be there** for a slot, the bot DMs them their
-  party number, role, the time (local to them) and, once the parties are approved, a link to the slot's thread.
+  party number, role, the time (local to them) and, once the parties are approved, a link to their party's thread.
   Before approval there is no thread yet, so the DM says so. Pressing the button again does not DM again, and a
   player with closed DMs is told so in the reply (they stay confirmed). Switch it off with `dm_on_confirm: false`.
 * **Can't make it** asks for a reason, **unavailable at this slot** by default: it unticks that slot so the next
@@ -54,8 +55,8 @@ will play. One prog point per player is still shared by all events (per-fight pr
   the solver and runs `/draft import` as usual.
 * **Confirmations live per slot and player, not per party**, so a new draft keeps them for everyone still seated in
   the same slot. A new import forgets declines and the rows of players who are no longer seated.
-* **After approval:** the slot thread gets the same message for everyone who has not confirmed (nobody is pinged
-  if all did). `confirm_reminder_hours` (default 3) before the slot, the minute loop pings the still-unconfirmed
+* **After approval:** each party's thread gets the same message, listing only that party, for its members who have
+  not confirmed (nobody is pinged if all did). `confirm_reminder_hours` (default 3) before the slot, the minute loop pings the still-unconfirmed
   once more. A decline in the thread tells the organizers to swap the player out with **Edit composition**; a
   player swapped in is asked to confirm too.
 * **`/party dashboard [day]`** (organizers, private): a day picker, an "only needing attention" filter and a party
@@ -108,7 +109,8 @@ day: display name, roles, prog and their effective limits (defaults included).
 
 ## Party threads: ending, editing and swapping
 
-Each approved party gets a message in its slot's thread with buttons that keep working after a restart.
+Each approved party gets its own public thread, whose first message has buttons that keep working after a restart.
+Parties approved before per-party threads existed keep their shared slot thread.
 
 * **Party ended** (any member, or an organizer): refused before the slot starts, asks for confirmation, then marks
   the party done, logs the minutes played for burnout tracking and posts the rating button. An organizer can end it
@@ -144,16 +146,21 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   (`P2 Nails`), never their numbers.
 * **Change notices**: a player taken out of a party is DMed first (with the *Why was I swapped?* button); if their DMs are closed the notice goes to the parties channel instead, and the organizer is told which players that happened to.
 * **Request help**: every party message has a 🚩 *Request help* button (players in the party and organizers). It asks for
-  an optional note, flags the party (🚩 line on the party message, a line in `/run hub`, an urgent issue on the
-  dashboard) and pings the fight's helper role in the thread, or the organizer role when no helper role is set.
-  Pressing it again (now *Help received*) clears the flag. In the slot editor, **Role…** chooses the role a player
+  an optional note and who should see it. **The party and the organizers** (default) flags the party (🚩 line on the
+  party message, a line in `/run hub`, an urgent issue on the dashboard), says so in the thread (pinging the fight's
+  helper role if one is set) and posts the request in the organizers' reminder channel, pinging the organizer role,
+  with a link to the thread. **Only the organizers (private)** posts only that reminder-channel message (marked
+  private); nothing shows in the thread. It needs the reminder channel to be hidden from `@everyone`: if everyone
+  can read it the request is refused and the player is asked to message an organizer (`/settings set` warns). Without a reminder channel a public request pings the organizer role in the
+  thread as before, and a private one tells the player to contact an organizer. Pressing it again (now *Help
+  received*) clears the flag. In the slot editor, **Role…** chooses the role a player
   sits for the next swap or add (automatic by default).
 * **Helpers in parties**: the slot editor marks seated helpers (⭐) and players who need support (🆘 and the number),
   and the hub and editor warn when a player who needs support has fewer helpers or higher-prog players in their
   party than flagged (a warning for required needs, a note for preferred ones). `/helper` warns about granted
   helpers who lack the helper role and counts role holders who were not granted by hand.
-* **Manual parties**: in the slot editor, **New party…** creates an empty approved party in any slot (it is posted
-  to the slot's thread) and **Delete a party** removes any approved party: an empty one at once, one with players after you give a reason (they are taken out with the usual notice, and the notice's button keeps working after the party is gone). Fill a new party with *Add a player*.
+* **Manual parties**: in the slot editor, **New party…** creates an empty approved party in any slot (it gets its own
+  thread) and **Delete a party** removes any approved party: an empty one at once, one with players after you give a reason (they are taken out with the usual notice, and the notice's button keeps working after the party is gone); its thread is deleted with it. Fill a new party with *Add a player*.
   **Filter players…** narrows the pickers by role, prog range and party (the party filter applies to the lists of seated players), and can list everyone who signed up for the event
   instead of only who ticked the slot.
 * **Edit composition** (organizers): opens a slot editor showing every party of the slot and the standby list.
@@ -166,7 +173,8 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   signed up, does not list the role, has a prog below the party's target, did not tick the slot, is in another
   party of that slot, or would go over their daily or per-run limit; **Apply anyway** forces it. Errors (a full
   party, the same player seated twice) always block. Everything staged is applied in one transaction, with one
-  thread message and one parties-channel notice per player who left the slot, who also gets a **Why was I
+  message in each party thread that changed (a move shows in both parties; players are added to and removed from
+  the threads) and one parties-channel notice per player who left the slot, who also gets a **Why was I
   swapped?** button. Players moved inside the slot are not told they left. Players who join are asked to confirm.
   The old export JSON and `/party import` go through the same code (`bot/party_edit.py`).
 * **Short parties and Party Finder**: a party with fewer than 8 seats is flagged (`⚠ Short by N`) in the
@@ -175,6 +183,17 @@ Each approved party gets a message in its slot's thread with buttons that keep w
 * Edits are allowed until the slot closes. `/draft approve` stores the parties exactly as the solver made them
   (`party_originals`) and every later change goes into `party_changes`, so manual edits can be compared with the
   solver's output later (the aim is that most changes end up being just no-shows).
+
+### Testing party threads (`DEBUG_COMMANDS=1`)
+
+* **`/debug parties member day [count] [role] [time] [target] [name]`**: `count` approved parties on that day, one per
+  slot from `time` on (a player sits in one party per slot), each with `member` as `role` (default: their first role)
+  and seven seed test players who are already confirmed, so only the member is asked. They are posted in their own
+  threads like an approved draft. `uv run python -m bot.seed --remove` deletes the test players later.
+* **`/debug clear_day day [name]`**: deletes every party of the day (drafts too), their threads (old slot threads
+  too), confirmations and draft confirmation messages, so the day can be imported or made again.
+* **`/debug complete [day]`** ends the day's slots now (ratings open); **`/debug cleanup [day] [name]`** then deletes
+  the threads of ended parties at once instead of after `thread_cleanup_days`.
 
 ## Characters
 
