@@ -64,7 +64,8 @@ Trust bands: **low** below 0.4, **medium** 0.4 to 0.7, **high** 0.7 and up (conf
 | **high** | ready = max = `c` | ready = `s`, max = `c` (a try) | ready = first checkpoint of the phase after `s`; max = last checkpoint of that phase, below `c` |
 
 - No gap: ready = max = `c`.
-- Unknown `s`: see "Open question" below.
+- Unknown `s` (no character, no logs on this fight, or not checked yet): the claim stands, ready = max = `c`
+  (Emi). It gets tested when the party ends, through the party-end check (see Trust events).
 - **Momentum:** if the player has not played this fight for `trust_momentum_days` (30), the gap is judged one band
   lower (high → medium, medium → low). Recent progress makes a claim above the logs believable; old progress does not.
 - **Rust** is applied after the table and trust cannot override it (Emi: 30 clears and a year away still should not
@@ -103,8 +104,11 @@ A number in 0..1 per (player, fight), from events on that fight, starting from t
   - The bot keeps only the highest confirmed checkpoint and the date of its pull, not a history. So "backed" means
     that checkpoint is at or above the claim and its pull is no later than 30 days after the snapshot; "unbacked"
     means it is still below the claim, the snapshot is 30+ days old, and `last_played_utc` is after the snapshot.
-  - **party held up, 1:** an ended bot party with a party-end FFLogs check (`party_fflogs.reached_idx`) reached the
-    party's target while the player claimed above their logs.
+  - **party held up, 1:** an ended bot party with a party-end FFLogs check (`party_fflogs.reached_idx`, what at least
+    two members' logs agree the party reached) reached the party's target, while the player's claim was not backed
+    by their own logs (claim above `s`, or `s` unknown). This is how players without logs earn trust.
+  - A party that falls short of its target is **not** by itself a 0 for its unbacked members: one player can sink a
+    party, so the failure is only pinned on someone through a report (below).
   - **held the party back, 0:** a report against the player that was not dismissed, reason `not_ready` or
     `early_wipes` (`needed_helpers` counts 0.5).
 - **Organizer override:** a new `/trust` organizer command sets high / low / auto per player and fight; it replaces
@@ -157,13 +161,6 @@ A number in 0..1 per (player, fight), from events on that fight, starting from t
 - raid-solver: `gen_fake.py` → `solve.py` → `check_draft.py` prints `OK`; compare `stats` before/after: no player
   seated above max, fewer seats above ready than before.
 
-## Open question (Emi's call)
-
-**Unknown `s`** (no character, character but no logs on this fight, or not checked yet): today all three are
-`verified_prog: null`. Proposed: the claim stands (ready = max = `c`), no trust events, and the export reply lists
-them. Alternative: treat "no character" as low trust beyond the first phase. Many players never upload logs and
-parties are not always logged, so treating missing logs as evidence would punish honest players.
-
 ## Calls made in this design (Emi to check)
 
 - Band edges 0.4 / 0.7, prior weight `k = 3`, momentum 30 days, rust thresholds 30/90/180 days and 14 days
@@ -174,3 +171,4 @@ parties are not always logged, so treating missing logs as evidence would punish
 - Trust is computed at export time (not stored), so it is always current and needs no background job.
 - The import does not re-check trust caps; `check_draft.py` and the solver do.
 - Override is per player and fight.
+- A party falling short counts against an unbacked member only through a report, not on its own.
