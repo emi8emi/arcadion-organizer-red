@@ -297,7 +297,10 @@ def test_the_editor_fits_discords_limits_with_a_full_slot(ctx, make_run, clock):
     for action in slot_editor.ACTIONS:
         view.action = action
         view.refresh()
-        assert len(view.render()) <= 1990
+        content, embeds = view.render_parts()
+        assert len(content) <= 2000 and sum(len(e.description) for e in embeds) <= 6000
         for item in view.children:
             assert len(getattr(item, "options", [])) <= 25
-    assert len(view.children) == 12 and {c.row for c in view.children} == {0, 1, 2, 3, 4}
+    rows = [c.row for c in view.children]
+    assert set(rows) == {0, 1, 2, 3, 4} and all(rows.count(r) <= 5 for r in set(rows))
+    assert all(rows.count(r) == 1 for r in (0, 1, 2))                   # a dropdown fills its row alone

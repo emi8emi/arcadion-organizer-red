@@ -130,8 +130,14 @@ Each approved party gets a message in its slot's thread with buttons that keep w
 * **The slot editor** (Edit parties / Edit composition) shows each party's members with their role emoji, prog point by
   name and the same FFLogs mark as the hub, and the standby pool best prog first. Its dropdowns carry the seat's role
   emoji and a second line with prog, roles and FFLogs. Swapping or adding lists the players who can play the open seat
-  first ("can play Regen healer"). It opens on *Add a player* only when a party is short, else on *Swap*. A text too
-  long for one message moves into embeds. Every pick names prog points (`P2 Nails`), never their numbers.
+  first ("can play Regen healer"), clean candidates before those with a warning; a candidate's second line tags
+  the same problems Stage would warn about (`⚠ below target`, `didn't tick`, `in this slot`, `day max`, `run max`).
+  **Fill from standby** stages an Add for every open seat of the picked short party (or of every short party): a
+  standby player who can play the role, without warnings when possible, prog closest to the party's target first
+  (high-prog players stay free); seats nobody can fill are listed. Nothing changes until Apply. Members without a
+  verified character are counted in one line instead of tagged one by one. It opens on *Add a player* only when a
+  party is short, else on *Swap*. A text too long for one message moves into embeds. Every pick names prog points
+  (`P2 Nails`), never their numbers.
 * **Change notices**: a player taken out of a party is DMed first (with the *Why was I swapped?* button); if their DMs are closed the notice goes to the parties channel instead, and the organizer is told which players that happened to.
 * **Request help**: every party message has a 🚩 *Request help* button (players in the party and organizers). It asks for
   an optional note, flags the party (🚩 line on the party message, a line in `/run hub`, an urgent issue on the
