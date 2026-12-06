@@ -166,7 +166,10 @@ class RaidBot(discord.Client):
     async def on_tree_error(self, interaction, error):
         log.exception("command failed", exc_info=error)
         msg = "Something went wrong. The organizers can check the bot log."
-        if interaction.response.is_done():
-            await interaction.followup.send(msg, ephemeral=True)
-        else:
-            await interaction.response.send_message(msg, ephemeral=True)
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+        except Exception as e:                     # expired interaction (10062) or Discord unreachable: nothing to tell
+            log.warning("could not tell the user the command failed: %s", e)
