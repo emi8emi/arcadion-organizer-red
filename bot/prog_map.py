@@ -194,10 +194,15 @@ async def _kills(meter, ctx, char, targets):
     return ((data or {}).get("characterData") or {}).get("character")
 
 
-async def _list(meter, fflogs_id, stop_at):
+def iso_ms(ms):
+    """FFLogs epoch milliseconds -> the database's ISO text."""
+    return iso(datetime.fromtimestamp(ms / 1000, timezone.utc))
+
+
+async def _list(meter, fflogs_id, stop_at, pages=MAX_PAGES):
     """[(code, startTime, zone id or None)] newest first, at most 500; stops at a report already seen."""
     out = []
-    for page in range(1, MAX_PAGES + 1):
+    for page in range(1, pages + 1):
         data = await meter.query("query ($id: Int!, $page: Int!) { characterData { character(id: $id) { "
                                  "recentReports(limit: 100, page: $page) { has_more_pages data { code startTime "
                                  "zone { id } } } } } }", {"id": fflogs_id, "page": page})
@@ -340,6 +345,10 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
     for t in targets:
         kills = sum((found.get(f"e{e}") or {}).get("totalKills") or 0 for e in t.final_encounters)
         row = {"kills": kills, "cleared": int(kills > 0)}
+        kill_ms = [r.get("startTime") or ((r.get("report") or {}).get("startTime")) for e in t.final_encounters
+                   for r in (found.get(f"e{e}") or {}).get("ranks") or []]
+        if any(kill_ms):
+            row["last_kill_utc"] = iso_ms(max(m for m in kill_ms if m))
         if kills:
             row["checkpoint_idx"] = clear_idx(t)
         else:                                         # kills of an earlier part (M12S door) still count
@@ -350,6 +359,11 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
         rows[t.fight_id] = row
     uncleared = [t for t in targets if not rows[t.fight_id]["cleared"]]
     newest = None
+    if not uncleared and char.get("lodestone_id"):      # nothing to read, but when did they last play anything?
+        seen = ctx.db.character_scan(char["lodestone_id"]) if incremental else None
+        listed = await _list(meter, fflogs_id, seen["newest_report_start"] if seen else None, pages=1)
+        result.reports_listed = len(listed)
+        newest = listed[0][1] if listed else None
     if uncleared:
         seen = ctx.db.character_scan(char["lodestone_id"]) if incremental and char.get("lodestone_id") else None
         listed = await _list(meter, fflogs_id, seen["newest_report_start"] if seen else None)
@@ -362,6 +376,9 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
         cache = {}
         for t in uncleared:
             cands = [(code, start, f) for code, (start, fs) in pulls.items() for f in fs if _matches(t, f)]
+            if cands:
+                rows[t.fight_id]["last_played_utc"] = iso_ms(max(start + (f.get("startTime") or 0)
+                                                                 for _, start, f in cands))
             hit = await _best_pull(meter, ctx, char, t, cands, cache)
             if hit is None:
                 continue

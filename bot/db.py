@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 18
+REQUIRED_SCHEMA_VERSION = 19
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -1042,17 +1042,100 @@ class DB:
             if row.get(key) is not None:
                 cur[key] = max(row[key], cur.get(key) if cur.get(key) is not None else row[key])
 
+        for key in ("last_played_utc", "last_kill_utc"):         # ISO strings of one format: max is the newest
+            if row.get(key) is not None:
+                cur[key] = max(row[key], cur.get(key) or row[key])
+
         rank = rank or (lambda r: (r.get("best_phase_abs"),
                                    -(100.0 if r.get("best_boss_pct") is None else r["best_boss_pct"])))
         if row.get("best_phase_abs") is not None and (cur.get("best_phase_abs") is None or rank(row) > rank(cur)):
             cur.update({k: row.get(k) for k in self.BEST_FIELDS})
-        cols = ("kills", "cleared", *self.BEST_FIELDS, "checkpoint_idx")
+        cols = ("kills", "cleared", *self.BEST_FIELDS, "checkpoint_idx", "last_played_utc", "last_kill_utc")
         with self.conn:
             self.conn.execute(
                 f"INSERT INTO character_progress (lodestone_id, fight_id, {', '.join(cols)}, checked_utc) "
                 f"VALUES (?, ?, {', '.join('?' for _ in cols)}, ?) ON CONFLICT (lodestone_id, fight_id) DO UPDATE SET "
                 + ", ".join(f"{c} = EXCLUDED.{c}" for c in (*cols, "checked_utc")),
                 (lodestone_id, fight_id, *(cur.get(c) for c in cols), iso(now)))
+
+    def fight_dates(self, lodestone_ids, fight_id):
+        """{lodestone: {"last_played_utc", "last_kill_utc", "best_at_utc", "kills", "newest_report_start"}}."""
+        if not lodestone_ids:
+            return {}
+        keys = ("last_played_utc", "last_kill_utc", "best_at_utc", "kills", "newest_report_start")
+        out = {}
+        for r in self.conn.execute("SELECT lodestone_id, last_played_utc, last_kill_utc, best_at_utc, kills "
+                                   "FROM character_progress WHERE fight_id = ? AND lodestone_id = ANY(?)",
+                                   (fight_id, list(lodestone_ids))):
+            out[r["lodestone_id"]] = {**dict.fromkeys(keys), **{k: r[k] for k in keys[:4]}}
+        for r in self.conn.execute("SELECT lodestone_id, newest_report_start FROM character_scans "
+                                   "WHERE lodestone_id = ANY(?)", (list(lodestone_ids),)):
+            out.setdefault(r["lodestone_id"], dict.fromkeys(keys))["newest_report_start"] = r["newest_report_start"]
+        return out
+
+    def characters_with_scores(self, char_ids):
+        """{character_id: {"lodestone_id", "scores": {encounter: (confirmed_idx, confirmed_utc)}}}"""
+        out = {}
+        rows = self.conn.execute(
+            "SELECT c.id, c.lodestone_id, s.encounter, s.confirmed_idx, s.confirmed_utc FROM characters c "
+            "LEFT JOIN prog_scores s ON s.character_id = c.id WHERE c.id = ANY(?)", (list(char_ids),)).fetchall()
+        for r in rows:
+            e = out.setdefault(r["id"], {"lodestone_id": r["lodestone_id"], "scores": {}})
+            if r["encounter"] is not None:
+                e["scores"][r["encounter"]] = (r["confirmed_idx"], r["confirmed_utc"])
+        return out
+
+    # ------------------------------------------------------------ trust
+
+    def set_trust_override(self, discord_id, fight_id, level, set_by, now):
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO trust_overrides (discord_id, fight_id, level, set_by, set_utc) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT (discord_id, fight_id) DO UPDATE SET level = EXCLUDED.level, set_by = EXCLUDED.set_by, "
+                "set_utc = EXCLUDED.set_utc", (str(discord_id), fight_id, level, str(set_by), iso(now)))
+
+    def clear_trust_override(self, discord_id, fight_id):
+        with self.conn:
+            cur = self.conn.execute("DELETE FROM trust_overrides WHERE discord_id = ? AND fight_id = ?",
+                                    (str(discord_id), fight_id))
+        return cur.rowcount > 0
+
+    def trust_overrides(self, ids):
+        """{(discord_id, fight_id): 'high' | 'low'}"""
+        rows = self.conn.execute("SELECT discord_id, fight_id, level FROM trust_overrides WHERE discord_id = ANY(?)",
+                                 ([str(i) for i in ids],)).fetchall()
+        return {(r["discord_id"], r["fight_id"]): r["level"] for r in rows}
+
+    def last_party_end(self, ids, fight_id, before):
+        """{discord_id: ended_utc} of each player's newest ended party of a run of this fight, before `before` (ISO)."""
+        rows = self.conn.execute(
+            "SELECT m.discord_id, MAX(p.ended_utc) AS ended FROM parties p JOIN runs r ON r.id = p.run_id "
+            "JOIN party_members m ON m.party_id = p.id WHERE r.fight_id = ? AND p.ended_utc IS NOT NULL "
+            "AND p.ended_utc < ? AND m.discord_id = ANY(?) GROUP BY m.discord_id",
+            (fight_id, before, [str(i) for i in ids])).fetchall()
+        return {r["discord_id"]: r["ended"] for r in rows}
+
+    def trust_inputs(self, ids, before):
+        """Everything trust is computed from, for every fight, as known before `before` (ISO):
+        claims: one per (run, player), the run's latest snapshot day; parties: ended parties with an FFLogs check;
+        holdbacks: reports that were not dismissed."""
+        ids = [str(i) for i in ids]
+        claims = self.conn.execute(
+            "SELECT DISTINCT ON (s.run_id, s.discord_id) s.run_id, r.fight_id, s.discord_id, s.day, s.prog_index, "
+            "s.taken_utc, s.character_id FROM day_snapshots s JOIN runs r ON r.id = s.run_id "
+            "WHERE s.discord_id = ANY(?) AND s.taken_utc < ? ORDER BY s.run_id, s.discord_id, s.day DESC",
+            (ids, before)).fetchall()
+        parties = self.conn.execute(
+            "SELECT p.run_id, r.fight_id, m.discord_id, p.target_idx, f.reached_idx, p.ended_utc, "
+            "substr(sl.slot_key, 1, 10) AS day FROM parties p JOIN runs r ON r.id = p.run_id "
+            "JOIN slots sl ON sl.id = p.slot_id JOIN party_members m ON m.party_id = p.id "
+            "JOIN party_fflogs f ON f.party_id = p.id WHERE m.discord_id = ANY(?) AND p.ended_utc IS NOT NULL "
+            "AND p.ended_utc < ? AND f.reached_idx IS NOT NULL ORDER BY p.ended_utc, p.id", (ids, before)).fetchall()
+        holdbacks = self.conn.execute(
+            "SELECT h.run_id, r.fight_id, h.target_id, h.reason FROM party_holdbacks h JOIN runs r ON r.id = h.run_id "
+            "WHERE h.target_id = ANY(?) AND h.dismissed_utc IS NULL AND h.created_utc < ? ORDER BY h.created_utc, h.id",
+            (ids, before)).fetchall()
+        return {"claims": claims, "parties": parties, "holdbacks": holdbacks}
 
     def player_reach(self, discord_id):
         """{fight_id: progress row}: the best row per fight over the characters the player has linked now."""
