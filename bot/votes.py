@@ -145,10 +145,13 @@ def submit_feedback(ctx, reporter_id, party_id, targets, category, note=""):
 def rateable_parties(ctx, user_id):
     """Approved parties of this player whose slot has ended and whose rating window is open, newest first."""
     now = ctx.now()
-    out = []
+    out, days = [], {}
     for p in ctx.db.member_parties(user_id):
-        if (rating_open(p, ctx.cfg, now, run_cleanup_days(ctx.db, ctx.cfg, p["run_id"]))
-                and len(ctx.db.party_members(p["party_id"])) > 1):
+        if party_end(p) > now:                                  # cheap check first: no setting lookup needed
+            continue
+        if p["run_id"] not in days:
+            days[p["run_id"]] = run_cleanup_days(ctx.db, ctx.cfg, p["run_id"])
+        if rating_open(p, ctx.cfg, now, days[p["run_id"]]) and len(ctx.db.party_members(p["party_id"])) > 1:
             out.append(p)
     return out
 
@@ -422,7 +425,8 @@ def submit_furthest(ctx, reporter_id, party_id, idx):
     if int(idx) not in {c["idx"] for c in ctx.db.checkpoints(fight)}:
         return False, "That checkpoint is not part of this fight."
     ctx.db.set_reached_idx(party, reporter_id, idx, ctx.now())
-    ctx.db.set_reached_target(party, reporter_id, int(idx) >= party["target_idx"], ctx.now())   # the dashboard's 🎯 line
+    if party["target_idx"] is not None:                                     # the dashboard's 🎯 line
+        ctx.db.set_reached_target(party, reporter_id, int(idx) >= party["target_idx"], ctx.now())
     return True, ""
 
 

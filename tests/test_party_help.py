@@ -104,3 +104,15 @@ def test_a_private_help_request_reaches_only_the_organizers(ctx, make_run, clock
 def test_the_public_option_is_the_default(ctx, make_run, clock):
     modal = party_views.HelpModal(ctx, 1)
     assert [o.value for o in modal.who.options if o.default] == ["public"]
+
+
+def test_the_help_reply_only_says_the_organizers_were_told_when_they_were(ctx, make_run, clock):
+    run, slot, parties, thread, chan = two_parties(ctx, make_run)
+    pid = parties[0]
+    member = int(ctx.db.party_members(pid)[0]["discord_id"])
+    it = submit_with(ctx, pid, player(member), "", private=False)          # no reminder channel, no organizer role
+    assert "organizers have been told" not in it.text.lower() and "thread" in it.text.lower()
+    organizers_channel(ctx, run, chan)
+    ctx.db.clear_party_help(pid)
+    it = submit_with(ctx, pid, player(member), "", private=False)
+    assert "organizers have been told" in it.text.lower()

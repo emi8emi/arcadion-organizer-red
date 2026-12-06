@@ -246,6 +246,7 @@ class HelpModal(discord.ui.Modal):
         private = (self.who.values or ["public"])[0] == "private"
         run = ctx.db.run(party["run_id"])
         if private:
+            await interaction.response.defer(ephemeral=True)       # Discord calls follow; answer within 3 s
             told = await _tell_organizers(ctx, run, party, interaction.user.id, note, private=True)
             if told == "public":
                 return await _reply(interaction, "⚠ The organizers' channel on this server can be read by everyone, "
@@ -254,16 +255,20 @@ class HelpModal(discord.ui.Modal):
             return await _reply(interaction, "🔒 Sent to the organizers only. Your party won't see this request."
                                 if told else "⚠ I couldn't reach the organizers (no reminder channel is set). "
                                 "Please contact an organizer directly.")
+        await interaction.response.defer(ephemeral=True)          # Discord calls follow; answer within 3 s
         ctx.db.set_party_help(self.party_id, interaction.user.id, note, ctx.now())
-        await _reply(interaction, "🚩 Help requested. The organizers have been told, and your party can see the "
-                                  "request in the thread.")
         await refresh_party_message(ctx, self.party_id)
         told = await _tell_organizers(ctx, run, party, interaction.user.id, note, private=False)
         role = ctx.db.helper_role(run["fight_id"], run["guild_id"])
-        if role is None and not told and run["guild_id"]:          # no organizers channel: ping them here as before
+        org = None
+        if not told and run["guild_id"]:                           # no organizers channel: ping them here as before
             from .services import server_setting
             org = server_setting(ctx, run["guild_id"], "organizer_role_id")
-            role = int(org) if org else None
+            role = role or (int(org) if org else None)
+        await _reply(interaction, "🚩 Help requested. " + (
+            "The organizers have been told, and your party can see the request in the thread." if told or org else
+            "Your party can see the request in the thread. No organizer channel or role is set on this server, so "
+            "please also message an organizer directly."))
         ping = f"<@&{role}> " if role else ""
         await _say_in_thread(ctx, party, f"{ping}🚩 <@{interaction.user.id}> asks for help with "
                                          f"**Party {party['party_index'] + 1}**" + (f": {note}" if note else "."),

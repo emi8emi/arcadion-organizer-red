@@ -105,11 +105,16 @@ async def post_rating_prompts(ctx):
     now = ctx.now()
     if ctx.get_channel is None:
         return 0
-    groups = {}                                            # thread id -> parties posted there
+    groups, days_of = {}, {}                               # thread id -> parties posted there; guild -> days
     for p in ctx.db.parties_awaiting_rating():
-        days = cleanup_days(ctx.db, ctx.cfg, p["guild_id"])
-        if slot_end(p) <= now <= window_closes(p, ctx.cfg, days):
-            groups.setdefault(ctx.db.party_thread_id(p), []).append(p)
+        if p["guild_id"] not in days_of:
+            days_of[p["guild_id"]] = cleanup_days(ctx.db, ctx.cfg, p["guild_id"])
+        if slot_end(p) > now:
+            continue
+        if now > window_closes(p, ctx.cfg, days_of[p["guild_id"]]):   # missed (bot down): stop loading it
+            ctx.db.mark_party_rating_posted(p["id"], now)
+            continue
+        groups.setdefault(ctx.db.party_thread_id(p), []).append(p)
     sent = 0
     for thread_id, parties in groups.items():
         thread = await find_channel(ctx, thread_id)
@@ -118,7 +123,8 @@ async def post_rating_prompts(ctx):
                         thread_id, parties[0]["slot_key"])
         else:
             try:
-                await thread.send(RATE_PROMPT.format(what="slot"), view=RatePromptView(parties))
+                own = len(parties) == 1 and parties[0]["thread_id"]      # a party's own thread, not a shared slot one
+                await thread.send(RATE_PROMPT.format(what="party" if own else "slot"), view=RatePromptView(parties))
             except Exception:
                 log.exception("could not post the rating prompt for %s", parties[0]["slot_key"])
                 continue
