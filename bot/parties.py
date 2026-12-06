@@ -133,12 +133,14 @@ def comp_warnings(ctx, party, changes):
 # ---------------------------------------------------------------- Discord side effects
 
 async def thread_of(ctx, party):
-    if not party["thread_id"] or ctx.get_channel is None:
+    """The party's thread (its own, else its slot's for parties posted before), or None."""
+    thread_id = ctx.db.party_thread_id(party)
+    if not thread_id or ctx.get_channel is None:
         return None
     try:
-        return await ctx.get_channel(int(party["thread_id"]))
+        return await ctx.get_channel(int(thread_id))
     except Exception:
-        log.exception("could not open thread %s", party["thread_id"])
+        log.exception("could not open thread %s", thread_id)
         return None
 
 

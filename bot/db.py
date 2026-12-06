@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 19
+REQUIRED_SCHEMA_VERSION = 20
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -798,6 +798,71 @@ class DB:
         with self.conn:
             self.conn.execute("UPDATE slots SET thread_id = ? WHERE id = ?", (str(thread_id), slot_id))
 
+    def set_party_thread(self, party_id, thread_id):
+        with self.conn:
+            self.conn.execute("UPDATE parties SET thread_id = ? WHERE id = ?", (str(thread_id), party_id))
+
+    def party_thread_id(self, party):
+        """The thread a party lives in: its own, else (parties posted before per-party threads) its slot's."""
+        if party["thread_id"]:
+            return party["thread_id"]
+        if "slot_thread_id" in party.keys():
+            return party["slot_thread_id"]
+        row = self.conn.execute("SELECT thread_id FROM slots WHERE id = ?", (party["slot_id"],)).fetchone()
+        return row["thread_id"] if row else None
+
+    def party_prompt(self, party_id):
+        """The Confirm message in a party's own thread, or None."""
+        return self.conn.execute("SELECT * FROM party_confirm_prompts WHERE party_id = ?", (party_id,)).fetchone()
+
+    def party_prompts_of_slot(self, slot_id):
+        return self.conn.execute(
+            """SELECT c.* FROM party_confirm_prompts c JOIN parties p ON p.id = c.party_id
+               WHERE p.slot_id = ? ORDER BY p.party_index""", (slot_id,)).fetchall()
+
+    def save_party_prompt(self, party_id, channel_id, message_id, now, reminded=False):
+        """Remember the live Confirm message of a party; the reminder mark survives a repost unless set again."""
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO party_confirm_prompts (party_id, channel_id, message_id, posted_utc, reminded_utc)
+                   VALUES (?, ?, ?, ?, ?) ON CONFLICT (party_id) DO UPDATE SET channel_id = excluded.channel_id,
+                   message_id = excluded.message_id, posted_utc = excluded.posted_utc,
+                   reminded_utc = COALESCE(excluded.reminded_utc, party_confirm_prompts.reminded_utc)""",
+                (party_id, str(channel_id), str(message_id), iso(now), iso(now) if reminded else None))
+
+    def guild_cleanup_days(self, guild_id):
+        """This server's /settings thread_cleanup_days (0 = never), or None when unset."""
+        row = self.conn.execute("SELECT thread_cleanup_days FROM guild_settings WHERE guild_id = ?",
+                                (str(guild_id),)).fetchone()
+        return row["thread_cleanup_days"] if row else None
+
+    def set_guild_cleanup_days(self, guild_id, days):
+        with self.conn:
+            self.conn.execute("INSERT INTO guild_settings (guild_id) VALUES (?) ON CONFLICT DO NOTHING", (str(guild_id),))
+            self.conn.execute("UPDATE guild_settings SET thread_cleanup_days = ? WHERE guild_id = ?",
+                              (days, str(guild_id)))
+
+    def party_threads_to_clean(self):
+        """Parties with an own thread not deleted yet, with their slot's timing and the run's server."""
+        return self.conn.execute(
+            """SELECT p.id, p.thread_id, p.ended_utc, p.run_id, s.start_utc, s.minutes, s.actual_minutes, r.guild_id
+               FROM parties p JOIN slots s ON s.id = p.slot_id JOIN runs r ON r.id = p.run_id
+               WHERE p.thread_id IS NOT NULL AND p.thread_deleted_utc IS NULL ORDER BY s.start_utc, p.id""").fetchall()
+
+    def slot_threads_to_clean(self):
+        """Old shared slot threads not deleted yet, with the run's server (the caller checks every party ended)."""
+        return self.conn.execute(
+            """SELECT s.*, r.guild_id FROM slots s JOIN runs r ON r.id = s.run_id
+               WHERE s.thread_id IS NOT NULL AND s.thread_deleted_utc IS NULL ORDER BY s.start_utc, s.id""").fetchall()
+
+    def mark_party_thread_deleted(self, party_id, now):
+        with self.conn:
+            self.conn.execute("UPDATE parties SET thread_deleted_utc = ? WHERE id = ?", (iso(now), party_id))
+
+    def mark_slot_thread_deleted(self, slot_id, now):
+        with self.conn:
+            self.conn.execute("UPDATE slots SET thread_deleted_utc = ? WHERE id = ?", (iso(now), slot_id))
+
     def set_party_message(self, party_id, message_id):
         with self.conn:
             self.conn.execute("UPDATE parties SET message_id = ? WHERE id = ?", (str(message_id), party_id))
@@ -1298,7 +1363,7 @@ class DB:
     def party(self, party_id):
         """A party row joined with its slot (start, minutes, actual_minutes, key)."""
         return self.conn.execute(
-            """SELECT p.*, s.slot_key, s.start_utc, s.minutes, s.actual_minutes, s.thread_id
+            """SELECT p.*, s.slot_key, s.start_utc, s.minutes, s.actual_minutes, s.thread_id AS slot_thread_id
                FROM parties p JOIN slots s ON s.id = p.slot_id WHERE p.id = ?""", (party_id,)).fetchone()
 
     def member_parties(self, discord_id):
