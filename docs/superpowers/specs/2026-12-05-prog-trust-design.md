@@ -1,6 +1,6 @@
 # Prog trust: seat players where they are ready, not only where they claim
 
-Status: design, waiting for Emi's approval. Spans `raid-bot` (computes trust and placement) and `raid-solver`
+Status: approved by Emi 2026-12-06. Spans `raid-bot` (computes trust and placement) and `raid-solver`
 (uses it). Related: `2026-12-05-fflogs-prog-map-design.md` (where the FFLogs progress comes from).
 
 ## Why
@@ -21,7 +21,7 @@ real level, which should improve party balance as a side effect.
   experience (clears).
 - **Non-goal:** changing the prog a player selected. It stays theirs; ready/max are separate numbers. The existing
   report-based demotion stays as it is and runs first (trust starts from the post-demotion prog).
-- **Non-goal (for now):** showing trust in the run hub or slot editor; time decay of old trust events; counting
+- **Non-goal (for now, good next goal):** showing trust in the run hub or slot editor; time decay of old trust events; counting
   pulls played before a clear (FFLogs has no total; kills are the experience measure).
 - **Anti-goal:** punishing honest players, or players who are about to reach their claim. Selecting one step above
   your logs is normal; a new player starts in the middle, not at the bottom.
@@ -104,8 +104,7 @@ A number in 0..1 per (player, fight), from events on that fight, starting from t
   - The bot keeps only the highest confirmed checkpoint and the date of its pull, not a history. So "backed" means
     that checkpoint is at or above the claim and its pull is no later than 30 days after the snapshot; "unbacked"
     means it is still below the claim, the snapshot is 30+ days old, and `last_played_utc` is after the snapshot.
-  - **party held up, 1:** an ended bot party with a party-end FFLogs check (`party_fflogs.reached_idx`, what at least
-    two members' logs agree the party reached) reached the party's target, while the player's claim was not backed
+  - **party held up, 1:** an ended bot party with a party-end FFLogs check (`party_fflogs.reached_idx`, usually only one party member uploads logs, and having multiple logs wouldn't necessarily help validating) reached the party's target, while the player's claim was not backed
     by their own logs (claim above `s`, or `s` unknown). This is how players without logs earn trust.
   - A party that falls short of its target is **not** by itself a 0 for its unbacked members: one player can sink a
     party, so the failure is only pinned on someone through a report (below).
