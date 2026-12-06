@@ -17,7 +17,7 @@ def add_char(ctx, uid, lodestone):
 def row(**kw):
     base = {"kills": 0, "cleared": 0, "best_report": None, "best_fight_id": None, "best_encounter": None,
             "best_phase": None, "best_phase_abs": None, "best_intermission": None, "best_boss_pct": None,
-            "best_at_utc": None, "checkpoint_idx": None}
+            "best_at_utc": None, "checkpoint_idx": None, "last_played_utc": None, "last_kill_utc": None}
     return {**base, **kw}
 
 
@@ -94,3 +94,28 @@ def test_characters_due_refresh(ctx):
     ctx.db.enqueue_prog_job(queued, "refresh", NOW, NOW)
     due = {r["id"] for r in ctx.db.characters_due_refresh(NOW - timedelta(days=7))}
     assert due == {old, never}
+
+
+def test_progress_dates_only_move_forward(ctx):
+    db = ctx.db
+    db.upsert_progress("L1", FIGHT, row(last_played_utc="2026-11-01T00:00:00+00:00"), NOW)
+    db.upsert_progress("L1", FIGHT, row(last_played_utc="2026-10-01T00:00:00+00:00",
+                                        last_kill_utc="2026-09-01T00:00:00+00:00"), NOW)
+    r = db.progress_of("L1")[FIGHT]
+    assert (r["last_played_utc"], r["last_kill_utc"]) == ("2026-11-01T00:00:00+00:00", "2026-09-01T00:00:00+00:00")
+
+
+def test_fight_dates_include_the_newest_report(ctx):
+    ctx.db.upsert_progress("L1", FIGHT, row(last_played_utc="2026-11-01T00:00:00+00:00"), NOW)
+    ctx.db.save_scan("L1", 900, 5000.0, NOW)
+    got = ctx.db.fight_dates(["L1", "L2"], FIGHT)
+    assert got == {"L1": {"last_played_utc": "2026-11-01T00:00:00+00:00", "last_kill_utc": None,
+                          "newest_report_start": 5000.0}}
+
+
+def test_trust_override_set_clear(ctx):
+    ctx.db.set_trust_override("7", FIGHT, "low", "500", NOW)
+    ctx.db.set_trust_override("7", FIGHT, "high", "500", NOW)
+    assert ctx.db.trust_overrides(["7", "8"]) == {("7", FIGHT): "high"}
+    assert ctx.db.clear_trust_override("7", FIGHT) and ctx.db.trust_overrides(["7"]) == {}
+    assert not ctx.db.clear_trust_override("7", FIGHT)
