@@ -159,7 +159,8 @@ player's FFLogs reports, works out which prog points they reached and stores the
 have two modes: `normal` ignores the tag, `consistent` only counts a cleanup point reached in enough of the recent
 pulls (3 of 5 unless the file says otherwise). Setting `DEBUG_COMMANDS=1` adds the organizer testing commands
 `/debug score` (run the scorer for a member and store the highest prog they reached; their selected prog is not changed), `/debug setprog`, `/debug sync_checkpoints` (re-read
-the file now) and `/debug complete` (mark approved slots as ended so voting can start).
+the file now) and `/debug complete` (mark approved slots as ended so voting can start); the party-thread
+testing commands (`/debug parties`, `/debug clear_day`, `/debug cleanup`) are in [running-events.md](running-events.md).
 
 ## Prog trust: where the solver may seat a player
 

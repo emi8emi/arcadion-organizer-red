@@ -845,7 +845,8 @@ class DB:
     def party_threads_to_clean(self):
         """Parties with an own thread not deleted yet, with their slot's timing and the run's server."""
         return self.conn.execute(
-            """SELECT p.id, p.thread_id, p.ended_utc, p.run_id, s.start_utc, s.minutes, s.actual_minutes, r.guild_id
+            """SELECT p.id, p.thread_id, p.ended_utc, p.run_id, s.slot_key, s.start_utc, s.minutes, s.actual_minutes,
+                      r.guild_id
                FROM parties p JOIN slots s ON s.id = p.slot_id JOIN runs r ON r.id = p.run_id
                WHERE p.thread_id IS NOT NULL AND p.thread_deleted_utc IS NULL ORDER BY s.start_utc, p.id""").fetchall()
 
@@ -1491,6 +1492,31 @@ class DB:
         with self.conn:
             self.conn.execute("DELETE FROM parties WHERE id = ?", (party_id,))
         return True
+
+    def add_party_members(self, party_id, members):
+        """Testing (/debug parties): seat [(discord_id, role)] in a party directly, no checks."""
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO party_members (party_id, discord_id, role, is_helper, placed_down, distance) "
+                "VALUES (?, ?, ?, 0, 0, 0)", [(party_id, str(d), r) for d, r in members])
+
+    def day_parties(self, run_id, day):
+        """Every party of a run's day, drafts included, with its slot's thread."""
+        return self.conn.execute(
+            """SELECT p.*, s.slot_key, s.thread_id AS slot_thread_id FROM parties p JOIN slots s ON s.id = p.slot_id
+               WHERE p.run_id = ? AND substr(s.slot_key, 1, 10) = ? ORDER BY s.start_utc, p.party_index""",
+            (run_id, day)).fetchall()
+
+    def clear_day_parties(self, run_id, day):
+        """Testing (/debug clear_day): delete every party of the day with its confirmations and confirmation
+        messages, and forget the slots' threads, so the day can be drafted again. Returns the parties deleted."""
+        slots = [s["id"] for s in self.slots_on(run_id, day)]
+        with self.conn:
+            n = self.conn.execute("DELETE FROM parties WHERE run_id = ? AND slot_id = ANY(?)", (run_id, slots)).rowcount
+            self.conn.execute("DELETE FROM confirmations WHERE slot_id = ANY(?)", (slots,))
+            self.conn.execute("DELETE FROM confirm_prompts WHERE slot_id = ANY(?)", (slots,))
+            self.conn.execute("UPDATE slots SET thread_id = NULL, rating_posted_utc = NULL WHERE id = ANY(?)", (slots,))
+        return n
 
     def delete_empty_party(self, party_id):
         """Remove an approved party nobody sits in. Returns False when it has players, Party Finder seats or ended."""

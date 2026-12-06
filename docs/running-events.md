@@ -179,6 +179,17 @@ Parties approved before per-party threads existed keep their shared slot thread.
   (`party_originals`) and every later change goes into `party_changes`, so manual edits can be compared with the
   solver's output later (the aim is that most changes end up being just no-shows).
 
+### Testing party threads (`DEBUG_COMMANDS=1`)
+
+* **`/debug parties member day [count] [role] [time] [target] [name]`**: `count` approved parties on that day, one per
+  slot from `time` on (a player sits in one party per slot), each with `member` as `role` (default: their first role)
+  and seven seed test players who are already confirmed, so only the member is asked. They are posted in their own
+  threads like an approved draft. `uv run python -m bot.seed --remove` deletes the test players later.
+* **`/debug clear_day day [name]`**: deletes every party of the day (drafts too), their threads (old slot threads
+  too), confirmations and draft confirmation messages, so the day can be imported or made again.
+* **`/debug complete [day]`** ends the day's slots now (ratings open); **`/debug cleanup [day] [name]`** then deletes
+  the threads of ended parties at once instead of after `thread_cleanup_days`.
+
 ## Characters
 
 Players link verified FFXIV characters (alts allowed, up to 8): `/character add` gives a one-time code to put in

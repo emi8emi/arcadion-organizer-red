@@ -882,6 +882,51 @@ async def debug_complete(ctx, interaction, name=None, day=None):
     await say(interaction, "\n".join(lines)[:1990])
 
 
+async def _debug_day(ctx, interaction, name, day):
+    """(run, day key) for a /debug command, or (None, None) after telling the organizer what went wrong."""
+    if not await require_organizer(ctx, interaction):
+        return None, None
+    run = await find_run(ctx, interaction, name)
+    if run is None:
+        return None, None
+    if not day:
+        return run, None
+    row = await find_day(ctx, interaction, run, day)
+    return (run, row["day"]) if row else (None, None)
+
+
+async def debug_parties(ctx, interaction, member, day, count=1, role=None, time=None, name=None, target=0):
+    """Testing aid: `count` approved parties on `day` with `member` in each (one per slot) and test players."""
+    from . import debug_tools
+    run, day_key = await _debug_day(ctx, interaction, name, day)
+    if run is None:
+        return
+    await interaction.response.defer(ephemeral=True)              # creating threads takes a moment
+    lines = await debug_tools.make_parties(ctx, run, day_key, member.id, member.display_name, count=count, role=role,
+                                           time=time, target=target, actor_id=interaction.user.id)
+    await say(interaction, "\n".join(lines)[:1990])
+
+
+async def debug_clear_day(ctx, interaction, day, name=None):
+    """Testing aid: delete every party of a day, with its threads and confirmations."""
+    from . import debug_tools
+    run, day_key = await _debug_day(ctx, interaction, name, day)
+    if run is None:
+        return
+    await interaction.response.defer(ephemeral=True)
+    await say(interaction, "\n".join(await debug_tools.clear_day(ctx, run, day_key))[:1990])
+
+
+async def debug_cleanup(ctx, interaction, day=None, name=None):
+    """Testing aid: delete the threads of ended parties now, without waiting thread_cleanup_days."""
+    from . import debug_tools
+    run, day_key = await _debug_day(ctx, interaction, name, day)
+    if run is None:
+        return
+    await interaction.response.defer(ephemeral=True)
+    await say(interaction, "\n".join(await debug_tools.cleanup_now(ctx, run, day_key))[:1990])
+
+
 async def _debug_fight(ctx, interaction, content):
     fight = _fight_for(ctx, content)
     if fight is None:

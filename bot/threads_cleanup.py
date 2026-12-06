@@ -19,27 +19,35 @@ TOLD = set()                    # servers whose organizers were told about the m
 DONE, GIVEN_UP, RETRY = "done", "given up", "retry"
 
 
-async def cleanup_threads(ctx):
-    """Delete the threads that are due. Returns how many were deleted."""
+async def cleanup_threads(ctx, run_id=None, day=None, ignore_age=False):
+    """Delete the threads that are due. Returns how many were deleted. `run_id` / `day` limit it to that run (day);
+    `ignore_age` (/debug cleanup) deletes as soon as the party ended."""
     if ctx.get_channel is None:
         return 0
     db, now, deleted = ctx.db, ctx.now(), 0
     days_of = {}
 
     def due(guild_id, ended):
+        if ignore_age:
+            return ended <= now
         if guild_id not in days_of:
             days_of[guild_id] = cleanup_days(db, ctx.cfg, guild_id)
         days = days_of[guild_id]
         return bool(days) and ended + timedelta(days=days) <= now
 
+    def wanted(row):
+        return (run_id is None or row["run_id"] == run_id) and (day is None or row["slot_key"][:10] == day)
+
     for p in db.party_threads_to_clean():
-        if not due(p["guild_id"], party_end(p)):
+        if not wanted(p) or not due(p["guild_id"], party_end(p)):
             continue
         result = await _delete(ctx, p["thread_id"], p["guild_id"])
         if result != RETRY:
             db.mark_party_thread_deleted(p["id"], now)
             deleted += result == DONE
     for s in db.slot_threads_to_clean():
+        if not wanted(s):
+            continue
         ends = [party_end({"start_utc": s["start_utc"], "minutes": s["minutes"], "actual_minutes": s["actual_minutes"],
                            "ended_utc": p["ended_utc"]}) for p in db.approved_parties_of_slot(s["id"])]
         if not due(s["guild_id"], max(ends, default=slot_end(s))):

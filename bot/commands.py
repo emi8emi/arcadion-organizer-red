@@ -7,6 +7,7 @@ from discord import app_commands
 from zoneinfo import available_timezones
 
 from . import character_handlers, handlers, helper_panel, hub, run_edit, trust_handlers
+from .config import ROLES, role_label
 
 
 # 1. Cache the sorted list of timezones globally at startup 
@@ -160,6 +161,28 @@ class DebugGroup(app_commands.Group):
     async def complete(self, interaction: discord.Interaction, name: Optional[str] = None,
                        day: Optional[str] = None):
         await handlers.debug_complete(self.ctx, interaction, name, day)
+
+    @app_commands.command(name="parties", description="Testing: approved parties on a day with this member in each")
+    @app_commands.describe(member="The real player put in every party", day="Day, like 2026-11-02",
+                           count="How many parties (one per slot, from `time` on)", role="Their seat (default: their first role)",
+                           time="First slot, like 20:00 (default: the day's first slot)", name="Run name (default: the newest run)",
+                           target="Target checkpoint number (default 0)")
+    @app_commands.choices(role=[app_commands.Choice(name=role_label(r), value=r) for r in ROLES])
+    async def parties(self, interaction: discord.Interaction, member: discord.Member, day: str,
+                      count: app_commands.Range[int, 1, 10] = 1, role: Optional[app_commands.Choice[str]] = None,
+                      time: Optional[str] = None, name: Optional[str] = None, target: int = 0):
+        await handlers.debug_parties(self.ctx, interaction, member, day, count, role.value if role else None, time,
+                                     name, target)
+
+    @app_commands.command(name="clear_day", description="Testing: delete every party of a day with its threads")
+    @app_commands.describe(day="Day, like 2026-11-02", name="Run name (default: the newest run)")
+    async def clear_day(self, interaction: discord.Interaction, day: str, name: Optional[str] = None):
+        await handlers.debug_clear_day(self.ctx, interaction, day, name)
+
+    @app_commands.command(name="cleanup", description="Testing: delete ended parties' threads now (no waiting days)")
+    @app_commands.describe(day="Optional: only this day, like 2026-11-02", name="Run name (default: the newest run)")
+    async def cleanup(self, interaction: discord.Interaction, day: Optional[str] = None, name: Optional[str] = None):
+        await handlers.debug_cleanup(self.ctx, interaction, day, name)
 
     @app_commands.command(name="setprog", description="Testing: set a player's current prog point")
     @app_commands.describe(member="Whose prog", checkpoint="Checkpoint number (see /availability for the list)",
