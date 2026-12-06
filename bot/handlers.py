@@ -654,7 +654,14 @@ def settings_lines(ctx, guild_id):
             lines.append(f"**{label}:** {_setting_mention(key, default)} (bot default)")
         else:
             lines.append(f"**{label}:** not set")
-    return lines
+    return lines + [cleanup_line(ctx, guild_id)]
+
+
+def cleanup_line(ctx, guild_id):
+    from .votes import cleanup_days
+    own, days = ctx.db.guild_cleanup_days(guild_id), cleanup_days(ctx.db, ctx.cfg, guild_id)
+    text = "never" if not days else f"{days} day{'s' if days != 1 else ''} after the party ends"
+    return f"**Thread cleanup:** {text}" + (" (bot default)" if own is None else "")
 
 
 async def settings_problems(ctx, interaction):
@@ -691,12 +698,16 @@ async def settings_show(ctx, interaction):
 
 
 async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=None, parties_channel=None,
-                       user_panel_channel=None):
+                       user_panel_channel=None, thread_cleanup_days=None):
     if not await require_manage_server(interaction):
         return
     given = {"organizer_role_id": organizer_role, "reminder_channel_id": reminder_channel,
              "parties_channel_id": parties_channel, "user_panel_channel_id": user_panel_channel}
     given = {k: v for k, v in given.items() if v is not None}
+    if thread_cleanup_days is not None:
+        ctx.db.set_guild_cleanup_days(interaction.guild_id, max(0, min(int(thread_cleanup_days), 60)))
+    if not given and thread_cleanup_days is not None:
+        return await say(interaction, "\n".join(["Saved.", *settings_lines(ctx, interaction.guild_id)]))
     if not given:
         return await say(interaction, "Pick at least one option to set.\n"
                          + "\n".join(settings_lines(ctx, interaction.guild_id)))
@@ -716,13 +727,17 @@ async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=N
             elif key == "parties_channel_id" and not (perms.create_public_threads and perms.send_messages_in_threads):
                 warnings.append(f"⚠ I need Create Public Threads and Send Messages in Threads in {obj.mention}.")
             elif key == "parties_channel_id" and not perms.manage_threads:
-                warnings.append(f"⚠ I need Manage Threads in {obj.mention} to remove swapped-out players from a party thread.")
+                warnings.append(f"⚠ I need Manage Threads in {obj.mention} to remove swapped-out players from a party thread "
+                                f"and to delete old party threads.")
     await say(interaction, "\n".join(["Saved.", *settings_lines(ctx, interaction.guild_id), *warnings])[:1990])
 
 
 async def settings_clear(ctx, interaction, setting):
     if not await require_manage_server(interaction):
         return
+    if setting == "thread_cleanup_days":
+        ctx.db.set_guild_cleanup_days(interaction.guild_id, None)
+        return await say(interaction, "\n".join(["Cleared **Thread cleanup**.", *settings_lines(ctx, interaction.guild_id)]))
     if setting not in SETTING_LABELS:
         return await say(interaction, "That is not a setting.")
     if setting == "user_panel_channel_id":

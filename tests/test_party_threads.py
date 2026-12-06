@@ -266,3 +266,114 @@ def test_the_rating_window_closes_with_the_thread(ctx, make_run, clock):
     assert check_rater(ctx.db, ctx.cfg, end + timedelta(hours=73), voter, p1["id"])[0] is None
     ctx.db.set_guild_cleanup_days(run["guild_id"], 5)
     assert check_rater(ctx.db, ctx.cfg, end + timedelta(days=4), voter, p1["id"])[0] is not None
+
+
+# ---------------------------------------------------------------- Task 4: cleanup and the setting
+
+import discord                                                          # noqa: E402
+from types import SimpleNamespace                                       # noqa: E402
+from datetime import timedelta                                          # noqa: E402
+from bot import threads_cleanup                                         # noqa: E402
+from test_approve import PARTIES_CHANNEL                                # noqa: E402
+
+
+def http_error(cls, status):
+    return cls(SimpleNamespace(status=status, reason="x"), "x")
+
+
+def cleanup(ctx):
+    return run_async(threads_cleanup.cleanup_threads(ctx))
+
+
+def test_a_party_thread_is_deleted_n_days_after_the_party_ended(ctx, make_run, clock):
+    run, ids, chan, (p1, p2), end = ended_two_parties(ctx, make_run, clock)
+    clock["now"] = end - timedelta(hours=2)                              # party 1 ended early with the button
+    ctx.db.end_party(p1["id"], clock["now"], "1", 60)
+    clock["now"] = end + timedelta(days=2) - timedelta(hours=2, minutes=1)
+    assert cleanup(ctx) == 0
+    clock["now"] += timedelta(minutes=1)
+    assert cleanup(ctx) == 1                                             # party 1 only: party 2 ran to the slot's end
+    assert chan.threads[int(p1["thread_id"])].deleted and not chan.threads[int(p2["thread_id"])].deleted
+    assert ctx.db.party(p1["id"])["thread_deleted_utc"]
+    clock["now"] = end + timedelta(days=2)
+    assert cleanup(ctx) == 1 and cleanup(ctx) == 0
+
+
+def test_no_cleanup_with_zero_days(ctx, make_run, clock):
+    run, ids, chan, parties, end = ended_two_parties(ctx, make_run, clock)
+    ctx.db.set_guild_cleanup_days(run["guild_id"], 0)
+    clock["now"] = end + timedelta(days=400)
+    assert cleanup(ctx) == 0 and not any(t.deleted for t in chan.threads.values())
+
+
+def test_a_thread_already_gone_is_marked_and_a_discord_hiccup_is_retried(ctx, make_run, clock):
+    run, ids, chan, (p1, p2), end = ended_two_parties(ctx, make_run, clock)
+    clock["now"] = end + timedelta(days=2)
+    real = ctx.get_channel
+
+    async def get(cid):
+        if cid == int(p1["thread_id"]):
+            raise http_error(discord.NotFound, 404)
+        if cid == int(p2["thread_id"]):
+            raise http_error(discord.HTTPException, 503)
+        return await real(cid)
+    ctx.get_channel = get
+    assert cleanup(ctx) == 0
+    assert ctx.db.party(p1["id"])["thread_deleted_utc"] and not ctx.db.party(p2["id"])["thread_deleted_utc"]
+    ctx.get_channel = real
+    assert cleanup(ctx) == 1 and ctx.db.party(p2["id"])["thread_deleted_utc"]
+
+
+def test_without_manage_threads_the_organizers_are_told_once(ctx, make_run, clock):
+    run, ids, chan, (p1, p2), end = ended_two_parties(ctx, make_run, clock)
+    threads_cleanup.TOLD.clear()
+    told = []
+
+    async def send(content=None, **kw):
+        told.append(content)
+    chan.send = send
+    ctx.db.set_guild_setting(run["guild_id"], "reminder_channel_id", PARTIES_CHANNEL)
+    for p in (p1, p2):
+        async def refuse():
+            raise http_error(discord.Forbidden, 403)
+        chan.threads[int(p["thread_id"])].delete = refuse
+    clock["now"] = end + timedelta(days=2)
+    assert cleanup(ctx) == 0 and cleanup(ctx) == 0
+    assert ctx.db.party(p1["id"])["thread_deleted_utc"] and ctx.db.party(p2["id"])["thread_deleted_utc"]
+    assert len(told) == 1 and "Manage Threads" in told[0]
+
+
+def test_an_old_slot_thread_waits_for_all_its_parties(ctx, make_run, clock):
+    run, ids, chan, (p1, p2), end = ended_two_parties(ctx, make_run, clock)
+    legacy = run_async(chan.create_thread("old slot thread"))
+    ctx.db.set_slot_thread(p1["slot_id"], legacy.id)
+    ctx.db.conn.execute("UPDATE parties SET thread_id = NULL")         # both posted before per-party threads
+    ctx.db.conn.commit()
+    clock["now"] = end - timedelta(hours=3)
+    ctx.db.end_party(p1["id"], clock["now"], "1", 30)
+    clock["now"] = end + timedelta(days=2) - timedelta(minutes=1)        # party 1 is past 2 days, party 2 is not
+    assert cleanup(ctx) == 0 and not legacy.deleted
+    clock["now"] = end + timedelta(days=2)
+    assert cleanup(ctx) == 1 and legacy.deleted
+    assert cleanup(ctx) == 0
+
+
+def test_settings_set_and_show_thread_cleanup_days(ctx):
+    from bot import handlers
+    from conftest import organizer
+    it = organizer()
+    it.user.guild_permissions = SimpleNamespace(manage_guild=True, administrator=False)
+    run_async(handlers.settings_show(ctx, it))
+    assert "**Thread cleanup:** 2 days after the party ends (bot default)" in it.text
+    it = organizer()
+    it.user.guild_permissions = SimpleNamespace(manage_guild=True, administrator=False)
+    run_async(handlers.settings_set(ctx, it, thread_cleanup_days=5))
+    assert ctx.db.guild_cleanup_days(it.guild_id) == 5 and "**Thread cleanup:** 5 days after the party ends" in it.text
+    it = organizer()
+    it.user.guild_permissions = SimpleNamespace(manage_guild=True, administrator=False)
+    run_async(handlers.settings_set(ctx, it, thread_cleanup_days=0))
+    assert "**Thread cleanup:** never" in it.text
+    it = organizer()
+    it.user.guild_permissions = SimpleNamespace(manage_guild=True, administrator=False)
+    run_async(handlers.settings_clear(ctx, it, "thread_cleanup_days"))
+    assert ctx.db.guild_cleanup_days(it.guild_id) is None and "(bot default)" in it.text

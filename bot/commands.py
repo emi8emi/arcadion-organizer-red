@@ -202,7 +202,7 @@ class DebugGroup(app_commands.Group):
 
 class SettingsGroup(app_commands.Group):
     def __init__(self, ctx):
-        super().__init__(name="settings", description="Server settings: organizer role and channels",
+        super().__init__(name="settings", description="Server settings: organizer role, channels, thread cleanup",
                          guild_only=True, default_permissions=discord.Permissions(manage_guild=True))
         self.ctx = ctx
 
@@ -214,19 +214,22 @@ class SettingsGroup(app_commands.Group):
     @app_commands.describe(organizer_role="Role that counts as organizer (Manage Server always counts)",
                            reminder_channel="Channel where I remind organizers to run /draft export",
                            parties_channel="Channel where I create the party threads after /draft approve",
-                           user_panel_channel="Channel where I post and pin the player panel (availability, characters)")
+                           user_panel_channel="Channel where I post and pin the player panel (availability, characters)",
+                           thread_cleanup_days="Delete a party's thread this many days after the party ends (0 = never)")
     async def set(self, interaction: discord.Interaction, organizer_role: Optional[discord.Role] = None,
                   reminder_channel: Optional[discord.TextChannel] = None,
                   parties_channel: Optional[discord.TextChannel] = None,
-                  user_panel_channel: Optional[discord.TextChannel] = None):
+                  user_panel_channel: Optional[discord.TextChannel] = None,
+                  thread_cleanup_days: Optional[app_commands.Range[int, 0, 60]] = None):
         await handlers.settings_set(self.ctx, interaction, organizer_role, reminder_channel, parties_channel,
-                                    user_panel_channel)
+                                    user_panel_channel, thread_cleanup_days)
 
     @app_commands.command(name="clear", description="Remove one setting, so the bot's default applies again")
     @app_commands.choices(setting=[app_commands.Choice(name="Organizer role", value="organizer_role_id"),
                                    app_commands.Choice(name="Reminder channel", value="reminder_channel_id"),
                                    app_commands.Choice(name="Parties channel", value="parties_channel_id"),
-                                   app_commands.Choice(name="User panel channel", value="user_panel_channel_id")])
+                                   app_commands.Choice(name="User panel channel", value="user_panel_channel_id"),
+                                   app_commands.Choice(name="Thread cleanup days", value="thread_cleanup_days")])
     async def clear(self, interaction: discord.Interaction, setting: app_commands.Choice[str]):
         await handlers.settings_clear(self.ctx, interaction, setting.value)
 
