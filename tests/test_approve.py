@@ -23,6 +23,7 @@ class FakeMessage:
 class FakeThread:
     def __init__(self, id, name):
         self.id, self.name, self.sent, self.fail = id, name, [], 0
+        self.parent_id = PARTIES_CHANNEL                  # like a Discord thread: the channel it lives in
 
     async def send(self, content=None, **kwargs):
         if self.fail:

@@ -23,6 +23,7 @@ from .party_views import PartyEditButton, PartyEndedButton, PartyHelpButton, Why
 from .confirm_views import CancelButton, ConfirmButton
 from .confirmations import send_confirmation_reminders
 from .threads_cleanup import cleanup_threads
+from .retries import run_due
 from .services import Ctx
 from .lodestone import LodestoneClient
 
@@ -121,6 +122,10 @@ class RaidBot(discord.Client):
             await cleanup_threads(self.ctx)                                      # party threads N days after the end
         except Exception:
             log.exception("thread cleanup failed")
+        try:
+            await run_due(self.ctx)                                              # actions waiting on a permission
+        except Exception:
+            log.exception("retrying Discord actions failed")
         try:
             await open_scheduled(self.ctx)                                       # events whose open_at has passed
         except Exception:

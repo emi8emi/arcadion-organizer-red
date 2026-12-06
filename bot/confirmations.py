@@ -16,6 +16,7 @@ import discord
 
 from .config import ROLES, role_label
 from .db import iso, parse_iso
+from . import retries
 from .services import server_setting
 from .votes import slot_end
 
@@ -321,7 +322,10 @@ async def _party_prompt(ctx, run, slot, party, members, *, ping=None, reminder=F
                                 allowed_mentions=_no_ping(who), view=ConfirmView(slot["id"]))
     except Exception as e:
         log.exception("could not post the confirmation request in thread %s", party["thread_id"])
-        return f"Could not ask for confirmations in party {n}'s thread ({e}).", False
+        text = f"Could not ask for confirmations in party {n}'s thread ({e})."
+        if await _retry_prompt(ctx, e, run, slot, thread, ping, f"ask party {n} to confirm"):
+            text += " I'll ask by myself once I have the permission."
+        return text, False
     if old:
         await _forget(ctx, old)
     db.save_party_prompt(party["id"], thread.id, msg.id, ctx.now(), reminded=reminder)
@@ -347,8 +351,27 @@ async def _slot_thread_prompt(ctx, run, slot, *, ping=None, reminder=False):
         await _post_prompt(ctx, run, slot, "thread", thread, ping, reminder=reminder, party_ids=legacy)
     except Exception as e:
         log.exception("could not post the confirmation request in thread %s", slot["thread_id"])
-        return f"Could not ask for confirmations in the thread ({e}).", False
+        text = f"Could not ask for confirmations in the thread ({e})."
+        if await _retry_prompt(ctx, e, run, slot, thread, ping, "ask the slot's players to confirm"):
+            text += " I'll ask by myself once I have the permission."
+        return text, False
     return "", False
+
+
+async def _retry_prompt(ctx, error, run, slot, thread, ping, what):
+    return await retries.add_if_forbidden(
+        ctx, error, "thread_prompt", slot["id"], guild_id=run["guild_id"],
+        channel_id=retries.channel_of(thread), payload={"slot_id": slot["id"], "ping": ping},
+        what=f"{what} for {slot['slot_key'][:10]} {slot['slot_key'][11:16]} in **{run['name']}** "
+             "(I need Send Messages in Threads)")
+
+
+@retries.runner("thread_prompt")
+async def _retry_thread_prompt(ctx, payload):
+    slot = get_slot(ctx.db, payload["slot_id"])
+    if slot is None or slot_end(slot) <= ctx.now():
+        return None                                     # deleted, or over: no point asking any more
+    return not await thread_prompt(ctx, slot["id"], ping=payload.get("ping"))
 
 
 async def send_confirmation_reminders(ctx):

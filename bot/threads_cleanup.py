@@ -2,20 +2,20 @@
 
 Minute loop step. A party's own thread goes `days` after the party ended (its End button, else its slot's end); an old
 shared slot thread (parties posted before per-party threads) goes once every party of the slot is that far past.
-A thread that is already gone counts as deleted. Without Manage Threads the thread is left alone for good and the
-organizers are told once per server per bot run; any other Discord error is retried next minute.
+A thread that is already gone counts as deleted. Without Manage Threads the delete waits in the retry list
+(bot/retries.py: the organizers are told, it is retried every few minutes); any other Discord error is retried next
+minute.
 """
 import logging
 from datetime import timedelta
 
 import discord
 
-from .services import find_channel, server_setting
+from . import retries
 from .votes import cleanup_days, party_end, slot_end
 
 log = logging.getLogger("raidbot")
 
-TOLD = set()                    # servers whose organizers were told about the missing permission (this bot run)
 DONE, GIVEN_UP, RETRY = "done", "given up", "retry"
 
 
@@ -59,6 +59,7 @@ async def cleanup_threads(ctx, run_id=None, day=None, ignore_age=False):
 
 
 async def _delete(ctx, thread_id, guild_id):
+    thread = None
     try:
         thread = await ctx.get_channel(int(thread_id))
         if thread is None:
@@ -67,24 +68,20 @@ async def _delete(ctx, thread_id, guild_id):
         return DONE
     except discord.NotFound:
         return GIVEN_UP
-    except discord.Forbidden:
-        await _tell(ctx, guild_id)
+    except discord.Forbidden as e:                     # no Manage Threads: retried until the permission is given
+        await retries.add(ctx, "delete_thread", thread_id, guild_id=guild_id,
+                          channel_id=retries.channel_of(thread, thread_id), payload={"thread_id": str(thread_id)},
+                          what="delete old party threads (I need Manage Threads)", error=e)
         return GIVEN_UP
     except Exception:
         log.exception("could not delete thread %s; trying again next minute", thread_id)
         return RETRY
 
 
-async def _tell(ctx, guild_id):
-    if guild_id in TOLD:
-        return
-    TOLD.add(guild_id)
-    log.warning("no permission to delete party threads in server %s", guild_id)
-    channel = await find_channel(ctx, server_setting(ctx, guild_id, "reminder_channel_id"))
-    if channel is None:
-        return
-    try:
-        await channel.send("I could not delete an old party thread: I need **Manage Threads** in the parties channel. "
-                           "I left it in place; give me that permission so I can clean up the next ones.")
-    except Exception:
-        log.exception("could not tell the organizers about the thread cleanup permission")
+@retries.runner("delete_thread")
+async def _retry_delete(ctx, payload):
+    thread = await ctx.get_channel(int(payload["thread_id"]))
+    if thread is None:
+        return None
+    await thread.delete()
+    return True

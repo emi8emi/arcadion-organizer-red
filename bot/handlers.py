@@ -577,7 +577,11 @@ async def draft_approve(ctx, interaction, name=None, day=None):
     posted, errors = await post_day_parties(ctx, run, day_key, channel)
     lines = [head + f" Posted {posted} parties."]
     if errors:
-        lines.append("Some posts failed (run /draft approve again to retry them):\n"
+        from .posting import day_retry_key
+        waiting = ctx.db.retry("post_day", day_retry_key(run, day_key)) is not None
+        lines.append(("Some posts failed because I'm missing a permission. I'll post them by myself once I have it "
+                      f"(I retry every {ctx.cfg.get('retry_minutes', 10)} minutes; /settings retry tries now):\n"
+                      if waiting else "Some posts failed (run /draft approve again to retry them):\n")
                      + "\n".join(f"• {e}" for e in errors[:5]))
     await say(interaction, "\n".join(lines)[:1990])
 
@@ -654,7 +658,12 @@ def settings_lines(ctx, guild_id):
             lines.append(f"**{label}:** {_setting_mention(key, default)} (bot default)")
         else:
             lines.append(f"**{label}:** not set")
-    return lines + [cleanup_line(ctx, guild_id)]
+    lines.append(cleanup_line(ctx, guild_id))
+    waiting = len(ctx.db.retries_of(guild_id))
+    if waiting:
+        lines.append(f"**Waiting on a permission:** {waiting} action{'s' if waiting != 1 else ''}; I retry every "
+                     f"{ctx.cfg.get('retry_minutes', 10)} minutes, or use /settings retry once it's fixed.")
+    return lines
 
 
 def cleanup_line(ctx, guild_id):
@@ -695,6 +704,26 @@ async def settings_show(ctx, interaction):
     lines = ["**Server settings**", *settings_lines(ctx, interaction.guild_id)]
     lines += await settings_problems(ctx, interaction)
     await say(interaction, "\n".join(lines))
+
+
+async def settings_retry(ctx, interaction):
+    """Try now everything of this server that failed for a missing permission, and say what still fails."""
+    from .retries import run_due
+    if not await require_organizer(ctx, interaction):
+        return
+    if not ctx.db.retries_of(interaction.guild_id):
+        return await say(interaction, "Nothing is waiting on a permission. 👍")
+    await interaction.response.defer(ephemeral=True)
+    done, failing = await run_due(ctx, interaction.guild_id, force=True)
+    lines = []
+    if done:
+        lines.append("✅ Done now:\n" + "\n".join(f"• {w}" for w in done[:10]))
+    if failing:
+        lines.append("⚠ Still missing a permission for:\n" + "\n".join(f"• {w}" for w in failing[:10])
+                     + f"\nI'll keep trying every {ctx.cfg.get('retry_minutes', 10)} minutes.")
+    if not lines:
+        lines.append("Nothing was left to do: what was waiting is gone (a deleted party or thread).")
+    await say(interaction, "\n".join(lines)[:1990])
 
 
 async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=None, parties_channel=None,

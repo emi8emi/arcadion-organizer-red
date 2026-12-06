@@ -6,7 +6,7 @@ import logging
 
 import discord
 
-from . import events
+from . import events, retries
 from .services import cutoff_of, day_label, find_channel, open_days, server_setting
 
 log = logging.getLogger("raidbot")
@@ -33,15 +33,39 @@ async def announce(ctx, run, rows):
     if not channel_id or run["announce_message_id"]:
         return ""
     try:
-        channel = await ctx.get_channel(int(channel_id))
-        message = await channel.send(announcement_text(ctx, run, rows),
-                                     allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False))
-    except Exception:
+        await post_announcement(ctx, run, rows, channel_id)
+    except Exception as e:
         log.warning("could not post the announcement of %s in channel %s", run["name"], channel_id, exc_info=True)
-        return (f"\n⚠ I could not post the announcement in <#{channel_id}>. I need View Channel and Send Messages "
+        text = (f"\n⚠ I could not post the announcement in <#{channel_id}>. I need View Channel and Send Messages "
                 "there (and Mention Roles to ping).")
-    ctx.db.set_announce_message(run["id"], message.id)
+        if await retries.add_if_forbidden(ctx, e, "announce", run["id"], guild_id=run["guild_id"],
+                                          channel_id=channel_id, payload={"run_id": run["id"]},
+                                          what=f"post the opening announcement of **{run['name']}** (I need View "
+                                               "Channel, Send Messages and Mention Roles)"):
+            text += " I'll post it by myself once I have them."
+        return text
     return f"\nAnnounced in <#{channel_id}>."
+
+
+async def post_announcement(ctx, run, rows, channel_id):
+    """Post the announcement now (raises what Discord raises) and remember it."""
+    channel = await ctx.get_channel(int(channel_id))
+    message = await channel.send(announcement_text(ctx, run, rows),
+                                 allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False))
+    ctx.db.set_announce_message(run["id"], message.id)
+
+
+@retries.runner("announce")
+async def _retry_announce(ctx, payload):
+    run = ctx.db.run(payload["run_id"])
+    if run is None or run["status"] != "open" or run["announce_message_id"]:
+        return None                                       # deleted, closed again, or posted meanwhile
+    spec = events.spec_from_run(ctx.db, run, ctx.cfg, ctx.grid)
+    channel_id = (spec.get("announce") or {}).get("channel_id")
+    if not channel_id:
+        return None
+    await post_announcement(ctx, run, ctx.db.run_days(run["id"]), channel_id)
+    return True
 
 
 async def open_run(ctx, guild_id, run):
