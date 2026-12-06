@@ -17,8 +17,9 @@ players who fell short of expectations are named. (The older 👍/👎 party rat
 the database for pair-compatibility work later, but nobody is asked for them and they are not exported unless
 `export_votes` is true.)
 
-* **Who can answer:** players in the same confirmed party of a slot that has ended, within `vote_window_hours` after
-  the end. Press "Rate party N" in the slot's thread (the button id is unchanged), or use `/rate` if that message is lost.
+* **Who can answer:** players in the same confirmed party of a slot that has ended, until the party's thread is
+  deleted (`thread_cleanup_days` after the end, default 2), or within `vote_window_hours` after the end when threads
+  are kept (`thread_cleanup_days` 0). Press "Rate party N" in the party's thread (the button id is unchanged), or use `/rate` if that message is lost.
 * **How:** an ephemeral message "Did the party meet your expectations?" with **Yes, it did** (one tap) and **Not quite…**, a form: who (any member, yourself included), why (not ready / didn't know the fight, tired or not focused,
   late, left early or no-show, needed more helpers, caused a lot of early wipes, something else) and optional details.
   Naming a player again replaces your earlier report on them; one reason per submit. "No" removes your reports for the party.
@@ -115,7 +116,8 @@ the database for pair-compatibility work later, but nobody is asked for them and
 ## Older ratings (kept, not asked for any more)
 
 * **Who can rate:** players who were in the same confirmed party of a slot that has ended (its start plus
-  `minutes`, or `actual_minutes` if the slot ended early), within `vote_window_hours` after the end.
+  `minutes`, or `actual_minutes` if the slot ended early), until its thread is deleted (`thread_cleanup_days`), or
+  within `vote_window_hours` after the end when cleanup is off.
 * **Storage (migration 0005):** `party_ratings` is append-only (the latest row per voter and party is current);
   `party_feedback` has one row per player named. A player swapped out of a party takes their ratings and the
   feedback they gave or got for it with them. The old per-player `votes` table is no longer written, but its
