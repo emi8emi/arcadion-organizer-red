@@ -394,5 +394,6 @@ async def start(ctx, interaction, name=None):
         return await handlers.say(interaction, f"**{run['name']}** has no days yet.")
     handlers._ensure_snapshots(ctx, run, None)
     view = HubView(ctx, run["id"], interaction.user.id, interaction.guild_id)
+    view.notice = handlers.organizer_channel_problem(ctx, interaction)     # my warnings may not reach them
     content, embeds = view.render()
     await interaction.response.send_message(content, embeds=embeds, view=view, ephemeral=True)

@@ -217,6 +217,10 @@ nothing has to be redone by hand and the bot does not need a restart.
 - **What organizers see:** the first refusal in a channel posts one message in the reminder channel naming the
   channel, what failed, and the permission it needs. When everything waiting in that channel worked, a ✅ message
   says so. `/settings show` counts what is waiting.
+- **When the organizers' channel itself is unusable** (the bot cannot see it or post there, or none is set while
+  something waits), the warnings cannot be posted. Instead, `/settings show` names the missing permission and the
+  organizer-only replies of `/run hub`, `/draft approve` and `/settings retry` carry a ⚠ line saying the warnings
+  don't reach them. Nobody is sent a DM.
 - **`/settings retry`** tries everything of the server right away (after fixing a permission) and lists what is done
   and what still fails.
 - **What is dropped instead:** an action whose party, thread or event is gone, whose rating window closed, or whose

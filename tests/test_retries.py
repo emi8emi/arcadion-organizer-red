@@ -344,3 +344,63 @@ def test_everyone_pending_stays_everyone_when_merged(ctx, clock):
     add(ctx, 1, payload={"ping": None})
     add(ctx, 1, payload={"ping": ["5"]})
     assert retries.payload_of(ctx.db.retries_of(G)[0])["ping"] is None
+
+
+# ---------------------------------------------------------------- an organizers' channel the bot cannot use
+
+def guild_where(ctx, it, can_post):
+    """A server whose reminder channel the bot can (or cannot) post in, attached to the interaction."""
+    me = SimpleNamespace(id=999)
+    allowed = SimpleNamespace(view_channel=can_post, send_messages=can_post, create_public_threads=True,
+                              send_messages_in_threads=True, manage_threads=True)
+    chan = SimpleNamespace(id=REMIND, mention=f"<#{REMIND}>", permissions_for=lambda who: allowed)
+    it.guild = SimpleNamespace(id=100, me=me, get_channel=lambda cid: chan if cid == REMIND else None,
+                               get_role=lambda rid: None)
+
+    async def get(cid):
+        return chan
+    ctx.get_channel = get
+    ctx.db.set_guild_setting(G, "reminder_channel_id", REMIND)
+    return chan
+
+
+def test_settings_show_warns_when_i_cannot_post_in_a_set_channel(ctx):
+    it = organizer()
+    guild_where(ctx, it, can_post=False)
+    run_async(handlers.settings_show(ctx, it))
+    assert f"I can't post in <#{REMIND}>" in it.text
+    ok = organizer()
+    guild_where(ctx, ok, can_post=True)
+    run_async(handlers.settings_show(ctx, ok))
+    assert "can't post" not in ok.text
+
+
+def test_organizer_replies_say_when_my_warnings_cannot_reach_them(ctx, make_run):
+    from bot import hub
+    make_run()
+    it = organizer()
+    guild_where(ctx, it, can_post=False)
+    run_async(hub.start(ctx, it))
+    assert "organizers' channel" in it.text and "don't reach you" in it.text
+    it = organizer()
+    guild_where(ctx, it, can_post=False)
+    add(ctx, 1)
+    run_async(handlers.settings_retry(ctx, it))
+    assert "don't reach you" in it.text
+    fine = organizer()
+    guild_where(ctx, fine, can_post=True)
+    run_async(hub.start(ctx, fine))
+    assert "don't reach you" not in fine.text
+
+
+def test_no_organizers_channel_is_mentioned_only_while_something_waits(ctx, make_run):
+    from bot import hub
+    make_run()
+    it = organizer()
+    run_async(hub.start(ctx, it))
+    assert "nowhere to go" not in it.text
+    run_async(retries.add(ctx, "test", 1, guild_id=G, channel_id=PARTIES, what="x"))
+    it = organizer()
+    it.guild = SimpleNamespace(id=100, me=None, get_channel=lambda cid: None)
+    run_async(hub.start(ctx, it))
+    assert "nowhere to go" in it.text
