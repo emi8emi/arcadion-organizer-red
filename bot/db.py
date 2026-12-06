@@ -1062,12 +1062,27 @@ class DB:
         """{lodestone: {"last_played_utc", "last_kill_utc", "newest_report_start"}} for rust and momentum."""
         if not lodestone_ids:
             return {}
+        keys = ("last_played_utc", "last_kill_utc", "best_at_utc", "newest_report_start")
+        out = {}
+        for r in self.conn.execute("SELECT lodestone_id, last_played_utc, last_kill_utc, best_at_utc FROM character_progress "
+                                   "WHERE fight_id = ? AND lodestone_id = ANY(?)", (fight_id, list(lodestone_ids))):
+            out[r["lodestone_id"]] = {**dict.fromkeys(keys), **{k: r[k] for k in keys[:3]}}
+        for r in self.conn.execute("SELECT lodestone_id, newest_report_start FROM character_scans "
+                                   "WHERE lodestone_id = ANY(?)", (list(lodestone_ids),)):
+            out.setdefault(r["lodestone_id"], dict.fromkeys(keys))["newest_report_start"] = r["newest_report_start"]
+        return out
+
+    def characters_with_scores(self, char_ids):
+        """{character_id: {"lodestone_id", "scores": {encounter: (confirmed_idx, confirmed_utc)}}}"""
+        out = {}
         rows = self.conn.execute(
-            "SELECT c.lodestone_id, p.last_played_utc, p.last_kill_utc, c.newest_report_start "
-            "FROM character_scans c LEFT JOIN character_progress p ON p.lodestone_id = c.lodestone_id AND p.fight_id = ? "
-            "WHERE c.lodestone_id = ANY(?)", (fight_id, list(lodestone_ids))).fetchall()
-        return {r["lodestone_id"]: {"last_played_utc": r["last_played_utc"], "last_kill_utc": r["last_kill_utc"],
-                                    "newest_report_start": r["newest_report_start"]} for r in rows}
+            "SELECT c.id, c.lodestone_id, s.encounter, s.confirmed_idx, s.confirmed_utc FROM characters c "
+            "LEFT JOIN prog_scores s ON s.character_id = c.id WHERE c.id = ANY(?)", (list(char_ids),)).fetchall()
+        for r in rows:
+            e = out.setdefault(r["id"], {"lodestone_id": r["lodestone_id"], "scores": {}})
+            if r["encounter"] is not None:
+                e["scores"][r["encounter"]] = (r["confirmed_idx"], r["confirmed_utc"])
+        return out
 
     # ------------------------------------------------------------ trust
 

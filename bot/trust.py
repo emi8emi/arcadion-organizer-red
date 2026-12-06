@@ -124,3 +124,116 @@ def place(cps, claim, ev, band, at, cfg, helper=False):
         ready, mx = new_ready, new_max
     ready = min(ready, mx)
     return Placement(ready, mx, "; ".join(why) if (ready, mx) != (claim, claim) else "")
+
+
+# ------------------------------------------------------------------ trust from the track record
+
+@dataclass(frozen=True)
+class Trust:
+    value: float                      # 0..1
+    band: str                         # low / medium / high (the override's, when there is one)
+    events: int                       # events on this fight
+    override: str | None
+
+
+HELD_BACK = {"not_ready": 0.0, "early_wipes": 0.0, "needed_helpers": 0.5}
+
+
+def _encounters(db, cfg, fight_ids):
+    from . import progscore
+    out = {}
+    for fid in fight_ids:
+        try:
+            out[fid] = progscore.load_doc(cfg, db.fight(fid))["encounter_id"]
+        except progscore.ProgPointError:
+            out[fid] = None
+    return out
+
+
+def _parse(text):
+    from .db import parse_iso
+    return parse_iso(text) if text else None
+
+
+def events_of(db, cfg, ids, at):
+    """{(discord_id, fight_id): [event values]}: 1 = a claim held up, 0 = it did not (0.5 = needed helpers).
+    At most one per (run, player, kind); only what was known before `at` counts."""
+    from datetime import timedelta
+    from .db import iso
+    data = db.trust_inputs(ids, iso(at))
+    window = timedelta(days=cfg.get("trust_confirm_days", 30))
+    enc = _encounters(db, cfg, {r["fight_id"] for k in data for r in data[k]})
+    chars = db.characters_with_scores({r["character_id"] for r in data["claims"] if r["character_id"]})
+    dates = {}
+    for fid in enc:
+        lids = [c["lodestone_id"] for c in chars.values()]
+        dates[fid] = db.fight_dates(lids, fid) if lids else {}
+    out = {}
+
+    def add(did, fid, value):
+        out.setdefault((did, fid), []).append(value)
+
+    claim_of = {}
+    for r in data["claims"]:
+        if r["prog_index"] is None:
+            continue
+        claim_of[r["run_id"], r["discord_id"]] = r
+        c = chars.get(r["character_id"])
+        if c is None or enc[r["fight_id"]] is None:
+            continue
+        conf, conf_utc = c["scores"].get(enc[r["fight_id"]], (None, None))
+        taken = _parse(r["taken_utc"])
+        if conf is not None and conf >= r["prog_index"] and _parse(conf_utc) <= taken + window:
+            add(r["discord_id"], r["fight_id"], 1)
+            continue
+        d = dates[r["fight_id"]].get(c["lodestone_id"]) or {}
+        played = max((_parse(d.get(k)) for k in ("last_played_utc", "last_kill_utc", "best_at_utc") if d.get(k)),
+                     default=None)
+        if at - taken >= window and played is not None and played > taken:
+            add(r["discord_id"], r["fight_id"], 0)
+
+    seen = set()
+    for r in data["parties"]:
+        key = (r["run_id"], r["discord_id"])
+        if key in seen or r["target_idx"] is None or r["reached_idx"] < r["target_idx"]:
+            continue
+        cl = claim_of.get(key)
+        c = chars.get(cl["character_id"]) if cl and cl["character_id"] else None
+        conf, conf_utc = (c["scores"].get(enc.get(r["fight_id"]), (None, None)) if c else (None, None))
+        backed = (cl is not None and conf is not None and conf >= cl["prog_index"]
+                  and _parse(conf_utc) <= _parse(r["ended_utc"]))
+        if not backed:
+            seen.add(key)
+            add(r["discord_id"], r["fight_id"], 1)
+
+    held = {}
+    for r in data["holdbacks"]:
+        if r["reason"] in HELD_BACK:
+            k = (r["run_id"], r["target_id"], r["fight_id"])
+            held[k] = min(held.get(k, 1.0), HELD_BACK[r["reason"]])
+    for (_, did, fid), value in held.items():
+        add(did, fid, value)
+    return out
+
+
+def combine(events, fight_id, k):
+    """T for fight_id from {fight_id: [values]}: the player's record on other fights is the prior, worth k events."""
+    others = [(0.5 * k + sum(v)) / (k + len(v)) for f, v in events.items() if f != fight_id and v]
+    prior = sum(others) / len(others) if others else 0.5
+    mine = events.get(fight_id, [])
+    return (prior * k + sum(mine)) / (k + len(mine))
+
+
+def trust_of(db, cfg, ids, fight_id, at):
+    """{discord_id: Trust} on one fight."""
+    ids = [str(i) for i in ids]
+    evs = events_of(db, cfg, ids, at)
+    overrides = db.trust_overrides(ids)
+    k = cfg.get("trust_prior_weight", 3)
+    out = {}
+    for did in ids:
+        mine = {fid: v for (d, fid), v in evs.items() if d == did}
+        value = combine(mine, fight_id, k)
+        ov = overrides.get((did, fight_id))
+        out[did] = Trust(value, ov or band_of(value, cfg), len(mine.get(fight_id, [])), ov)
+    return out
