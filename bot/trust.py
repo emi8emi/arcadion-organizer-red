@@ -183,8 +183,11 @@ def events_of(db, cfg, ids, at):
             continue
         conf, conf_utc = c["scores"].get(enc[r["fight_id"]], (None, None))
         taken = _parse(r["taken_utc"])
-        if conf is not None and conf >= r["prog_index"] and _parse(conf_utc) <= taken + window:
-            add(r["discord_id"], r["fight_id"], 1)
+        if conf is not None and conf >= r["prog_index"]:
+            # FFLogs shows the claim now. Backed if it did within the window; else nothing: confirmed_utc moves with
+            # every new high, so a player who progressed later must not look as if the claim never held.
+            if _parse(conf_utc) <= taken + window:
+                add(r["discord_id"], r["fight_id"], 1)
             continue
         d = dates[r["fight_id"]].get(c["lodestone_id"]) or {}
         played = max((_parse(d.get(k)) for k in ("last_played_utc", "last_kill_utc", "best_at_utc") if d.get(k)),
@@ -224,19 +227,26 @@ def combine(events, fight_id, k):
     return (prior * k + sum(mine)) / (k + len(mine))
 
 
-def trust_of(db, cfg, ids, fight_id, at):
-    """{discord_id: Trust} on one fight."""
+def trust_many(db, cfg, ids, fight_ids, at):
+    """{fight_id: {discord_id: Trust}}: the track record is read once for all the fights."""
     ids = [str(i) for i in ids]
     evs = events_of(db, cfg, ids, at)
     overrides = db.trust_overrides(ids)
     k = cfg.get("trust_prior_weight", 3)
     out = {}
-    for did in ids:
-        mine = {fid: v for (d, fid), v in evs.items() if d == did}
-        value = combine(mine, fight_id, k)
-        ov = overrides.get((did, fight_id))
-        out[did] = Trust(value, ov or band_of(value, cfg), len(mine.get(fight_id, [])), ov)
+    for fight_id in fight_ids:
+        out[fight_id] = {}
+        for did in ids:
+            mine = {fid: v for (d, fid), v in evs.items() if d == did}
+            value = combine(mine, fight_id, k)
+            ov = overrides.get((did, fight_id))
+            out[fight_id][did] = Trust(value, ov or band_of(value, cfg), len(mine.get(fight_id, [])), ov)
     return out
+
+
+def trust_of(db, cfg, ids, fight_id, at):
+    """{discord_id: Trust} on one fight."""
+    return trust_many(db, cfg, ids, [fight_id], at)[fight_id]
 
 
 # ------------------------------------------------------------------ the export's view
@@ -259,16 +269,14 @@ def placements(db, cfg, run, claims, chars, helpers, shown, at):
     lids = {did: c["lodestone_id"] for did, c in chars.items() if c and c["lodestone_id"]}
     dates = db.fight_dates(list(lids.values()), run["fight_id"]) if lids else {}
     party_end = db.last_party_end(ids, run["fight_id"], iso(at))
-    enc = progscore.load_doc(cfg, db.fight(run["fight_id"]))["encounter_id"]
-    scores = db.characters_with_scores([c["id"] for c in chars.values() if c])
     out = {}
     for did in ids:
         c = chars.get(did)
         d = dates.get(lids.get(did), {}) if c else {}
-        conf_utc = (scores.get(c["id"], {}).get("scores", {}).get(enc, (None, None))[1]) if c else None
+        # Real pulls only: confirmed_utc can be the scan time (a clear mirrored without a pull), not a sign of playing.
         played = [_parse(x) for x in (d.get("last_played_utc"), d.get("last_kill_utc"), d.get("best_at_utc"),
-                                      conf_utc, party_end.get(did)) if x]
-        played = [p for p in played if p <= at]
+                                      party_end.get(did)) if x]
+        played = [min(p, at) for p in played]           # played after the snapshot counts as playing at it
         newest = d.get("newest_report_start")
         active = datetime.fromtimestamp(newest / 1000, timezone.utc) if newest else None
         ev = Evidence(shown.get(did), max(played, default=None), active, d.get("kills") or 0)

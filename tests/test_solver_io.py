@@ -238,14 +238,17 @@ def test_end_to_end_with_the_real_solver(ctx, world, tmp_path):
 
 # ---------------------------------------------------------------- prog trust
 
-def lowered(ctx, uid=1, claim=9, shown=2):
-    """Player uid claims `claim` but FFLogs confirms only `shown`: a medium-trust stretch, seated at what they showed."""
+def lowered(ctx, uid=1, claim=9, shown=2, played=True):
+    """Player uid claims `claim` (FFLogs confirms what the test inserts); with `played` they pulled the fight 3 days ago."""
+    from datetime import timedelta
     from bot import progscore
     from bot.db import iso
     ctx.db.upsert_player(uid, f"Player {uid}", prog_index=claim)
     cid = ctx.db.conn.execute(
         "INSERT INTO characters (discord_id, lodestone_id, name, world, fflogs_id, verified_utc) "
         "VALUES (?, ?, 'Char', 'Exodus', 900, 'x') RETURNING id", (str(uid), f"L{uid}")).fetchone()["id"]
+    if played:
+        ctx.db.upsert_progress(f"L{uid}", 1, {"last_played_utc": iso(NOW - timedelta(days=3))}, NOW)
     return cid, progscore.load_doc(ctx.cfg, ctx.db.fight(1))["encounter_id"], iso(NOW)
 
 
@@ -304,3 +307,36 @@ def test_end_to_end_with_trust_and_the_real_solver(ctx, world, tmp_path):
     assert len(draft["parties"]) == 1 and draft["parties"][0]["target"]["index"] == 0
     summary = import_draft(ctx.db, run, draft, ctx.cfg)
     assert summary["parties"] == 1 and summary["seated"] == 8
+
+
+def _confirm(ctx, cid, enc, idx, when):
+    from bot.db import iso
+    ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc, confirmed_idx, confirmed_utc) "
+                        "VALUES (?, ?, '{}', ?, ?, ?)", (cid, enc, iso(when), idx, iso(when)))
+    ctx.db.conn.commit()
+
+
+def test_a_scan_time_confirmation_is_not_a_sign_of_playing(ctx, world):
+    """A veteran mirrored at their first scan (confirmed_utc = scan time) whose last kill was a year ago is rusty."""
+    from datetime import timedelta
+    from bot.db import iso
+    run, ids = world
+    cid, enc, _ = lowered(ctx, claim=2, played=False)
+    _confirm(ctx, cid, enc, 2, NOW)
+    ctx.db.upsert_progress("L1", 1, {"kills": 30, "cleared": 1, "last_kill_utc": iso(NOW - timedelta(days=400))}, NOW)
+    data, _ = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    p1 = next(p for p in data["players"] if p["id"] == "1")
+    assert p1["scores"]["ready_prog"] == 1
+
+
+def test_playing_after_the_snapshot_counts_as_playing_at_it(ctx, world):
+    """The only date stored is after the export's as-of time: clamp it, do not drop it (no false momentum)."""
+    from datetime import timedelta
+    from bot.db import iso
+    run, ids = world
+    cid, enc, _ = lowered(ctx, claim=3, played=False)
+    _confirm(ctx, cid, enc, 2, NOW + timedelta(days=1))
+    ctx.db.upsert_progress("L1", 1, {"last_played_utc": iso(NOW + timedelta(days=1))}, NOW)
+    data, _ = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    p1 = next(p for p in data["players"] if p["id"] == "1")
+    assert (p1["scores"]["ready_prog"], p1["scores"]["max_prog"]) == (3, 3)      # small gap, medium trust: the claim

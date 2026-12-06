@@ -33,8 +33,9 @@ async def trust_command(ctx, interaction, player, content=None, level=None):
             note = f"{name}'s trust on {fight['name']} is now **{level}** (override). `level:auto` undoes it."
         return await handlers.say(interaction, note + " It applies from the next export.")
     lines = [f"**Trust of {name}** (the next export uses it):"]
+    every = trust.trust_many(db, ctx.cfg, [did], [f["id"] for f in fights], ctx.now())   # one read for all fights
     for f in fights:
-        t = trust.trust_of(db, ctx.cfg, [did], f["id"], ctx.now())[did]
+        t = every[f["id"]][did]
         lines.append(f"• {f['name']}: **{t.band}** ({t.value:.2f}, {t.events} event{'' if t.events == 1 else 's'})"
                      + (f" · override: {t.override}" if t.override else ""))
     await handlers.say(interaction, "\n".join(lines)[:1990])

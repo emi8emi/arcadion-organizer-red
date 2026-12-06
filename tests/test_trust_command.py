@@ -28,3 +28,14 @@ def test_override_and_back_to_auto(ctx):
 
 def test_unknown_fight(ctx):
     assert "No fight called" in do(ctx, organizer(), member(), "nope").text
+
+
+def test_showing_every_fight_reads_the_track_record_once(ctx, monkeypatch):
+    from bot import trust
+    ctx.db.conn.execute("INSERT INTO fights (name) VALUES ('Other A'), ('Other B')")
+    ctx.db.conn.commit()
+    calls = []
+    real = trust.events_of
+    monkeypatch.setattr(trust, "events_of", lambda *a, **kw: calls.append(1) or real(*a, **kw))
+    text = do(ctx, organizer(), member()).text
+    assert "Other A" in text and "Other B" in text and len(calls) == 1

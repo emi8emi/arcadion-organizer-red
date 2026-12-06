@@ -110,3 +110,13 @@ def test_reports_count_dismissed_ones_do_not(ctx, make_run, clock):
 def test_override_replaces_the_band(ctx):
     ctx.db.set_trust_override("7", 1, "low", "500", NOW)
     assert trust_of(ctx.db, ctx.cfg, ["7"], 1, NOW)["7"] == Trust(0.5, "low", 0, "low")
+
+
+def test_a_claim_confirmed_late_is_never_unbacked(ctx, make_run, clock):
+    """FFLogs moved past the claim only later (confirmed_utc moves with every new high): no event, never a 0."""
+    run, pa = setup(ctx, make_run, clock)
+    ctx.db.conn.execute("UPDATE players SET prog_index = 3 WHERE discord_id = '2'")
+    char(ctx, 2, confirmed=5, confirmed_utc=NOW + timedelta(days=60))
+    snapshot(ctx, run)
+    ctx.db.upsert_progress("L2", 1, {"last_played_utc": iso(NOW + timedelta(days=60))}, NOW)
+    assert ("2", 1) not in events_of(ctx.db, ctx.cfg, ["2"], NOW + timedelta(days=90))
