@@ -187,6 +187,8 @@ point tagged `cleanup`, `s <= roadblock < c`); *far* is beyond that.
   Clear"), 1–9 kills at 2 (`rust_cap_experienced`, `rust_cap_some`). Trust cannot undo rust, except that high trust may
   still try at what they reached. Playing again clears it; nothing is stored.
 - Helpers are never lowered.
+- **Drops** ("OK with N checkpoints below my prog") count from the ready prog: the export also sends the plain
+  count (`scores.drop_checkpoints`), so N stays N checkpoints whichever phase trust moved ready into.
 
 **Trust** is a number per player and fight: `(prior × k + sum of events) / (k + events)`, `k` =
 `trust_prior_weight` (3). The prior is the player's average on their other fights (0.5 for a new player), so a

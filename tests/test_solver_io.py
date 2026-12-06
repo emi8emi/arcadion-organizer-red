@@ -37,7 +37,7 @@ def test_export_has_the_shape_the_solver_reads(ctx, world):
     assert set(p) == {"id", "name", "roles", "helper", "prog", "max_per_day", "max_per_run", "drop",
                       "unmatched_last_run", "available", "scores"}
     assert p["scores"] == {"reliability": 0.5, "consistency": 0.5, "skill": 0.5, "verified_prog": None,
-                           "ready_prog": 0, "max_prog": 0}             # no logs: the claim stands
+                           "ready_prog": 0, "max_prog": 0, "drop_checkpoints": 0}   # no logs: claim stands
     assert p["id"] == "1" and p["roles"] == ["main_tank"] and p["available"] == [SLOT]
     assert p["drop"] == {"opt_in": False, "max_drop": 0}
 
@@ -340,3 +340,28 @@ def test_playing_after_the_snapshot_counts_as_playing_at_it(ctx, world):
     data, _ = build_signups(ctx.db, run, ctx.cfg, now=NOW)
     p1 = next(p for p in data["players"] if p["id"] == "1")
     assert (p1["scores"]["ready_prog"], p1["scores"]["max_prog"]) == (3, 3)      # small gap, medium trust: the claim
+
+
+@pytest.mark.skipif(not (SOLVER_DIR / "solve.py").exists(), reason="raid-solver is not next to raid-bot")
+@pytest.mark.parametrize("claim,shown,override,ready,allowed", [
+    (7, 5, None, 5, {4, 5}),          # P2 Nails cleanup, trust seats them at P2 Fresh: 1 below is P1 Enrage (across a phase)
+    (9, 8, "low", 8, {7, 8}),         # P3 Fresh, low trust seats them at P2 Enrage: 1 below is P2 Nails cleanup, not 3
+])
+def test_drop_checkpoints_count_from_the_ready_prog(ctx, world, claim, shown, override, ready, allowed):
+    """'OK with 1 checkpoint below my prog' means 1 below where trust seats them, whatever the phases."""
+    sys.path.insert(0, str(SOLVER_DIR))
+    try:
+        import solve
+    finally:
+        sys.path.remove(str(SOLVER_DIR))
+    run, ids = world
+    cid, enc, now = lowered(ctx, claim=claim)
+    _confirm(ctx, cid, enc, shown, NOW)
+    ctx.db.set_limits(run["id"], 1, ctx.cfg, drop_checkpoints=1)
+    if override:
+        ctx.db.set_trust_override("1", 1, override, "500", NOW)
+    data, _ = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    p1 = next(p for p in data["players"] if p["id"] == "1")
+    assert p1["scores"]["ready_prog"] == ready and p1["scores"]["drop_checkpoints"] == 1
+    cfg = json.loads((SOLVER_DIR / "config.json").read_text())
+    assert set(solve.compatible_targets(p1, solve.Fight(data["fight"], cfg["phase_cross_cost"]), cfg)) == allowed
