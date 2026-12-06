@@ -182,3 +182,58 @@ def test_fill_answers_discord_before_the_work(ctx, make_run, clock):
     run_async(next(c for c in view.children if isinstance(c, slot_editor.FillButton)).callback(it))
     assert order == [("defer", 0)] and "Staged 4" in it.response.edits[-1]["content"] + "".join(
         e.description for e in it.response.edits[-1].get("embeds", []))
+
+
+def fill(view):
+    run_async(next(c for c in view.children if isinstance(c, slot_editor.FillButton)).callback(organizer(user_id=500)))
+    return {op["player"]: op["role"] for op in view.ops}
+
+
+def test_fill_gives_a_required_support_need_its_helper_first(ctx, make_run, clock):
+    run, slot, pids = setup(ctx, make_run)                                      # everyone seated is at prog 0
+    ctx.db.set_support_need(run["fight_id"], "6", 1, True, "9", ctx.now())     # party 1's melee needs company
+    short_party(ctx, pids[0], "5")                                              # an open melee seat
+    ctx.db.conn.execute("DELETE FROM availability WHERE discord_id IN ('20', '21')")   # only the two below
+    ctx.db.conn.commit()
+    add_player(ctx, run, 23, ["melee"], 0, [S2], name="Aaa close")             # closest to target, no support
+    add_player(ctx, run, 24, ["melee"], 7, [S2], name="Zzz higher")            # prog above theirs: counts as support
+    assert fill(open_editor(ctx, slot)) == {"24": "melee"}
+
+
+def test_fill_seats_the_scarcest_role_first(ctx, make_run, clock):
+    run, slot, pids = setup(ctx, make_run)
+    short_party(ctx, pids[0], "1", "3")                                         # main tank and regen open
+    ctx.db.conn.execute("DELETE FROM availability WHERE discord_id IN ('20', '21')")   # only the two below
+    ctx.db.conn.commit()
+    add_player(ctx, run, 30, ["main_tank", "regen"], 0, [S2], name="Flex")     # the only one who can heal
+    add_player(ctx, run, 31, ["main_tank"], 0, [S2], name="Tank")
+    assert fill(open_editor(ctx, slot)) == {"30": "regen", "31": "main_tank"}
+
+
+def test_fill_prefers_players_with_fewer_parties(ctx, make_run, clock):
+    from test_approve import S2B
+    run, slot, pids = setup(ctx, make_run)
+    short_party(ctx, pids[0], "5")
+    ctx.db.conn.execute("DELETE FROM availability WHERE discord_id IN ('20', '21')")
+    ctx.db.conn.commit()
+    add_player(ctx, run, 40, ["melee"], 0, [S2, S2B], name="Aaa busy", per_day=3)
+    add_player(ctx, run, 41, ["melee"], 0, [S2], name="Zzz fresh")
+    other = ctx.db.conn.execute("SELECT id FROM slots WHERE run_id = ? AND slot_key = ?", (run["id"], S2B)).fetchone()[0]
+    busy = ctx.db.create_manual_party(other, "500", ctx.now(), 0)
+    ctx.db.conn.execute("INSERT INTO party_members (party_id, discord_id, role, is_helper, placed_down, distance) "
+                        "VALUES (?, '40', 'melee', 0, 0, 0)", (busy,))
+    ctx.db.conn.commit()
+    assert fill(open_editor(ctx, slot)) == {"41": "melee"}
+
+
+def test_clear_staged_drops_every_staged_change(ctx, make_run, clock):
+    run, slot, pids = setup(ctx, make_run)
+    short_party(ctx, pids[0], "5")
+    view = open_editor(ctx, slot)
+    clear = next(c for c in view.children if isinstance(c, slot_editor.ClearButton))
+    assert clear.disabled                                                       # nothing staged yet
+    assert fill(view)
+    clear = next(c for c in view.children if isinstance(c, slot_editor.ClearButton))
+    assert not clear.disabled
+    run_async(clear.callback(organizer(user_id=500)))
+    assert view.ops == [] and "Cleared 1 staged change" in view.render()

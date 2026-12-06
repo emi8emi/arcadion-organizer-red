@@ -132,9 +132,13 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   emoji and a second line with prog, roles and FFLogs. Swapping or adding lists the players who can play the open seat
   first ("can play Regen healer"), clean candidates before those with a warning; a candidate's second line tags
   the same problems Stage would warn about (`⚠ below target`, `didn't tick`, `in this slot`, `day max`, `run max`).
-  **Fill from standby** stages an Add for every open seat of the picked short party (or of every short party): a
-  standby player who can play the role, without warnings when possible, prog closest to the party's target first
-  (high-prog players stay free); seats nobody can fill are listed. Nothing changes until Apply. Members without a
+  **Fill from standby** stages an Add for every open seat of the picked short party (or of every short party). The
+  seat with the fewest candidates goes first, so a flexible player is not used up on a seat others could take. Each
+  seat gets a standby player who can play its role, ranked: no warnings; then, while the party has an unmet
+  *required* support need, someone who counts as support (a helper, or prog above the supported player's); then at or
+  above the party's target; then fewer parties this event; then prog closest to the target (high-prog players stay
+  free). Seats nobody can fill are listed. Nothing changes until Apply; **Clear staged** drops every staged change
+  (Undo last drops one). A list longer than a dropdown holds ends with *More… (page 1/2)*. Members without a
   verified character are counted in one line instead of tagged one by one. It opens on *Add a player* only when a
   party is short, else on *Swap*. A text too long for one message moves into embeds. Every pick names prog points
   (`P2 Nails`), never their numbers.

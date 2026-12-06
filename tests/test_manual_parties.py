@@ -147,13 +147,14 @@ def test_lists_longer_than_25_are_paged_not_cut(ctx, make_run, clock):
         add_player(ctx, run, n, ["melee"], 3, [S2])
     view = editor(ctx, slot)
     pick(view, view.action_select, "add")
-    page = next(c for c in view.children if isinstance(c, slot_editor.PageButton))
-    assert not page.disabled and page.label == "Page 1/2 ▶"
+    more = view.object_select.options[-1]
+    assert more.value == slot_editor.MORE and more.label == "More… (page 1/2)"
     seen = set()
     for _ in range(2):
-        seen |= {o.value for o in view.object_select.options if o.value not in ("-", slot_editor.ANYONE)}
+        seen |= {o.value for o in view.object_select.options
+                 if o.value not in ("-", slot_editor.ANYONE, slot_editor.MORE)}
         assert len(view.object_select.options) <= 25
-        run_async(page.callback(organizer(user_id=500)))
+        pick(view, view.object_select, slot_editor.MORE)
     assert {str(n) for n in range(100, 140)} <= seen                              # nobody is lost behind the cap
     assert view.page == 0                                                          # and it wraps around
 

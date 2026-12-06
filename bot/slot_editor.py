@@ -32,6 +32,7 @@ ACTIONS = {
 }
 NEEDS_REASON = ("swap", "remove")
 ANYONE = "?"
+MORE = "__more__"                                   # the last option of a long list turns its page
 
 
 def _is_organizer(ctx, user):
@@ -55,7 +56,7 @@ class SlotEditView(discord.ui.View):
         self.action_select = ActionSelect()
         self.subject_select = SubjectSelect()
         self.object_select = ObjectSelect()
-        for item in (self.action_select, self.subject_select, self.object_select, FilterButton(), NewPartyButton(), PageButton(), RoleButton(), FillButton(),
+        for item in (self.action_select, self.subject_select, self.object_select, FilterButton(), NewPartyButton(), RoleButton(), FillButton(), ClearButton(),
                      StageButton(), UndoButton(), ApplyButton(), ExportButton(), CloseButton()):
             self.add_item(item)
         self.refresh()
@@ -159,8 +160,10 @@ class SlotEditView(discord.ui.View):
         return sorted(out, key=lambda c: (seat is not None and seat not in c[2], bool(c[3])))   # stable: prog order kept
 
     async def fill(self, interaction):
-        """Stage an Add for every open seat of the picked short party (or of every short party): a standby player
-        who can play the role, without warnings, prog closest to the party's target first. Nothing is applied."""
+        """Stage an Add for every open seat of the picked short party (or of every short party). The seat with the
+        fewest candidates goes first; each gets a standby player who can play its role, ranked: no warnings, then
+        (when the party has an unmet required support need) someone who counts as support, then at or above the
+        party's target, then fewer parties this event, then prog closest to the target. Nothing is applied."""
         await interaction.response.defer()          # many checks: answer Discord within 3 s first
         self.fresh()
         state = self.preview().after
@@ -171,29 +174,63 @@ class SlotEditView(discord.ui.View):
                        if party_edit.short_by(self.ctx, st) > 0]
         if not targets:
             return await self.redraw_deferred(interaction, "Every party is full: nothing to fill.")
+        db = self.ctx.db
+        run = db.run(self.run_id())
         want, done, missing = self.ctx.cfg["party"], [], []
         cands = self.candidates()
-        ranked = {}                                         # (party, role) -> ranked candidates, checked once
-        for pid in targets:
-            st = self.preview().after[pid]
-            have = {r: sum(x == r for x in party_edit.roles_of(st)) for r in ROLES}
-            target = (self.ctx.db.party(pid) or {})["target_idx"] or 0
-            for role in [r for r in ROLES for _ in range(max(0, want.get(r, 0) - have[r]))]:
-                seated = {d for x in self.preview().after.values() for d in x["members"]}
-                if (pid, role) not in ranked:
-                    ranked[pid, role] = self.ranked([c for c in cands if role in c[2]], role, pid)
-                pool = [c for c in ranked[pid, role] if c[0] not in seated]
-                pool.sort(key=lambda c: (bool(c[3]), c[1] is None or c[1] < target,
-                                         abs((c[1] if c[1] is not None else -99) - target)))
-                for d, g, rs, fl in pool:
-                    self.ops.append({"op": "add", "party": pid, "player": d, "role": role})
-                    if self.preview().errors:
-                        self.ops.pop()
-                        continue
-                    done.append(f"<@{d}> as {role_label(role)} (party {st['index'] + 1})" + (f" ⚠ {', '.join(fl)}" if fl else ""))
-                    break
-                else:
-                    missing.append(f"party {st['index'] + 1} {role_label(role)}")
+        progs = {d: g for d, g, _ in cands}
+        busy = {d: len(rows) for d, rows in db.player_parties_many(run["id"], list(progs)).items()}
+        helpers = set(db.helper_ids(run["fight_id"]))
+        needs = {d: n for d, n in db.support_needs(run["fight_id"]).items() if n["required"]}
+        targets_of = {pid: ((db.party(pid) or {})["target_idx"] or 0) for pid in targets}
+        flagged = {}                                        # (party, role) -> {id: warnings}, checked once
+
+        def open_seats():
+            st = self.preview().after
+            out = []
+            for pid in targets:
+                have = {r: sum(x == r for x in party_edit.roles_of(st[pid])) for r in ROLES}
+                out += [(pid, r) for r in ROLES for _ in range(max(0, want.get(r, 0) - have[r]))]
+            return out
+
+        def support_gap(pid):
+            """Prog of each member whose required support is not met yet (helpers and higher prog count)."""
+            members = self.preview().after[pid]["members"]
+            prog = {d: (self.player(d) or {"prog_index": None})["prog_index"] for d in members}
+            prog = {d: -1 if g is None else g for d, g in prog.items()}
+            return [prog[d] for d, m in members.items() if d in needs and not m["is_helper"]
+                    and sum(1 for o, om in members.items() if o != d and (om["is_helper"] or prog[o] > prog[d]))
+                    < needs[d]["helpers"]]
+
+        skipped = set()
+        while True:
+            seated = {d for x in self.preview().after.values() for d in x["members"]}
+            seats = [(pid, r) for pid, r in open_seats() if (pid, r) not in skipped]
+            if not seats:
+                break
+            pools = {seat: [c for c in cands if seat[1] in c[2] and c[0] not in seated] for seat in set(seats)}
+            pid, role = min(seats, key=lambda seat: len(pools[seat]))         # scarcest seat first (stable order)
+            if (pid, role) not in flagged:
+                flagged[pid, role] = self.flags(pid, [c[0] for c in cands if role in c[2]], role)
+            gap, target = support_gap(pid), targets_of[pid]
+
+            def rank(c):
+                d, g = c[0], c[1]
+                helps = d in helpers or (g is not None and any(g > need for need in gap))
+                return (bool(flagged[pid, role][d]), bool(gap) and not helps, g is None or g < target,
+                        busy.get(d, 0), abs((g if g is not None else -99) - target))
+            index = self.preview().after[pid]["index"]
+            for d, g, rs in sorted(pools[pid, role], key=rank):
+                self.ops.append({"op": "add", "party": pid, "player": d, "role": role})
+                if self.preview().errors:
+                    self.ops.pop()
+                    continue
+                fl = flagged[pid, role][d]
+                done.append(f"<@{d}> as {role_label(role)} (party {index + 1})" + (f" ⚠ {', '.join(fl)}" if fl else ""))
+                break
+            else:
+                missing.append(f"party {index + 1} {role_label(role)}")
+                skipped.add((pid, role))
         note = (f"✅ Staged {len(done)} from standby: " + ", ".join(done) + ". Check them, then Apply." if done
                 else "Nothing staged.")
         if missing:
@@ -274,11 +311,14 @@ class SlotEditView(discord.ui.View):
         for o in self.action_select.options:
             o.default = o.value == a
         pages = 1
+        long_lists = set()
 
-        def paged(options, size=25):
+        def paged(options, size=24, key="who"):
             nonlocal pages
             n = max(1, -(-len(options) // size))
             pages = max(pages, n)
+            if n > 1:
+                long_lists.add(key)
             at = min(self.page, n - 1)
             return options[at * size:(at + 1) * size]
 
@@ -325,7 +365,7 @@ class SlotEditView(discord.ui.View):
                 description=((f"⚠ {', '.join(fl)} · " if fl else "")
                              + ("/".join(ROLE_SHORT[r] for r in rs) or "no roles")
                              + (f" · can play {role_label(seat)}" if seat in rs else "") + facts[d][2])[:100])
-                for d, g, rs, fl in cands], 22)
+                for d, g, rs, fl in cands], 22, "obj")
             if self.anyone and self.anyone[0] not in {o.value for o in obj}:     # Discord rejects repeated values
                 obj.append(discord.SelectOption(label=f"{self.anyone[1][:90]} (picked)", value=self.anyone[0],
                                                 default=self.object == self.anyone[0]))
@@ -347,8 +387,11 @@ class SlotEditView(discord.ui.View):
         self._set(self.object_select, obj, hint, disabled=off)
         self.pages = pages
         self.page = min(self.page, pages - 1)
-        turn = next(c for c in self.children if isinstance(c, PageButton))
-        turn.label, turn.disabled = (f"Page {self.page + 1}/{pages} ▶" if pages > 1 else "Page 1/1"), pages <= 1
+        for key, select in (("who", self.subject_select), ("obj", self.object_select)):
+            if key in long_lists and not select.disabled:
+                select.options.append(discord.SelectOption(label=f"More… (page {self.page + 1}/{pages})", value=MORE))
+        clear = next(c for c in self.children if isinstance(c, ClearButton))
+        clear.disabled = not self.ops
 
     @staticmethod
     def _set(select, options, placeholder, disabled=False):
@@ -590,6 +633,9 @@ class SubjectSelect(discord.ui.Select):
 
     async def callback(self, interaction):
         v = self.view
+        if self.values[0] == MORE:
+            v.page = (v.page + 1) % max(1, v.pages)
+            return await v.redraw(interaction)
         v.subject = None if self.values[0] == "-" else self.values[0]
         v.object = None
         await v.redraw(interaction)
@@ -604,6 +650,9 @@ class ObjectSelect(discord.ui.Select):
         v, value = self.view, self.values[0]
         if value == ANYONE:
             return await interaction.response.send_modal(AnyoneModal(v))
+        if value == MORE:
+            v.page = (v.page + 1) % max(1, v.pages)
+            return await v.redraw(interaction)
         v.object = None if value == "-" else value
         await v.redraw(interaction)
 
@@ -616,16 +665,15 @@ class FilterButton(discord.ui.Button):
         await interaction.response.send_modal(FilterModal(self.view))
 
 
-class PageButton(discord.ui.Button):
-    """Discord lists hold 25 options. When a list is longer this turns to the next 24 (and back to the first)."""
-
+class ClearButton(discord.ui.Button):
+    """Drop every staged change at once (Undo last drops one)."""
     def __init__(self):
-        super().__init__(label="Page 1/1", style=discord.ButtonStyle.secondary, row=3, disabled=True)
+        super().__init__(label="Clear staged", style=discord.ButtonStyle.secondary, row=3, disabled=True)
 
     async def callback(self, interaction):
         v = self.view
-        v.page = (v.page + 1) % max(1, v.pages)
-        await v.redraw(interaction, "")
+        n, v.ops = len(v.ops), []
+        await v.redraw(interaction, f"Cleared {n} staged change(s). Nothing was applied.")
 
 
 class RoleButton(discord.ui.Button):
