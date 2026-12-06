@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from . import progscore, scores
+from . import progscore, scores, trust
 from .db import parse_iso, split_roles
 from .config import ROLES
 from .votes import demoted_players, votes_for_export
@@ -19,7 +19,13 @@ from .votes import demoted_players, votes_for_export
 EXPORT_VERSION = 1
 # Warnings that start like this are notes about the export, not players who were left out.
 NOT_COUNTED = "Not counted:"
-NOTE_PREFIXES = ("Snapshot taken late", NOT_COUNTED)
+TRUST_NOTE = "Trust:"                  # a player trust seats below their claim (see bot/trust.py)
+NOTE_PREFIXES = ("Snapshot taken late", NOT_COUNTED, TRUST_NOTE)
+
+
+def _cp_name(checkpoints_by_idx, idx):
+    from .services import checkpoint_name
+    return checkpoint_name(list(checkpoints_by_idx.values()), idx)
 
 
 def is_note(warning):
@@ -104,11 +110,12 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
     score_of = scores.for_players(db, list(ticks), cfg, now or datetime.now(timezone.utc))
     demoted = demoted_players(db, cfg, as_of, run["fight_id"])
     fight_row = db.fight(run["fight_id"])
-    verified_of = {}                                       # FFLogs' highest checkpoint for the character they bring
+    verified_of, char_of = {}, {}                          # FFLogs' highest checkpoint for the character they bring
     for did, tk in ticks.items():
         for d in sorted({k[:10] for k in tk["keys"]}):
             char = db.chosen_character(run["id"], d, did)
             if char:
+                char_of[did] = char
                 verified_of[did] = progscore.reached_idx(db, cfg, fight_row, char["id"])
                 break
     players, warnings = [], []
@@ -148,6 +155,21 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
             "scores": {**score_of[did], "verified_prog": verified_of.get(did)},
             **({"needs_support": needs[did]} if did in needs else {}),
         })
+
+    placed = trust.placements(db, cfg, run, {p["id"]: p["prog"] for p in players},
+                              {p["id"]: char_of.get(p["id"]) for p in players},
+                              {p["id"] for p in players if p["helper"]}, verified_of,
+                              as_of or datetime.now(timezone.utc))
+    if placed:
+        names = {c["idx"]: c for c in db.checkpoints(run["fight_id"])}
+        label = lambda i: _cp_name(names, i)                                          # noqa: E731
+        for p in players:
+            pl = placed[p["id"]]
+            p["scores"]["ready_prog"], p["scores"]["max_prog"] = pl.ready, pl.max
+            if pl.max < p["prog"] or pl.ready < p["prog"]:
+                upto = f" (up to {label(pl.max)})" if pl.max > pl.ready else ""
+                warnings.append(f"{TRUST_NOTE} {p['name']}: claims {label(p['prog'])}, seated at {label(pl.ready)}"
+                                f"{upto}: {pl.why}")
 
     if day:
         for earlier in db.days_with_draft(run["id"]):

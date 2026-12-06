@@ -426,7 +426,10 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
     if warnings:
         lines.append("Left out:\n" + "\n".join(f"• {w}" for w in warnings[:10])
                      + (f"\n… and {len(warnings) - 10} more" if len(warnings) > 10 else ""))
-    await say(interaction, "\n".join(lines)[:1990], file=discord.File(io.BytesIO(body), filename=filename))
+    first, *rest = _chunks(lines)                # trust notes can be many: the rest follows instead of being cut
+    await say(interaction, first[:1990], file=discord.File(io.BytesIO(body), filename=filename))
+    for msg in rest:
+        await interaction.followup.send(msg[:1990], ephemeral=True)
 
 
 def _day_of_draft(ctx, run, draft):

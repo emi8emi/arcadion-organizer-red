@@ -16,8 +16,8 @@ Nothing is solved automatically: at each cutoff the bot nags the organizers unti
 | 4 | players | `/availability`: pick roles (the **Roles** button opens a menu where you tick every role you can play; until you pick some the menu shows a red warning and the player is not placed in any party), prog checkpoint (shown prominently, since it changes), then a day and its slots. Each day shows when it closes; a closed day is read-only. The **Limits** button sets max per day, max per run and how many checkpoints lower they accept. `/limits` and `/myschedule` show the same. Roles, prog and limits stay editable while any day is open. |
 | 5 | organizer | `/run status [day]`: each day's state (open, closed, exported) and cutoff, plus ticks per slot split into the seven roles (MT, OT, RG, SH, ML, RN, CS) with a marker where the role mix could fill a party. |
 | 6 | bot | At a day's cutoff the bot posts in `reminder_channel_id` (pinging `organizer_role_id` if set) and repeats every `reminder_interval_minutes` (30) until that day is exported or its first slot has started. State is kept in the database, so a restart neither repeats nor forgets. With no channel configured the bot logs a warning and `/run create` says so. |
-| 7 | organizer | `/draft export [day]`: the earliest closed day that is not exported yet. An open day is refused unless `force:true` (a forced early export does not stop the reminders). The bot attaches `<run>-<day>-signups.json` and saves it in `exports/`. `/run close [day]` closes a day now (no day: every remaining day) and `/run extend day new_cutoff` moves a cutoff. |
-| 8 | whoever runs the solver | `python ../raid-solver/solve.py exports/<file>.json -o draft.json` (unchanged solver). |
+| 7 | organizer | `/draft export [day]`: the earliest closed day that is not exported yet. An open day is refused unless `force:true` (a forced early export does not stop the reminders). The bot attaches `<run>-<day>-signups.json` and saves it in `exports/`. The reply lists every player prog trust seats below their claim, with the reason (`Trust: …`, see [feedback-and-scoring.md](feedback-and-scoring.md#prog-trust-where-the-solver-may-seat-a-player)); `/trust` shows or overrides a player's trust per fight. `/run close [day]` closes a day now (no day: every remaining day) and `/run extend day new_cutoff` moves a cutoff. |
+| 8 | whoever runs the solver | `python ../raid-solver/solve.py exports/<file>.json -o draft.json` (the solver reads `ready_prog` / `max_prog` from `scores`). |
 | 9 | organizer | `/draft import [day]` with `draft.json`. Without `day` the bot finds the day by matching the draft's fingerprint to the exports. It replaces only that day's draft and refuses a stale file or a slot on another day. Nothing is posted to players yet. |
 | 10 | organizer | `/draft approve [day]` marks that day's draft parties `confirmed` and posts them in `parties_channel_id`: one thread per slot, one message per party (members as mentions with their role, the target checkpoint, helper and "placed below their prog" marks, Discord timestamps). Refused if the day has no draft or is already approved. With no channel configured (or one the bot cannot find) the day is still confirmed and you are told, and players see their party under `/myschedule`. If some posts fail, running it again posts only what is missing. A confirmed day can no longer be replaced by an import. |
 | 11 | players | When a slot ends, the bot (in its once-a-minute loop) posts once in that slot's thread a "Rate party N" button per party ("Did the party meet your expectations?"). See [Expectation reports](feedback-and-scoring.md#expectation-reports-did-anyone-hold-the-party-back). |
@@ -125,9 +125,23 @@ Each approved party gets a message in its slot's thread with buttons that keep w
   FFLogs prog map: `✅ FFLogs` (FFLogs shows the selected checkpoint or further), `⚠ FFLogs N below` (FFLogs shows N
   checkpoints less), `⏳ FFLogs check queued`, `FFLogs: no logs` (scanned, nothing of this fight), `FFLogs: not
   checked` (a character, but no finished scan) or `no character`. The
-  overview counts the FFLogs checks still queued for the event's players. The slot editor's player picker and
-  filter name prog points (`P2 Nails`) instead of numbers. Buttons open **Edit parties**
+  overview counts the FFLogs checks still queued for the event's players. Buttons open **Edit parties**
   (the slot editor, even when the slot has no party), **Dashboard**, **Helpers** and **Edit event**.
+* **The slot editor** (Edit parties / Edit composition) shows each party's members with their role emoji, prog point by
+  name and the same FFLogs mark as the hub, and the standby pool best prog first. Its dropdowns carry the seat's role
+  emoji and a second line with prog, roles and FFLogs. Swapping or adding lists the players who can play the open seat
+  first ("can play Regen healer"), clean candidates before those with a warning; a candidate's second line tags
+  the same problems Stage would warn about (`⚠ below target`, `didn't tick`, `in this slot`, `day max`, `run max`).
+  **Fill from standby** stages an Add for every open seat of the picked short party (or of every short party). The
+  seat with the fewest candidates goes first, so a flexible player is not used up on a seat others could take. Each
+  seat gets a standby player who can play its role, ranked: no warnings; then, while the party has an unmet
+  *required* support need, someone who counts as support (a helper, or prog above the supported player's); then at or
+  above the party's target; then fewer parties this event; then prog closest to the target (high-prog players stay
+  free). Seats nobody can fill are listed. Nothing changes until Apply; **Clear staged** drops every staged change
+  (Undo last drops one). A list longer than a dropdown holds ends with *More… (page 1/2)*. Members without a
+  verified character are counted in one line instead of tagged one by one. It opens on *Add a player* only when a
+  party is short, else on *Swap*. A text too long for one message moves into embeds. Every pick names prog points
+  (`P2 Nails`), never their numbers.
 * **Change notices**: a player taken out of a party is DMed first (with the *Why was I swapped?* button); if their DMs are closed the notice goes to the parties channel instead, and the organizer is told which players that happened to.
 * **Request help**: every party message has a 🚩 *Request help* button (players in the party and organizers). It asks for
   an optional note, flags the party (🚩 line on the party message, a line in `/run hub`, an urgent issue on the

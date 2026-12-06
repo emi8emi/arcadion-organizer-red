@@ -146,6 +146,42 @@ def validate_limits(per_day, per_run, drop, n_checkpoints):
     return None
 
 
+def fflogs_mark(selected, state, queued):
+    """The sign-up list's FFLogs note for one player. `state` is DB.fflogs_state_of_players' entry (None: no
+    character linked)."""
+    if queued:
+        return " · ⏳ FFLogs check queued"
+    if state is None:
+        return " · no character"
+    if state["idx"] is None:
+        return " · FFLogs: no logs" if state["scanned"] else " · FFLogs: not checked"
+    if selected is None:
+        return ""
+    return " · ✅ FFLogs" if state["idx"] >= selected else f" · ⚠ FFLogs {selected - state['idx']} below"
+
+
+def split_for_embeds(text):
+    """(content, [embed texts]): a text too long for one message keeps its first line as the message and the rest
+    goes into embeds (up to 4096 characters each, 6000 in all), cut at line breaks."""
+    if len(text) <= 1990:
+        return text, []
+    first, rest = text.split("\n", 1)
+    chunks, cur = [], ""
+    for line in rest.splitlines():
+        if cur and len(cur) + len(line) + 1 > 4000:
+            chunks.append(cur)
+            cur = ""
+        cur += ("\n" if cur else "") + line
+    chunks.append(cur)
+    out, total = [], 0
+    for c in chunks:
+        if total + len(c) > 5900:
+            break
+        out.append(c)
+        total += len(c)
+    return clip_message(first), out
+
+
 def role_icons(ctx, roles):
     """The roles as the bot's emojis (config.ROLE_EMOJI); a role without one falls back to its short text."""
     from .config import ROLE_EMOJI, ROLE_SHORT

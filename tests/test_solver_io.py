@@ -36,7 +36,8 @@ def test_export_has_the_shape_the_solver_reads(ctx, world):
     p = data["players"][0]
     assert set(p) == {"id", "name", "roles", "helper", "prog", "max_per_day", "max_per_run", "drop",
                       "unmatched_last_run", "available", "scores"}
-    assert p["scores"] == {"reliability": 0.5, "consistency": 0.5, "skill": 0.5, "verified_prog": None}
+    assert p["scores"] == {"reliability": 0.5, "consistency": 0.5, "skill": 0.5, "verified_prog": None,
+                           "ready_prog": 0, "max_prog": 0}             # no logs: the claim stands
     assert p["id"] == "1" and p["roles"] == ["main_tank"] and p["available"] == [SLOT]
     assert p["drop"] == {"opt_in": False, "max_drop": 0}
 
@@ -233,3 +234,109 @@ def test_end_to_end_with_the_real_solver(ctx, world, tmp_path):
     summary = import_draft(ctx.db, run, draft, ctx.cfg)
     assert summary["parties"] == 1 and summary["seated"] == 8
     assert len(ctx.db.parties(run["id"])) == 1
+
+
+# ---------------------------------------------------------------- prog trust
+
+def lowered(ctx, uid=1, claim=9, shown=2, played=True):
+    """Player uid claims `claim` (FFLogs confirms what the test inserts); with `played` they pulled the fight 3 days ago."""
+    from datetime import timedelta
+    from bot import progscore
+    from bot.db import iso
+    ctx.db.upsert_player(uid, f"Player {uid}", prog_index=claim)
+    cid = ctx.db.conn.execute(
+        "INSERT INTO characters (discord_id, lodestone_id, name, world, fflogs_id, verified_utc) "
+        "VALUES (?, ?, 'Char', 'Exodus', 900, 'x') RETURNING id", (str(uid), f"L{uid}")).fetchone()["id"]
+    if played:
+        ctx.db.upsert_progress(f"L{uid}", 1, {"last_played_utc": iso(NOW - timedelta(days=3))}, NOW)
+    return cid, progscore.load_doc(ctx.cfg, ctx.db.fight(1))["encounter_id"], iso(NOW)
+
+
+def test_export_carries_ready_and_max(ctx, world):
+    run, ids = world
+    data, _ = build_signups(ctx.db, run, ctx.cfg)
+    assert all({"ready_prog", "max_prog"} <= set(p["scores"]) for p in data["players"])
+
+
+def test_a_lowered_player_is_listed_and_the_fingerprint_does_not_move(ctx, world):
+    run, ids = world
+    cid, enc, now = lowered(ctx)
+    before, warn0 = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    assert not any(w.startswith("Trust:") for w in warn0)
+    ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc, confirmed_idx, confirmed_utc) "
+                        "VALUES (?, ?, '{}', ?, 2, ?)", (cid, enc, now, now))
+    ctx.db.conn.commit()
+    data, warnings = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    p1 = next(p for p in data["players"] if p["id"] == "1")
+    assert p1["prog"] == 9 and p1["scores"]["max_prog"] == 2 and p1["scores"]["ready_prog"] == 2
+    note = next(w for w in warnings if w.startswith("Trust:"))
+    assert "Player 1" in note and "medium trust" in note
+    assert fingerprint(data) == fingerprint(before)
+
+
+def test_export_without_a_prog_point_file_has_no_trust_fields(ctx, world, monkeypatch):
+    from bot import progscore
+    run, ids = world
+
+    def missing(cfg, fight):
+        raise progscore.ProgPointError("no file")
+    monkeypatch.setattr(progscore, "load_doc", missing)
+    data, _ = build_signups(ctx.db, run, ctx.cfg)
+    assert all("ready_prog" not in p["scores"] for p in data["players"])
+
+
+@pytest.mark.skipif(not (SOLVER_DIR / "solve.py").exists(), reason="raid-solver is not next to raid-bot")
+def test_end_to_end_with_trust_and_the_real_solver(ctx, world, tmp_path):
+    """Player 1 claims 3 but FFLogs shows 0: alone that claim fits no party with the others (all at 0); trust seats
+    them at 0, so the real solver fills the party, and their target stays within max_prog."""
+    run, ids = world
+    cid, enc, now = lowered(ctx, claim=3)
+    ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc, confirmed_idx, confirmed_utc) "
+                        "VALUES (?, ?, '{}', ?, 0, ?)", (cid, enc, now, now))
+    ctx.db.conn.commit()
+    data, _ = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    p1 = next(p for p in data["players"] if p["id"] == "1")
+    assert (p1["prog"], p1["scores"]["max_prog"]) == (3, 0)
+    signups = tmp_path / "signups.json"
+    signups.write_text(json.dumps(data))
+    out = tmp_path / "draft.json"
+    done = subprocess.run([sys.executable, str(SOLVER_DIR / "solve.py"), str(signups), "-o", str(out),
+                           "--config", str(SOLVER_DIR / "config.json")], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    draft = json.loads(out.read_text())
+    assert len(draft["parties"]) == 1 and draft["parties"][0]["target"]["index"] == 0
+    summary = import_draft(ctx.db, run, draft, ctx.cfg)
+    assert summary["parties"] == 1 and summary["seated"] == 8
+
+
+def _confirm(ctx, cid, enc, idx, when):
+    from bot.db import iso
+    ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc, confirmed_idx, confirmed_utc) "
+                        "VALUES (?, ?, '{}', ?, ?, ?)", (cid, enc, iso(when), idx, iso(when)))
+    ctx.db.conn.commit()
+
+
+def test_a_scan_time_confirmation_is_not_a_sign_of_playing(ctx, world):
+    """A veteran mirrored at their first scan (confirmed_utc = scan time) whose last kill was a year ago is rusty."""
+    from datetime import timedelta
+    from bot.db import iso
+    run, ids = world
+    cid, enc, _ = lowered(ctx, claim=2, played=False)
+    _confirm(ctx, cid, enc, 2, NOW)
+    ctx.db.upsert_progress("L1", 1, {"kills": 30, "cleared": 1, "last_kill_utc": iso(NOW - timedelta(days=400))}, NOW)
+    data, _ = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    p1 = next(p for p in data["players"] if p["id"] == "1")
+    assert p1["scores"]["ready_prog"] == 1
+
+
+def test_playing_after_the_snapshot_counts_as_playing_at_it(ctx, world):
+    """The only date stored is after the export's as-of time: clamp it, do not drop it (no false momentum)."""
+    from datetime import timedelta
+    from bot.db import iso
+    run, ids = world
+    cid, enc, _ = lowered(ctx, claim=3, played=False)
+    _confirm(ctx, cid, enc, 2, NOW + timedelta(days=1))
+    ctx.db.upsert_progress("L1", 1, {"last_played_utc": iso(NOW + timedelta(days=1))}, NOW)
+    data, _ = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    p1 = next(p for p in data["players"] if p["id"] == "1")
+    assert (p1["scores"]["ready_prog"], p1["scores"]["max_prog"]) == (3, 3)      # small gap, medium trust: the claim

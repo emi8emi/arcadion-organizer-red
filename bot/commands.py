@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 from zoneinfo import available_timezones
 
-from . import character_handlers, handlers, helper_panel, hub, run_edit
+from . import character_handlers, handlers, helper_panel, hub, run_edit, trust_handlers
 
 
 # 1. Cache the sorted list of timezones globally at startup 
@@ -270,6 +270,17 @@ def register(tree, ctx):
     @app_commands.describe(content="The fight (optional while there is only one)")
     async def helper(interaction: discord.Interaction, content: Optional[str] = None):
         await helper_panel.start(ctx, interaction, content)
+
+    @tree.command(name="trust", description="Organizers: a player's prog trust per fight, or override it")
+    @app_commands.guild_only()
+    @app_commands.describe(player="The player", content="The fight (optional: all fights when showing)",
+                           level="Override: high or low; auto goes back to their track record")
+    @app_commands.choices(level=[app_commands.Choice(name="High", value="high"),
+                                 app_commands.Choice(name="Low", value="low"),
+                                 app_commands.Choice(name="Auto (track record)", value="auto")])
+    async def trust_cmd(interaction: discord.Interaction, player: discord.Member, content: Optional[str] = None,
+                        level: Optional[str] = None):
+        await trust_handlers.trust_command(ctx, interaction, player, content, level)
 
     tree.add_command(PartyGroup(ctx))
     tree.add_command(VotesGroup(ctx))
