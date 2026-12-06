@@ -175,7 +175,8 @@ def scratch_schema(pg_admin, migrated=True):
     """Make a new empty schema and return (connection string that uses only it, its name)."""
     name = f"t{os.getpid()}_{next(_schema_ids)}"
     pg_admin.execute(f'CREATE SCHEMA "{name}"')
-    url = make_conninfo(TEST_DATABASE_URL, options=f"-c search_path={name}")
+    # synchronous_commit=off: a commit doesn't wait for the disk (test data is thrown away; ~2x faster suite)
+    url = make_conninfo(TEST_DATABASE_URL, options=f"-c search_path={name} -c synchronous_commit=off")
     if migrated:
         with psycopg.connect(url, autocommit=True) as conn:
             dashboard_migrate.apply_migrations(conn)
@@ -198,6 +199,40 @@ def db_url(pg_admin):
     pg_admin.execute(f'DROP SCHEMA "{name}" CASCADE')
 
 
+@pytest.fixture(scope="session")
+def _shared_schema(pg_admin):
+    """One migrated schema per test process, emptied before each test that uses it (much faster than migrating a
+    new schema per test). Holds [url, name, tables] so a stuck reset can swap in a fresh one."""
+    state = []
+
+    def fresh():
+        if state:
+            pg_admin.execute(f'DROP SCHEMA IF EXISTS "{state[1]}" CASCADE')
+        url, name = scratch_schema(pg_admin)
+        tables = [r[0] for r in pg_admin.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = %s AND tablename <> 'schema_migrations'", (name,))]
+        state[:] = [url, name, tables]
+    fresh()
+    yield state, fresh
+    pg_admin.execute(f'DROP SCHEMA IF EXISTS "{state[1]}" CASCADE')
+
+
+@pytest.fixture
+def shared_db_url(pg_admin, _shared_schema):
+    """A migrated schema with every table empty and ids restarted: the same start as a new schema. A test that
+    left a connection busy (so the tables cannot be emptied within a few seconds) gets a newly migrated schema."""
+    state, fresh = _shared_schema
+    url, name, tables = state
+    try:
+        pg_admin.execute("SET lock_timeout = '5s'")
+        pg_admin.execute("TRUNCATE " + ", ".join(f'"{name}"."{t}"' for t in tables) + " RESTART IDENTITY CASCADE")
+    except psycopg.errors.LockNotAvailable:
+        fresh()
+    finally:
+        pg_admin.execute("SET lock_timeout = 0")
+    return state[0]
+
+
 @pytest.fixture(autouse=True)
 def test_prog_points(monkeypatch):
     """Every DB the tests open builds its fights from a small fixed UWU file (the 19 old checkpoints plus the
@@ -207,9 +242,9 @@ def test_prog_points(monkeypatch):
 
 
 @pytest.fixture
-def cfg(tmp_path, db_url):
+def cfg(tmp_path, shared_db_url):
     c = load_config(env={})
-    c["database_url"] = db_url
+    c["database_url"] = shared_db_url
     c["home_guild_id"] = 100                     # the guild every test run belongs to: the .env defaults apply to it
     c["export_dir"] = str(tmp_path / "exports")
     return c
