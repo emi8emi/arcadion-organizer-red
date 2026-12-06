@@ -16,6 +16,7 @@ import discord
 
 from .config import ROLES, role_label
 from .db import iso, parse_iso
+from . import retries
 from .services import server_setting
 from .votes import slot_end
 
@@ -291,6 +292,8 @@ async def thread_prompt(ctx, slot_id, *, ping=None, reminder=False):
     errors.append(err)
     if stale or refresh:                                # once for the whole slot, not once per party
         errors += await refresh_prompts(ctx, slot_id)
+    if not any(errors):
+        db.forget_retry("thread_prompt", slot_id)       # asked now: a stored retry would ask (and ping) again
     return "; ".join(e for e in errors if e)
 
 
@@ -321,7 +324,10 @@ async def _party_prompt(ctx, run, slot, party, members, *, ping=None, reminder=F
                                 allowed_mentions=_no_ping(who), view=ConfirmView(slot["id"]))
     except Exception as e:
         log.exception("could not post the confirmation request in thread %s", party["thread_id"])
-        return f"Could not ask for confirmations in party {n}'s thread ({e}).", False
+        text = f"Could not ask for confirmations in party {n}'s thread ({e})."
+        if await _retry_prompt(ctx, e, run, slot, thread, ping, f"ask party {n} to confirm"):
+            text += " I'll ask by myself once I have the permission."
+        return text, False
     if old:
         await _forget(ctx, old)
     db.save_party_prompt(party["id"], thread.id, msg.id, ctx.now(), reminded=reminder)
@@ -330,7 +336,7 @@ async def _party_prompt(ctx, run, slot, party, members, *, ping=None, reminder=F
 
 async def _slot_thread_prompt(ctx, run, slot, *, ping=None, reminder=False):
     """The old shared slot thread, for the parties that have no own thread. Returns (error or '', needs refresh)."""
-    db = ctx.db
+    db, asked = ctx.db, ping
     legacy = legacy_ids(db, slot["id"])
     if not legacy or not slot["thread_id"]:
         return "", False
@@ -347,8 +353,28 @@ async def _slot_thread_prompt(ctx, run, slot, *, ping=None, reminder=False):
         await _post_prompt(ctx, run, slot, "thread", thread, ping, reminder=reminder, party_ids=legacy)
     except Exception as e:
         log.exception("could not post the confirmation request in thread %s", slot["thread_id"])
-        return f"Could not ask for confirmations in the thread ({e}).", False
+        text = f"Could not ask for confirmations in the thread ({e})."
+        if await _retry_prompt(ctx, e, run, slot, thread, asked, "ask the slot's players to confirm"):
+            text += " I'll ask by myself once I have the permission."
+        return text, False
     return "", False
+
+
+async def _retry_prompt(ctx, error, run, slot, thread, ping, what):
+    return await retries.add_if_forbidden(
+        ctx, error, "thread_prompt", slot["id"], guild_id=run["guild_id"],
+        channel_id=retries.channel_of(thread), payload={"slot_id": slot["id"], "ping": ping},
+        what=f"{what} for {slot['slot_key'][:10]} {slot['slot_key'][11:16]} in **{run['name']}** "
+             "(I need Send Messages in Threads)")
+
+
+@retries.runner("thread_prompt")
+async def _retry_thread_prompt(ctx, payload):
+    slot = get_slot(ctx.db, payload["slot_id"])
+    if slot is None or slot_end(slot) <= ctx.now():
+        return None                                     # deleted, or over: no point asking any more
+    err = await thread_prompt(ctx, slot["id"], ping=payload.get("ping"))
+    return None if err else True                        # refused again: counted by add(); anything else: give up
 
 
 async def send_confirmation_reminders(ctx):
@@ -378,13 +404,16 @@ async def send_confirmation_reminders(ctx):
             row = db.party_prompt(party["id"])
             if row and row["reminded_utc"]:
                 continue
-            if not await party_prompt(ctx, run, slot, party, members, reminder=True):
+            with retries.covered():                     # refused: this loop tries again next minute
+                err = await party_prompt(ctx, run, slot, party, members, reminder=True)
+            if not err:
                 sent += 1
         legacy = legacy_ids(db, slot["id"])
         prompt = prompt_rows(db, slot["id"]).get("thread")
         if (slot["thread_id"] and not (prompt and prompt["reminded_utc"])
                 and any(waiting(ms) for p, ms in parties if p["id"] in legacy)):
-            err, _ = await _slot_thread_prompt(ctx, run, slot, reminder=True)
+            with retries.covered():
+                err, _ = await _slot_thread_prompt(ctx, run, slot, reminder=True)
             if not err:
                 sent += 1
     return sent

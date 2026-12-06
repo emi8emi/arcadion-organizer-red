@@ -324,9 +324,9 @@ def test_a_thread_already_gone_is_marked_and_a_discord_hiccup_is_retried(ctx, ma
     assert cleanup(ctx) == 1 and ctx.db.party(p2["id"])["thread_deleted_utc"]
 
 
-def test_without_manage_threads_the_organizers_are_told_once(ctx, make_run, clock):
+def test_without_manage_threads_the_deletes_wait_and_the_organizers_are_told_once(ctx, make_run, clock):
+    from bot import retries
     run, ids, chan, (p1, p2), end = ended_two_parties(ctx, make_run, clock)
-    threads_cleanup.TOLD.clear()
     told = []
 
     async def send(content=None, **kw):
@@ -340,7 +340,15 @@ def test_without_manage_threads_the_organizers_are_told_once(ctx, make_run, cloc
     clock["now"] = end + timedelta(days=2)
     assert cleanup(ctx) == 0 and cleanup(ctx) == 0
     assert ctx.db.party(p1["id"])["thread_deleted_utc"] and ctx.db.party(p2["id"])["thread_deleted_utc"]
-    assert len(told) == 1 and "Manage Threads" in told[0]
+    assert len(told) == 1 and "Manage Threads" in told[0] and "/settings retry" in told[0]
+    assert [r["kind"] for r in ctx.db.retries_of(run["guild_id"])] == ["delete_thread", "delete_thread"]
+    for p in (p1, p2):                                                   # the permission is given
+        t = chan.threads[int(p["thread_id"])]
+        del t.delete
+    clock["now"] += timedelta(minutes=10)
+    done, failing = run_async(retries.run_due(ctx))
+    assert len(done) == 2 and not failing
+    assert all(chan.threads[int(p["thread_id"])].deleted for p in (p1, p2)) and "works again" in told[-1]
 
 
 def test_an_old_slot_thread_waits_for_all_its_parties(ctx, make_run, clock):

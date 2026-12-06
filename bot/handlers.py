@@ -576,8 +576,15 @@ async def draft_approve(ctx, interaction, name=None, day=None):
                                               "after fixing the parties channel with /settings set to post them.")
     posted, errors = await post_day_parties(ctx, run, day_key, channel)
     lines = [head + f" Posted {posted} parties."]
+    problem = organizer_channel_problem(ctx, interaction)
+    if problem:
+        lines.append(problem)
     if errors:
-        lines.append("Some posts failed (run /draft approve again to retry them):\n"
+        from .posting import day_retry_key
+        waiting = ctx.db.retry("post_day", day_retry_key(run, day_key)) is not None
+        lines.append(("Some posts failed because I'm missing a permission. I'll post them by myself once I have it "
+                      f"(I retry every {ctx.cfg.get('retry_minutes', 10)} minutes; /settings retry tries now):\n"
+                      if waiting else "Some posts failed (run /draft approve again to retry them):\n")
                      + "\n".join(f"• {e}" for e in errors[:5]))
     await say(interaction, "\n".join(lines)[:1990])
 
@@ -654,7 +661,12 @@ def settings_lines(ctx, guild_id):
             lines.append(f"**{label}:** {_setting_mention(key, default)} (bot default)")
         else:
             lines.append(f"**{label}:** not set")
-    return lines + [cleanup_line(ctx, guild_id)]
+    lines.append(cleanup_line(ctx, guild_id))
+    waiting = len(ctx.db.retries_of(guild_id))
+    if waiting:
+        lines.append(f"**Waiting on a permission:** {waiting} action{'s' if waiting != 1 else ''}; I retry every "
+                     f"{ctx.cfg.get('retry_minutes', 10)} minutes, or use /settings retry once it's fixed.")
+    return lines
 
 
 def cleanup_line(ctx, guild_id):
@@ -664,9 +676,52 @@ def cleanup_line(ctx, guild_id):
     return f"**Thread cleanup:** {text}" + (" (bot default)" if own is None else "")
 
 
+def channel_permission_warnings(key, channel, me):
+    """What the bot is missing in a channel it was given (/settings set and show). Cached data only, no API call."""
+    if me is None or channel is None or not hasattr(channel, "permissions_for"):
+        return []
+    perms = channel.permissions_for(me)
+    if not perms.view_channel or not perms.send_messages:
+        return [f"⚠ I can't post in {channel.mention}: I need View Channel and Send Messages there."]
+    if key == "parties_channel_id" and not (perms.create_public_threads and perms.send_messages_in_threads):
+        return [f"⚠ I need Create Public Threads and Send Messages in Threads in {channel.mention}."]
+    if key == "parties_channel_id" and not perms.manage_threads:
+        return [f"⚠ I need Manage Threads in {channel.mention} to remove swapped-out players from a party thread "
+                "and to delete old party threads."]
+    return []
+
+
+def organizer_channel_problem(ctx, interaction):
+    """A line for organizer replies when my warnings (missing permissions, export reminders) cannot reach the
+    organizers' channel. Cached data only, so it is safe inside the 3 second answer window. '' when all is well."""
+    guild = getattr(interaction, "guild", None)
+    if guild is None:
+        return ""
+    channel_id = server_setting(ctx, interaction.guild_id, "reminder_channel_id")
+    if not channel_id:
+        if ctx.db.retries_of(interaction.guild_id):
+            return ("⚠ No organizers' channel is set, so my warnings (missing permissions, export reminders) have "
+                    "nowhere to go. Set one with /settings set reminder_channel.")
+        return ""
+    channel = guild.get_channel(int(channel_id))
+    if channel is None:
+        return (f"⚠ I can't find the organizers' channel <#{channel_id}> (deleted, or I can't see it), so my warnings "
+                "(missing permissions, export reminders) don't reach you. Fix it with /settings set reminder_channel.")
+    me = getattr(guild, "me", None)
+    if me is None:
+        return ""
+    perms = channel.permissions_for(me)
+    if not (perms.view_channel and perms.send_messages):
+        return (f"⚠ I can't post in {channel.mention}, the organizers' channel: I need View Channel and Send Messages "
+                "there, or my warnings (missing permissions, export reminders) don't reach you.")
+    return ""
+
+
 async def settings_problems(ctx, interaction):
-    """Warnings for settings that point at something that is gone: a deleted channel, a deleted role."""
+    """Warnings for settings that point at something that is gone (a deleted channel, a deleted role) or that I
+    cannot use (missing permissions)."""
     out = []
+    me = getattr(getattr(interaction, "guild", None), "me", None)
     for key, label in SETTING_LABELS.items():
         value = server_setting(ctx, interaction.guild_id, key)
         if not value:
@@ -675,9 +730,13 @@ async def settings_problems(ctx, interaction):
             guild = getattr(interaction, "guild", None)
             if guild is not None and guild.get_role(int(value)) is None:
                 out.append(f"⚠ **{label}** points at a role that no longer exists. Set it again with /settings set.")
-        elif await find_channel(ctx, value) is None:
-            out.append(f"⚠ **{label}** points at a channel that was deleted or that I cannot see. "
-                       "Set it again with /settings set (or /settings clear).")
+        else:
+            channel = await find_channel(ctx, value)
+            if channel is None:
+                out.append(f"⚠ **{label}** points at a channel that was deleted or that I cannot see. "
+                           "Set it again with /settings set (or /settings clear).")
+            else:
+                out += channel_permission_warnings(key, channel, me)
     return out
 
 
@@ -695,6 +754,29 @@ async def settings_show(ctx, interaction):
     lines = ["**Server settings**", *settings_lines(ctx, interaction.guild_id)]
     lines += await settings_problems(ctx, interaction)
     await say(interaction, "\n".join(lines))
+
+
+async def settings_retry(ctx, interaction):
+    """Try now everything of this server that failed for a missing permission, and say what still fails."""
+    from .retries import run_due
+    if not await require_organizer(ctx, interaction):
+        return
+    if not ctx.db.retries_of(interaction.guild_id):
+        return await say(interaction, "Nothing is waiting on a permission. 👍")
+    await interaction.response.defer(ephemeral=True)
+    done, failing = await run_due(ctx, interaction.guild_id, force=True)
+    lines = []
+    if done:
+        lines.append("✅ Done now:\n" + "\n".join(f"• {w}" for w in done[:10]))
+    if failing:
+        lines.append("⚠ Still missing a permission for:\n" + "\n".join(f"• {w}" for w in failing[:10])
+                     + f"\nI'll keep trying every {ctx.cfg.get('retry_minutes', 10)} minutes.")
+    if not lines:
+        lines.append("Nothing was left to do: what was waiting is gone (a deleted party or thread).")
+    problem = organizer_channel_problem(ctx, interaction)
+    if problem:
+        lines.append(problem)
+    await say(interaction, "\n".join(lines)[:1990])
 
 
 async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=None, parties_channel=None,
@@ -725,15 +807,8 @@ async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=N
             if channel_is_public(obj):
                 warnings.append(f"⚠ Everyone can read {obj.mention}. Private help requests go to this channel, so "
                                 "they will be refused until only organizers can see it.")
-        if key != "organizer_role_id" and me is not None:
-            perms = obj.permissions_for(me)
-            if not perms.view_channel or not perms.send_messages:
-                warnings.append(f"⚠ I cannot send messages in {obj.mention}.")
-            elif key == "parties_channel_id" and not (perms.create_public_threads and perms.send_messages_in_threads):
-                warnings.append(f"⚠ I need Create Public Threads and Send Messages in Threads in {obj.mention}.")
-            elif key == "parties_channel_id" and not perms.manage_threads:
-                warnings.append(f"⚠ I need Manage Threads in {obj.mention} to remove swapped-out players from a party thread "
-                                f"and to delete old party threads.")
+        if key != "organizer_role_id":
+            warnings += channel_permission_warnings(key, obj, me)
     await say(interaction, "\n".join(["Saved.", *settings_lines(ctx, interaction.guild_id), *warnings])[:1990])
 
 

@@ -383,3 +383,20 @@ def test_no_text_box_inside_a_label_has_a_label_of_its_own(ctx):
             inner = top.get("component", {})
             if inner.get("type") == 4:                                            # a text input inside a Label
                 assert inner.get("label") is None, (modal.title, inner)             # null is fine, any text is refused
+
+
+def test_a_refused_announcement_is_posted_once_the_permission_is_there(ctx, channels, clock):
+    from datetime import timedelta
+    from bot import retries
+    channels[11].fail = True
+    run = created(ctx, announce={"channel_id": "11"})
+    it = organizer()
+    run_async(handlers.run_open(ctx, it, "uwu week 1"))
+    assert "is open" in it.text and "post it by myself" in it.text
+    [row] = ctx.db.retries_of(100)
+    assert row["kind"] == "announce" and row["channel_id"] == "11"
+    channels[11].fail = False
+    clock["now"] += timedelta(minutes=10)
+    assert run_async(retries.run_due(ctx)) == ([row["what"]], [])
+    assert len(channels[11].sent) == 1 and ctx.db.run(run["id"])["announce_message_id"]
+    assert run_async(retries.run_due(ctx, 100, force=True)) == ([], [])     # posted once only

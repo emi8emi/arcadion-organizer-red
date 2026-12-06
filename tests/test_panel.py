@@ -198,3 +198,20 @@ def test_availability_button_opens_the_menu(ctx, make_run):
     make_run()
     it = press(ctx, "avail", player(5))
     assert it.response.sent[0]["view"] is not None and it.response.sent[0]["ephemeral"]
+
+
+def test_a_refused_panel_is_posted_and_pinned_once_the_permission_is_there(ctx, channels, clock):
+    from datetime import timedelta
+    from bot import retries
+    channels[11].cannot_send = True
+    it = set_panel(ctx, channels[11])
+    assert "could not post the panel" in it.text and "by myself" in it.text
+    [row] = ctx.db.retries_of(100)
+    assert row["kind"] == "panel" and row["channel_id"] == "11"
+    channels[11].cannot_send = False
+    clock["now"] += timedelta(minutes=10)
+    assert run_async(retries.run_due(ctx)) == ([row["what"]], [])
+    [msg] = channels[11].messages.values()
+    assert msg.pinned and ctx.db.guild_setting(100, "user_panel_message_id") == str(msg.id)
+    set_panel(ctx, channels[22])                                    # moved meanwhile: a stored retry would do nothing
+    assert run_async(retries.run_due(ctx, 100, force=True)) == ([], [])

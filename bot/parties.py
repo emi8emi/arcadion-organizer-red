@@ -11,6 +11,7 @@ import discord
 
 from .config import ROLES, role_label
 from .db import parse_iso, split_roles
+from . import retries
 from .services import checkpoint_label, find_channel, server_setting
 from .votes import slot_end
 
@@ -163,8 +164,24 @@ async def refresh_party_message(ctx, party_id):
             view=PartyActionsView(party_id, bool(party["help_requested_utc"])))
     except Exception as e:
         log.exception("could not edit the message of party %s", party_id)
-        return f"I could not update the party message ({e})."
+        text = f"I could not update the party message ({e})."
+        if await retries.add_if_forbidden(
+                ctx, e, "party_message", party_id, guild_id=run["guild_id"], channel_id=retries.channel_of(thread),
+                payload={"party_id": party_id},
+                what=f"update the message of party {party['party_index'] + 1} ({party['slot_key'][:10]} "
+                     f"{party['slot_key'][11:16]}) in **{run['name']}** (I need View Channel and Read Message History)"):
+            text += " I'll update it by myself once I have the permission."
+        return text
     return ""
+
+
+@retries.runner("party_message")
+async def _retry_party_message(ctx, payload):
+    party = ctx.db.party(payload["party_id"])
+    if party is None or await thread_of(ctx, party) is None:
+        return None                                     # disbanded, or its thread was deleted
+    err = await refresh_party_message(ctx, payload["party_id"])
+    return None if err else True                        # refused again: counted by add(); anything else: give up
 
 
 async def post_party_rating_prompt(ctx, party_id):

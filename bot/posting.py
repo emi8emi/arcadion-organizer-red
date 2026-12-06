@@ -8,7 +8,8 @@ import discord
 
 from .config import ROLES, role_label
 from .db import parse_iso
-from .services import checkpoint_label, day_label, find_channel
+from . import retries
+from .services import checkpoint_label, day_label, find_channel, server_setting
 from .votes import cleanup_days, slot_end, window_closes
 from .views import RatePromptView
 from .party_views import PartyActionsView
@@ -58,18 +59,19 @@ async def party_thread(ctx, run, slot, party, channel):
     return thread
 
 
-async def post_day_parties(ctx, run, day, channel):
+async def post_day_parties(ctx, run, day, channel, skip_ended=False):
     """Create one thread per approved party of the day and post its message there, then ask its members to confirm.
     Returns (parties posted, errors).
 
     Safe to run again after a failure: a party that has a thread reuses it and a party that was announced is skipped.
     """
     checkpoints = ctx.db.checkpoints(run["fight_id"])
-    posted, errors = 0, []
+    posted, errors, refused = 0, [], False
     for slot, parties in ctx.db.approved_slots(run["id"], day):
         todo = [(p, m) for p, m in parties if not p["message_id"]]
-        if not todo:
+        if not todo or (skip_ended and slot_end(slot) <= ctx.now()):
             continue
+        slot_refused = False
         for party, members in todo:
             where = f"{slot['slot_key']} party {party['party_index'] + 1}"
             try:
@@ -77,6 +79,7 @@ async def post_day_parties(ctx, run, day, channel):
             except Exception as e:
                 log.exception("could not create the thread for %s", where)
                 errors.append(f"{where}: {e}")
+                slot_refused = slot_refused or isinstance(e, discord.Forbidden)
                 continue
             try:
                 msg = await thread.send(party_message(run, slot, party, members, checkpoints,
@@ -85,14 +88,68 @@ async def post_day_parties(ctx, run, day, channel):
             except Exception as e:
                 log.exception("could not post %s", where)
                 errors.append(f"{where}: {e}")
+                slot_refused = slot_refused or isinstance(e, discord.Forbidden)
                 continue
             ctx.db.set_party_message(party["id"], msg.id)
             posted += 1
         from .confirmations import thread_prompt              # ask whoever has not confirmed yet, in their thread
-        err = await thread_prompt(ctx, slot["id"])
+        if slot_refused:                                      # retried with the day (below): don't store it twice
+            with retries.covered():
+                err = await thread_prompt(ctx, slot["id"])
+        else:
+            err = await thread_prompt(ctx, slot["id"])
         if err:
             errors.append(f"{slot['slot_key']}: {err}")
+        refused = refused or slot_refused
+    if refused:                                            # missing permission: post them once it is given
+        await retries.add(ctx, "post_day", day_retry_key(run, day), guild_id=run["guild_id"], channel_id=channel.id,
+                          payload={"run_id": run["id"], "day": day}, error="Forbidden",
+                          what=f"post the parties of {day_label(day)} in **{run['name']}** (I need Create Public "
+                               "Threads and Send Messages in Threads)")
     return posted, errors
+
+
+async def send_rate_prompt(thread, parties):
+    own = len(parties) == 1 and parties[0]["thread_id"]          # a party's own thread, not a shared slot one
+    await thread.send(RATE_PROMPT.format(what="party" if own else "slot"), view=RatePromptView(parties))
+
+
+@retries.runner("rate_prompt")
+async def _retry_rate_prompt(ctx, payload):
+    from .votes import rating_open, run_cleanup_days
+    now = ctx.now()
+    parties = [p for p in (ctx.db.party(i) for i in payload["party_ids"])
+               if p is not None and rating_open(p, ctx.cfg, now, run_cleanup_days(ctx.db, ctx.cfg, p["run_id"]))]
+    if not parties:
+        return None                                          # the rating window closed meanwhile
+    thread = await ctx.get_channel(int(payload["thread_id"]))
+    if thread is None:
+        return None
+    await send_rate_prompt(thread, parties)
+    return True
+
+
+def day_retry_key(run, day):
+    return f"{run['id']}:{day}"
+
+
+@retries.runner("post_day")
+async def _retry_post_day(ctx, payload):
+    run = ctx.db.run(payload["run_id"])
+    if run is None:
+        return None
+    now = ctx.now()
+    if not any(slot_end(s) > now and any(not p["message_id"] for p, _ in ps)
+               for s, ps in ctx.db.approved_slots(run["id"], payload["day"])):
+        return None                                        # posted meanwhile, or those slots are over
+    channel_id = server_setting(ctx, run["guild_id"], "parties_channel_id")
+    if not channel_id:
+        return None
+    channel = await ctx.get_channel(int(channel_id))       # a refusal here is a missing permission too
+    if channel is None:
+        return None
+    _, errors = await post_day_parties(ctx, run, payload["day"], channel, skip_ended=True)
+    return None if errors else True                        # refused again: counted by add(); anything else: give up
 
 
 async def post_rating_prompts(ctx):
@@ -123,12 +180,17 @@ async def post_rating_prompts(ctx):
                         thread_id, parties[0]["slot_key"])
         else:
             try:
-                own = len(parties) == 1 and parties[0]["thread_id"]      # a party's own thread, not a shared slot one
-                await thread.send(RATE_PROMPT.format(what="party" if own else "slot"), view=RatePromptView(parties))
-            except Exception:
+                await send_rate_prompt(thread, parties)
+                sent += 1
+            except Exception as e:
                 log.exception("could not post the rating prompt for %s", parties[0]["slot_key"])
-                continue
-            sent += 1
+                if not await retries.add_if_forbidden(          # missing permission: retried every few minutes
+                        ctx, e, "rate_prompt", thread_id, guild_id=parties[0]["guild_id"],
+                        channel_id=retries.channel_of(thread), payload={"thread_id": str(thread_id),
+                                                                        "party_ids": [p["id"] for p in parties]},
+                        what=f"post the rate button of {parties[0]['slot_key'][:10]} {parties[0]['slot_key'][11:16]} "
+                             "(I need Send Messages in Threads)"):
+                    continue                                   # anything else: next minute
         for p in parties:
             ctx.db.mark_party_rating_posted(p["id"], now)
     return sent

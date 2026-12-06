@@ -11,7 +11,7 @@ import discord
 
 from . import character_handlers as chh
 from . import characters as ch
-from . import handlers
+from . import handlers, retries
 
 log = logging.getLogger("raidbot")
 
@@ -131,7 +131,13 @@ async def install_panel(ctx, guild_id, channel):
     ctx.db.set_guild_setting(guild_id, "user_panel_channel_id", channel.id)
     try:
         message = await channel.send(PANEL_TEXT, view=PanelView())
-    except discord.HTTPException:
+    except discord.HTTPException as e:
+        if await retries.add_if_forbidden(ctx, e, "panel", guild_id, guild_id=guild_id, channel_id=channel.id,
+                                          payload={"guild_id": str(guild_id), "channel_id": str(channel.id)},
+                                          what="post and pin the player panel (I need View Channel, Send Messages "
+                                               "and Pin Messages)"):
+            return [f"⚠ I could not post the panel in {channel.mention}. I need View Channel and Send Messages "
+                    "there; I'll post it by myself once I have them."]
         return [f"⚠ I could not post the panel in {channel.mention}. I need View Channel and Send Messages there; "
                 "run /settings set user_panel_channel again once that is fixed."]
     ctx.db.set_guild_setting(guild_id, "user_panel_message_id", message.id)
@@ -141,3 +147,20 @@ async def install_panel(ctx, guild_id, channel):
         return [f"⚠ I posted the panel in {channel.mention} but could not pin it. Give me Pin Messages "
                 "(or Manage Messages) there and pin it by hand, or set the channel again."]
     return []
+
+
+@retries.runner("panel")
+async def _retry_panel(ctx, payload):
+    """Post the panel that was refused, unless the channel was changed or a panel was posted meanwhile."""
+    guild_id, channel_id = payload["guild_id"], payload["channel_id"]
+    if (str(ctx.db.guild_setting(guild_id, "user_panel_channel_id") or "") != str(channel_id)
+            or ctx.db.guild_setting(guild_id, "user_panel_message_id")):
+        return None
+    channel = await ctx.get_channel(int(channel_id))
+    message = await channel.send(PANEL_TEXT, view=PanelView())
+    ctx.db.set_guild_setting(guild_id, "user_panel_message_id", message.id)
+    try:
+        await message.pin()
+    except discord.HTTPException:
+        log.warning("posted the user panel in channel %s but could not pin it", channel_id, exc_info=True)
+    return True

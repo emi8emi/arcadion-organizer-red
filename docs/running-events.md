@@ -21,7 +21,7 @@ Nothing is solved automatically: at each cutoff the bot nags the organizers unti
 | 9 | organizer | `/draft import [day]` with `draft.json`. Without `day` the bot finds the day by matching the draft's fingerprint to the exports. It replaces only that day's draft and refuses a stale file or a slot on another day. Nothing is posted to players yet. |
 | 10 | organizer | `/draft approve [day]` marks that day's draft parties `confirmed` and posts them in `parties_channel_id`: one public thread per party (`<event> · <day> <time> · Party <n>`), holding its message (members as mentions with their role, the target checkpoint, helper and "placed below their prog" marks, Discord timestamps). Refused if the day has no draft or is already approved. With no channel configured (or one the bot cannot find) the day is still confirmed and you are told, and players see their party under `/myschedule`. If some posts fail, running it again posts only what is missing. A confirmed day can no longer be replaced by an import. |
 | 11 | players | When a slot ends, the bot (in its once-a-minute loop) posts once in each party's thread its "Rate party N" button ("This slot has ended. Please share your feedback on the party's quality…"); a party ended early with its button gets it at once. See [Expectation reports](feedback-and-scoring.md#expectation-reports-did-anyone-hold-the-party-back). |
-| 12 | bot | `thread_cleanup_days` (default 2, per server with `/settings set thread_cleanup_days`, 0 = never) after a party ended (its **Party ended** button, else its slot's end) the bot deletes the party's thread. Ratings close at the same moment. Threads from before per-party threads (one per slot) go once every party of the slot is that old. Without **Manage Threads** the thread stays and the reminder channel is told once. |
+| 12 | bot | `thread_cleanup_days` (default 2, per server with `/settings set thread_cleanup_days`, 0 = never) after a party ended (its **Party ended** button, else its slot's end) the bot deletes the party's thread. Ratings close at the same moment. Threads from before per-party threads (one per slot) go once every party of the slot is that old. Without **Manage Threads** the delete waits on the permission (see "Missing permissions" below). |
 
 Carry-over between days is done by the bot, so the solver is unchanged: each player's `max_per_run` is reduced
 by the parties they already have on earlier days of the same run (players with none left are left out of that
@@ -204,3 +204,26 @@ link. After verification the bot looks the character up on FFLogs and keeps name
 several characters picks which one they bring for each day when signing up, and the choice is frozen in that day's
 snapshot. Lodestone has no API, so this reads the public pages and is the fragile part (`bot/lodestone.py`); the
 region is `lodestone_region` in `config.json`.
+
+## Missing permissions
+
+When Discord refuses something because the bot is missing a permission, the bot does not give up. It stores the
+action and tries again every `retry_minutes` (10) for up to `retry_days` (7), so fixing the permission is enough:
+nothing has to be redone by hand and the bot does not need a restart.
+
+- **What is retried:** posting the parties of an approved day (threads, party messages, confirmation requests), the
+  opening announcement, confirmation requests, party message updates, rate buttons, thread
+  member changes and change notes from the slot editor, deleting old party threads, and the player panel.
+- **What organizers see:** the first refusal in a channel posts one message in the reminder channel naming the
+  channel, what failed, and the permission it needs. When everything waiting in that channel worked, a ✅ message
+  says so. `/settings show` counts what is waiting.
+- **When the organizers' channel itself is unusable** (the bot cannot see it or post there, or none is set while
+  something waits), the warnings cannot be posted. Instead, `/settings show` names the missing permission and the
+  organizer-only replies of `/run hub`, `/draft approve` and `/settings retry` carry a ⚠ line saying the warnings
+  don't reach them. Nobody is sent a DM.
+- **`/settings retry`** tries everything of the server right away (after fixing a permission) and lists what is done
+  and what still fails.
+- **What is dropped instead:** an action whose party, thread or event is gone, whose rating window closed, or whose
+  slot already ended (confirmation requests, change notes) is dropped quietly. Other Discord errors (outages) are not
+  stored: the reminder loops already retry those, and `/draft approve` can be run again.
+

@@ -247,6 +247,10 @@ class SettingsGroup(app_commands.Group):
         await handlers.settings_set(self.ctx, interaction, organizer_role, reminder_channel, parties_channel,
                                     user_panel_channel, thread_cleanup_days)
 
+    @app_commands.command(name="retry", description="Try again now what failed because I was missing a permission")
+    async def retry(self, interaction: discord.Interaction):
+        await handlers.settings_retry(self.ctx, interaction)
+
     @app_commands.command(name="clear", description="Remove one setting, so the bot's default applies again")
     @app_commands.choices(setting=[app_commands.Choice(name="Organizer role", value="organizer_role_id"),
                                    app_commands.Choice(name="Reminder channel", value="reminder_channel_id"),

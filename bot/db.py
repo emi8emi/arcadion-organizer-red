@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 20
+REQUIRED_SCHEMA_VERSION = 21
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -841,6 +841,66 @@ class DB:
             self.conn.execute("INSERT INTO guild_settings (guild_id) VALUES (?) ON CONFLICT DO NOTHING", (str(guild_id),))
             self.conn.execute("UPDATE guild_settings SET thread_cleanup_days = ? WHERE guild_id = ?",
                               (days, str(guild_id)))
+
+    # ---------------------------------------------------------------- Discord actions waiting on a permission
+
+    def add_retry(self, kind, key, guild_id, channel_id, what, payload, error, now, next_try):
+        """Store a failed action, or count another failure of a stored one (payload replaced by the caller's merge).
+        Returns True when it is new."""
+        with self.conn:
+            row = self.conn.execute("SELECT id FROM discord_retries WHERE kind = ? AND key = ?",
+                                    (kind, str(key))).fetchone()
+            if row:
+                self.conn.execute("""UPDATE discord_retries SET attempts = attempts + 1, next_utc = ?, last_error = ?,
+                                     payload = ?, what = ?, channel_id = ? WHERE id = ?""",
+                                  (iso(next_try), error, payload, what,
+                                   None if channel_id is None else str(channel_id), row["id"]))
+                return False
+            self.conn.execute("""INSERT INTO discord_retries (kind, key, guild_id, channel_id, what, payload,
+                                     created_utc, next_utc, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                              (kind, str(key), None if guild_id is None else str(guild_id),
+                               None if channel_id is None else str(channel_id), what, payload, iso(now),
+                               iso(next_try), error))
+            return True
+
+    def retry(self, kind, key):
+        return self.conn.execute("SELECT * FROM discord_retries WHERE kind = ? AND key = ?",
+                                 (kind, str(key))).fetchone()
+
+    def retry_by_id(self, retry_id):
+        return self.conn.execute("SELECT * FROM discord_retries WHERE id = ?", (retry_id,)).fetchone()
+
+    def retries_of(self, guild_id):
+        return self.conn.execute("SELECT * FROM discord_retries WHERE guild_id IS NOT DISTINCT FROM ? ORDER BY id",
+                                 (None if guild_id is None else str(guild_id),)).fetchall()
+
+    def retries_due(self, now, guild_id=None, force=False):
+        """Due actions (all of one server's with `force`, for /settings retry)."""
+        if force:
+            return self.retries_of(guild_id)
+        return self.conn.execute("SELECT * FROM discord_retries WHERE next_utc <= ? ORDER BY id",
+                                 (iso(now),)).fetchall()
+
+    def retries_in(self, guild_id, channel_id):
+        """How many actions wait on a permission in this channel."""
+        return self.conn.execute(
+            """SELECT COUNT(*) AS n FROM discord_retries
+               WHERE guild_id IS NOT DISTINCT FROM ? AND channel_id IS NOT DISTINCT FROM ?""",
+            (None if guild_id is None else str(guild_id), None if channel_id is None else str(channel_id))).fetchone()["n"]
+
+    def postpone_retry(self, retry_id, next_try, error):
+        with self.conn:
+            self.conn.execute("UPDATE discord_retries SET attempts = attempts + 1, next_utc = ?, last_error = ? "
+                              "WHERE id = ?", (iso(next_try), error, retry_id))
+
+    def forget_retry(self, kind, key):
+        """The action was done some other way (a later attempt worked)."""
+        with self.conn:
+            self.conn.execute("DELETE FROM discord_retries WHERE kind = ? AND key = ?", (kind, str(key)))
+
+    def delete_retry(self, retry_id):
+        with self.conn:
+            self.conn.execute("DELETE FROM discord_retries WHERE id = ?", (retry_id,))
 
     def guilds_with_threads(self):
         """Servers (run guild ids, None for runs without one) that have party or slot threads not deleted yet."""

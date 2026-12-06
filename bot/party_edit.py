@@ -18,15 +18,18 @@ members, ONE notice per affected player. The Discord panel (party_views.py) stag
 `/party import` and the old single swap call them too, so the rules live here once.
 """
 import copy
+import hashlib
 import logging
 from dataclasses import dataclass, field
 
 import discord
 
+from . import retries
 from .config import ROLES, role_label
 from .parties import REASONS, character_text, comp_text, name_of, refresh_party_message, swap_warnings, thread_of
 from .services import find_channel, server_setting
-from .db import parse_iso
+from .db import iso, parse_iso
+from .votes import party_end
 
 log = logging.getLogger("raidbot")
 
@@ -445,7 +448,9 @@ async def _update_thread(ctx, result, thread_id, pids):
     thread = await find_channel(ctx, thread_id)
     if thread is None:
         return [f"I could not find the thread of {names}, so nobody was added or removed there."] if leave or enter else []
-    problems = []
+    problems, refused = [], {"add": [], "remove": []}
+    party = ctx.db.party(pids[0])
+    guild_id = ctx.db.run(party["run_id"])["guild_id"]
     for uid, add in [(u, False) for u in leave] + [(u, True) for u in enter]:
         try:
             await (thread.add_user if add else thread.remove_user)(discord.Object(id=int(uid)))
@@ -455,14 +460,65 @@ async def _update_thread(ctx, result, thread_id, pids):
             log.exception("thread member change failed")
             problems.append(f"Could not {'add' if add else 'remove'} <@{uid}> "
                             f"{'to' if add else 'from'} the thread of {names} ({e}). I need Manage Threads.")
+            if isinstance(e, discord.Forbidden):
+                refused["add" if add else "remove"].append(str(uid))
+    if refused["add"] or refused["remove"]:
+        await retries.add(ctx, "thread_members", thread_id, guild_id=guild_id,
+                          channel_id=retries.channel_of(thread, thread_id), error="Forbidden",
+                          payload={"thread_id": str(thread_id), "party_ids": list(pids), **refused},
+                          what=f"add or remove players in the thread of {names} (I need Manage Threads)")
+        problems.append("I'll make those thread changes by myself once I have the permission.")
     if notes:
-        ping = [discord.Object(id=int(u)) for u in enter + [m for m in moved_players(result) if m in new]]
+        text = "\n".join(notes)[:1990]
+        ping = [u for u in enter + [m for m in moved_players(result) if m in new]]
         try:
-            await thread.send("\n".join(notes)[:1990], allowed_mentions=discord.AllowedMentions(users=ping))
-        except Exception:
+            await send_note(thread, text, ping)
+        except Exception as e:
             log.exception("could not announce the party changes")
-            problems.append(f"Could not announce the changes in the thread of {names}.")
+            line = f"Could not announce the changes in the thread of {names}."
+            if await retries.add_if_forbidden(
+                    ctx, e, "thread_note", f"{thread_id}:{hashlib.sha1(text.encode()).hexdigest()[:12]}",
+                    guild_id=guild_id, channel_id=retries.channel_of(thread, thread_id),
+                    payload={"thread_id": str(thread_id), "text": text, "ping": [str(u) for u in ping],
+                             "until": iso(party_end(party))},
+                    what=f"post the party changes in the thread of {names} (I need Send Messages in Threads)"):
+                line += " I'll post them by myself once I have the permission."
+            problems.append(line)
     return problems
+
+
+async def send_note(thread, text, ping):
+    await thread.send(text, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=int(u)) for u in ping]))
+
+
+@retries.runner("thread_members")
+async def _retry_thread_members(ctx, payload):
+    """Add who still sits in the thread's parties, remove who no longer does (what changed since is respected)."""
+    seated = {m["discord_id"] for pid in payload["party_ids"] if ctx.db.party(pid)
+              for m in ctx.db.party_members(pid)}
+    if not seated:
+        return None
+    thread = await ctx.get_channel(int(payload["thread_id"]))
+    if thread is None:
+        return None
+    for uid, add in [(u, False) for u in payload.get("remove", []) if u not in seated] + \
+                    [(u, True) for u in payload.get("add", []) if u in seated]:
+        try:
+            await (thread.add_user if add else thread.remove_user)(discord.Object(id=int(uid)))
+        except discord.NotFound:
+            log.info("user %s not found when changing thread members", uid)
+    return True
+
+
+@retries.runner("thread_note")
+async def _retry_thread_note(ctx, payload):
+    if ctx.now() > parse_iso(payload["until"]):
+        return None                                     # the party is over: old news
+    thread = await ctx.get_channel(int(payload["thread_id"]))
+    if thread is None:
+        return None
+    await send_note(thread, payload["text"], payload["ping"])
+    return True
 
 
 def moved_players(result):

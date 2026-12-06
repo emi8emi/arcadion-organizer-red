@@ -21,6 +21,8 @@
   "parties_channel_id": null,
   "vote_window_hours": 72,
   "thread_cleanup_days": 2,
+  "retry_minutes": 10,
+  "retry_days": 7,
   "vote_expiry_days": 90,
   "vote_floor": 3,
 

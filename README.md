@@ -51,6 +51,10 @@ See "What is not built yet".
    `/draft approve` creates one thread per party, so without the two thread permissions it can confirm a day
    but cannot post the parties. To remove swapped-out players from a thread and to delete old party threads
    (`thread_cleanup_days`) it also needs **Manage Threads**.
+   A missing permission is never final: what Discord refused (party threads and messages, confirmation requests,
+   the opening announcement, rate buttons, thread changes and deletes, the player panel) is stored and retried every
+   `retry_minutes`. The reminder channel is told once per channel, and again when it works; `/settings retry` tries
+   everything now, and `/settings show` counts what is waiting.
 3. **Start PostgreSQL.** For development, the compose file in `dashboard/server` starts PostgreSQL 16 on
    `localhost:5432` with a `raidbot` database for the bot and the dashboard:
 
@@ -131,7 +135,7 @@ The dashboard is not in this compose file yet. It migrates the same database whe
 
 **`config.json` keys:** `cutoff_time`, `cutoff_days_before`, `reminder_channel_id` (env `REMINDER_CHANNEL_ID`),
 `reminder_interval_minutes`, `organizer_role_id`, `parties_channel_id` (env `PARTIES_CHANNEL_ID`),
-`thread_cleanup_days` (2: a party's thread is deleted that many days after the party ended, and ratings close then; 0 = never, and ratings close after `vote_window_hours`; per server with `/settings set thread_cleanup_days`), `vote_window_hours` (72), `vote_expiry_days` (90), `vote_floor` (3), `feedback_weights`, `holdback_weights`, `holdback_min_reporters` (2), `holdback_suggest_reporters` (2), `demote_*`, `prog_*` (FFLogs lookups and the prog map: `prog_cache_days`, `prog_refresh_days`, `prog_register_budget_share`, `prog_party_budget_share`; see [docs/feedback-and-scoring.md](docs/feedback-and-scoring.md)), `trust_*` and `rust_*` (prog trust: `trust_band_low` 0.4, `trust_band_high` 0.7, `trust_prior_weight` 3, `trust_momentum_days` 30, `trust_confirm_days` 30, `rust_days` [30, 90, 180], `rust_inactive_days` 14, `rust_cap_experienced` [10, 1], `rust_cap_some` 2; same doc), `export_votes` (false), `compat_min_parties` (3), `compat_prior` (2), `confirm_reminder_hours` (3), `dm_on_confirm` (true).
+`retry_minutes` (10) and `retry_days` (7: Discord actions refused for a missing permission are retried this often, and dropped after this long; `bot/retries.py`), `thread_cleanup_days` (2: a party's thread is deleted that many days after the party ended, and ratings close then; 0 = never, and ratings close after `vote_window_hours`; per server with `/settings set thread_cleanup_days`), `vote_window_hours` (72), `vote_expiry_days` (90), `vote_floor` (3), `feedback_weights`, `holdback_weights`, `holdback_min_reporters` (2), `holdback_suggest_reporters` (2), `demote_*`, `prog_*` (FFLogs lookups and the prog map: `prog_cache_days`, `prog_refresh_days`, `prog_register_budget_share`, `prog_party_budget_share`; see [docs/feedback-and-scoring.md](docs/feedback-and-scoring.md)), `trust_*` and `rust_*` (prog trust: `trust_band_low` 0.4, `trust_band_high` 0.7, `trust_prior_weight` 3, `trust_momentum_days` 30, `trust_confirm_days` 30, `rust_days` [30, 90, 180], `rust_inactive_days` 14, `rust_cap_experienced` [10, 1], `rust_cap_some` 2; same doc), `export_votes` (false), `compat_min_parties` (3), `compat_prior` (2), `confirm_reminder_hours` (3), `dm_on_confirm` (true).
 
 **Deleted channels.** If a stored channel (parties, reminders, a party thread) is deleted or the bot loses access to it,
 nothing crashes: `/draft confirm` and `/draft approve` say so (approve still saves the approval, players see their
@@ -169,7 +173,7 @@ Messages) to pin; it warns if it cannot. The message id is stored in migration `
 | Who | Command |
 | --- | --- |
 | players | `/availability` (roles, prog, slots), `/limits`, `/myschedule`, `/rate`, `/character add \| verify \| list \| remove` |
-| organizers | `/run create \| edit \| hub \| spec \| status`, `/helper`, `/draft export \| import \| confirm \| approve`, `/party import \| dashboard`, `/feedback summary \| player \| prog`, `/votes summary`, `/settings show \| set \| clear` (incl. the user panel channel) |
+| organizers | `/run create \| edit \| hub \| spec \| status`, `/helper`, `/draft export \| import \| confirm \| approve`, `/party import \| dashboard`, `/feedback summary \| player \| prog`, `/votes summary`, `/settings show \| set \| clear \| retry` (incl. the user panel channel) |
 | organizers (needs `DEBUG_COMMANDS=1`) | `/debug complete \| setprog \| score \| sync_checkpoints \| apicost \| apilist` |
 
 ## The fingerprint check
