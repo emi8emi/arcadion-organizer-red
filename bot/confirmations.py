@@ -281,16 +281,29 @@ async def thread_prompt(ctx, slot_id, *, ping=None, reminder=False):
     if slot is None:
         return ""
     run = db.run(slot["run_id"])
-    errors = []
+    errors, stale = [], False                           # stale: a live prompt nobody was pinged on needs a refresh
     for party, members in slot_parties(db, slot_id, ("confirmed", "done")):
         if party["thread_id"]:
-            errors.append(await party_prompt(ctx, run, slot, party, members, ping=ping, reminder=reminder))
-    errors.append(await _slot_thread_prompt(ctx, run, slot, ping=ping, reminder=reminder))
+            err, refresh = await _party_prompt(ctx, run, slot, party, members, ping=ping, reminder=reminder)
+            errors.append(err)
+            stale = stale or refresh
+    err, refresh = await _slot_thread_prompt(ctx, run, slot, ping=ping, reminder=reminder)
+    errors.append(err)
+    if stale or refresh:                                # once for the whole slot, not once per party
+        errors += await refresh_prompts(ctx, slot_id)
     return "; ".join(e for e in errors if e)
 
 
 async def party_prompt(ctx, run, slot, party, members, *, ping=None, reminder=False):
     """Ask one party's members in its own thread. Returns an error text or ''."""
+    err, refresh = await _party_prompt(ctx, run, slot, party, members, ping=ping, reminder=reminder)
+    if refresh:
+        return "; ".join(await refresh_prompts(ctx, slot["id"]))
+    return err
+
+
+async def _party_prompt(ctx, run, slot, party, members, *, ping=None, reminder=False):
+    """(error text or '', whether the slot's prompts need a refresh because this one was not reposted)."""
     from .confirm_views import ConfirmView
     db = ctx.db
     ids = [m["discord_id"] for m in members]
@@ -299,45 +312,43 @@ async def party_prompt(ctx, run, slot, party, members, *, ping=None, reminder=Fa
     old = db.party_prompt(party["id"])
     n = party["party_index"] + 1
     if not who:
-        if old is None:
-            return ""
-        return "; ".join(await refresh_prompts(ctx, slot["id"]))
+        return "", old is not None
     thread = await _channel(ctx, party["thread_id"])
     if thread is None:
-        return f"I could not find party {n}'s thread to ask for confirmations."
+        return f"I could not find party {n}'s thread to ask for confirmations.", False
     try:
         msg = await thread.send(prompt_text(ctx, run, slot, reminder=reminder, party_ids={party["id"]}),
                                 allowed_mentions=_no_ping(who), view=ConfirmView(slot["id"]))
     except Exception as e:
         log.exception("could not post the confirmation request in thread %s", party["thread_id"])
-        return f"Could not ask for confirmations in party {n}'s thread ({e})."
+        return f"Could not ask for confirmations in party {n}'s thread ({e}).", False
     if old:
         await _forget(ctx, old)
     db.save_party_prompt(party["id"], thread.id, msg.id, ctx.now(), reminded=reminder)
-    return ""
+    return "", False
 
 
 async def _slot_thread_prompt(ctx, run, slot, *, ping=None, reminder=False):
-    """The old shared slot thread, for the parties that have no own thread."""
+    """The old shared slot thread, for the parties that have no own thread. Returns (error or '', needs refresh)."""
     db = ctx.db
     legacy = legacy_ids(db, slot["id"])
     if not legacy or not slot["thread_id"]:
-        return ""
+        return "", False
     ids = [m["discord_id"] for p, ms in slot_parties(db, slot["id"], ("confirmed", "done")) if p["id"] in legacy
            for m in ms]
     pending = request(db, run["id"], slot["id"], ids, ctx.now())
     ping = pending if ping is None else [u for u in ping if u in ids]
     if not ping:
-        return "; ".join(await refresh_prompts(ctx, slot["id"])) if prompt_rows(db, slot["id"]).get("thread") else ""
+        return "", bool(prompt_rows(db, slot["id"]).get("thread"))
     thread = await _channel(ctx, slot["thread_id"])
     if thread is None:
-        return "I could not find the slot's thread to ask for confirmations."
+        return "I could not find the slot's thread to ask for confirmations.", False
     try:
         await _post_prompt(ctx, run, slot, "thread", thread, ping, reminder=reminder, party_ids=legacy)
     except Exception as e:
         log.exception("could not post the confirmation request in thread %s", slot["thread_id"])
-        return f"Could not ask for confirmations in the thread ({e})."
-    return ""
+        return f"Could not ask for confirmations in the thread ({e}).", False
+    return "", False
 
 
 async def send_confirmation_reminders(ctx):
@@ -373,7 +384,8 @@ async def send_confirmation_reminders(ctx):
         prompt = prompt_rows(db, slot["id"]).get("thread")
         if (slot["thread_id"] and not (prompt and prompt["reminded_utc"])
                 and any(waiting(ms) for p, ms in parties if p["id"] in legacy)):
-            if not await _slot_thread_prompt(ctx, run, slot, reminder=True):
+            err, _ = await _slot_thread_prompt(ctx, run, slot, reminder=True)
+            if not err:
                 sent += 1
     return sent
 

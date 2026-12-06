@@ -377,3 +377,70 @@ def test_settings_set_and_show_thread_cleanup_days(ctx):
     it.user.guild_permissions = SimpleNamespace(manage_guild=True, administrator=False)
     run_async(handlers.settings_clear(ctx, it, "thread_cleanup_days"))
     assert ctx.db.guild_cleanup_days(it.guild_id) is None and "(bot default)" in it.text
+
+
+# ---------------------------------------------------------------- review fixes
+
+def parties_in_one_slot(ctx, make_run, k):
+    """One slot (S2) with k approved-ready draft parties of 8."""
+    from bot.solver_io import build_signups, fingerprint, import_draft
+    run = make_run(per_day=True)
+    ids = [add_party_players(ctx, run, [S2], first_id=1 + 8 * n) for n in range(k)]
+    data, _ = build_signups(ctx.db, run, ctx.cfg, D2, ctx.now())
+    draft = {"version": 1, "input_fingerprint": fingerprint(data), "unfilled_slots": [], "unmatched_players": [],
+             "parties": [{"slot": S2, "party": n, "target": {"index": 0, "name": "P1 Fresh"},
+                          "members": [{"player": i, "role": r, "helper": False, "placed_down": False, "distance": 0}
+                                      for i, r in zip(ids[n], ROLES8)]} for n in range(k)]}
+    import_draft(ctx.db, run, draft, ctx.cfg, D2)
+    return run, ids
+
+
+def test_asking_one_party_refreshes_the_other_prompts_once(ctx, make_run, clock):
+    run, ids = parties_in_one_slot(ctx, make_run, 4)
+    chan = Channel()
+    attach(ctx, chan)
+    approve(ctx)
+    slot_id = ctx.db.parties(run["id"])[0]["slot_id"]
+    before = sum(len([m for m in t.sent if "edit" in m]) for t in chan.threads.values())
+    assert run_async(cf.thread_prompt(ctx, slot_id, ping=[str(ids[0][0])])) == ""
+    edits = sum(len([m for m in t.sent if "edit" in m]) for t in chan.threads.values()) - before
+    assert edits <= 4                                   # one refresh of the slot's prompts, not one per party
+
+
+def test_cleanup_skips_servers_that_keep_threads_and_threads_not_due(ctx, make_run, clock, monkeypatch):
+    run, ids, chan, (p1, p2), end = ended_two_parties(ctx, make_run, clock)
+    legacy = run_async(chan.create_thread("old slot thread"))
+    ctx.db.set_slot_thread(p1["slot_id"], legacy.id)
+    calls = []
+    real = ctx.db.approved_parties_of_slot
+    monkeypatch.setattr(ctx.db, "approved_parties_of_slot", lambda sid: calls.append(sid) or real(sid))
+    clock["now"] = end + timedelta(hours=1)                              # not due for 2 days
+    assert cleanup(ctx) == 0 and calls == []
+    ctx.db.set_guild_cleanup_days(run["guild_id"], 0)
+    clock["now"] = end + timedelta(days=30)
+    assert cleanup(ctx) == 0 and calls == []                             # never: nothing is even looked at
+
+
+def test_a_private_help_request_is_refused_when_the_organizers_channel_is_public(ctx, make_run, clock):
+    from bot import party_views
+    from conftest import player
+    run, ids, chan, (p1, _), end = ended_two_parties(ctx, make_run, clock)
+    ctx.db.set_guild_setting(run["guild_id"], "reminder_channel_id", PARTIES_CHANNEL)
+    sent = []
+
+    async def send(content=None, **kw):
+        sent.append(content)
+    chan.send = send
+    everyone = SimpleNamespace(id=1)
+    chan.guild = SimpleNamespace(default_role=everyone)
+    chan.permissions_for = lambda target: SimpleNamespace(view_channel=target is everyone)
+    modal = party_views.HelpModal(ctx, p1["id"])
+    modal.note._value = "someone is rude"
+    modal.who._values = ["private"]
+    it = player(int(ids[0][0]))
+    run_async(modal.on_submit(it))
+    assert sent == [] and "everyone" in it.text.lower()
+    chan.permissions_for = lambda target: SimpleNamespace(view_channel=target is not everyone)
+    it = player(int(ids[0][0]))
+    run_async(modal.on_submit(it))
+    assert len(sent) == 1 and "someone is rude" in sent[0]

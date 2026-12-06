@@ -150,7 +150,8 @@ Parties approved before per-party threads existed keep their shared slot thread.
   party message, a line in `/run hub`, an urgent issue on the dashboard), says so in the thread (pinging the fight's
   helper role if one is set) and posts the request in the organizers' reminder channel, pinging the organizer role,
   with a link to the thread. **Only the organizers (private)** posts only that reminder-channel message (marked
-  private); nothing shows in the thread. Without a reminder channel a public request pings the organizer role in the
+  private); nothing shows in the thread. It needs the reminder channel to be hidden from `@everyone`: if everyone
+  can read it the request is refused and the player is asked to message an organizer (`/settings set` warns). Without a reminder channel a public request pings the organizer role in the
   thread as before, and a private one tells the player to contact an organizer. Pressing it again (now *Help
   received*) clears the flag. In the slot editor, **Role…** chooses the role a player
   sits for the next swap or add (automatic by default).

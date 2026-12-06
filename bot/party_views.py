@@ -247,6 +247,10 @@ class HelpModal(discord.ui.Modal):
         run = ctx.db.run(party["run_id"])
         if private:
             told = await _tell_organizers(ctx, run, party, interaction.user.id, note, private=True)
+            if told == "public":
+                return await _reply(interaction, "⚠ The organizers' channel on this server can be read by everyone, "
+                                    "so I can't send this privately. Please message an organizer directly, or send "
+                                    "it again with the party option.")
             return await _reply(interaction, "🔒 Sent to the organizers only. Your party won't see this request."
                                 if told else "⚠ I couldn't reach the organizers (no reminder channel is set). "
                                 "Please contact an organizer directly.")
@@ -268,12 +272,15 @@ class HelpModal(discord.ui.Modal):
 
 async def _tell_organizers(ctx, run, party, user_id, note, *, private):
     """Post the help request in the organizers' reminder channel (pinging the organizer role) with a link to the
-    party's thread. Returns False when there is no such channel or Discord refused."""
+    party's thread. Returns True when sent, False when there is no such channel or Discord refused, and "public"
+    (nothing sent) for a private request when that channel can be read by everyone."""
     from .confirmations import thread_url
     from .services import find_channel, server_setting
     channel = await find_channel(ctx, server_setting(ctx, run["guild_id"], "reminder_channel_id"))
     if channel is None:
         return False
+    if private and channel_is_public(channel):
+        return "public"
     org = server_setting(ctx, run["guild_id"], "organizer_role_id")
     url = thread_url(run, ctx.db.party_thread_id(party))
     start = parse_iso(party["start_utc"])
@@ -288,6 +295,17 @@ async def _tell_organizers(ctx, run, party, user_id, note, *, private):
         log.exception("could not tell the organizers about the help request of party %s", party["id"])
         return False
     return True
+
+
+def channel_is_public(channel):
+    """Whether @everyone can read this channel. Unknown (no guild or permissions to look at) counts as not public."""
+    guild, perms_for = getattr(channel, "guild", None), getattr(channel, "permissions_for", None)
+    if guild is None or perms_for is None:
+        return False
+    try:
+        return bool(perms_for(guild.default_role).view_channel)
+    except Exception:
+        return False
 
 
 async def _say_in_thread(ctx, party, text, roles=False):

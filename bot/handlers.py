@@ -720,6 +720,11 @@ async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=N
             warnings.extend(await panel.install_panel(ctx, interaction.guild_id, obj))
             continue
         ctx.db.set_guild_setting(interaction.guild_id, key, obj.id)
+        if key == "reminder_channel_id":
+            from .party_views import channel_is_public
+            if channel_is_public(obj):
+                warnings.append(f"⚠ Everyone can read {obj.mention}. Private help requests go to this channel, so "
+                                "they will be refused until only organizers can see it.")
         if key != "organizer_role_id" and me is not None:
             perms = obj.permissions_for(me)
             if not perms.view_channel or not perms.send_messages:

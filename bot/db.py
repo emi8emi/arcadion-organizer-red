@@ -842,19 +842,37 @@ class DB:
             self.conn.execute("UPDATE guild_settings SET thread_cleanup_days = ? WHERE guild_id = ?",
                               (days, str(guild_id)))
 
-    def party_threads_to_clean(self):
-        """Parties with an own thread not deleted yet, with their slot's timing and the run's server."""
+    def guilds_with_threads(self):
+        """Servers (run guild ids, None for runs without one) that have party or slot threads not deleted yet."""
+        return [r["guild_id"] for r in self.conn.execute(
+            """SELECT DISTINCT r.guild_id FROM runs r JOIN slots s ON s.run_id = r.id
+               LEFT JOIN parties p ON p.slot_id = s.id AND p.thread_id IS NOT NULL AND p.thread_deleted_utc IS NULL
+               WHERE p.id IS NOT NULL OR (s.thread_id IS NOT NULL AND s.thread_deleted_utc IS NULL)""").fetchall()]
+
+    def party_threads_to_clean(self, guild_id=None, started_before=None):
+        """Parties with an own thread not deleted yet, with their slot's timing and the run's server. With
+        `started_before` only one server's, and only parties that started or ended by then (any other cannot be due)."""
+        where, args = "", []
+        if started_before is not None:
+            where = " AND r.guild_id IS NOT DISTINCT FROM ? AND (s.start_utc <= ? OR p.ended_utc <= ?)"
+            args = [guild_id, iso(started_before), iso(started_before)]
         return self.conn.execute(
-            """SELECT p.id, p.thread_id, p.ended_utc, p.run_id, s.slot_key, s.start_utc, s.minutes, s.actual_minutes,
+            f"""SELECT p.id, p.thread_id, p.ended_utc, p.run_id, s.slot_key, s.start_utc, s.minutes, s.actual_minutes,
                       r.guild_id
                FROM parties p JOIN slots s ON s.id = p.slot_id JOIN runs r ON r.id = p.run_id
-               WHERE p.thread_id IS NOT NULL AND p.thread_deleted_utc IS NULL ORDER BY s.start_utc, p.id""").fetchall()
+               WHERE p.thread_id IS NOT NULL AND p.thread_deleted_utc IS NULL{where}
+               ORDER BY s.start_utc, p.id""", args).fetchall()
 
-    def slot_threads_to_clean(self):
-        """Old shared slot threads not deleted yet, with the run's server (the caller checks every party ended)."""
+    def slot_threads_to_clean(self, guild_id=None, started_before=None):
+        """Old shared slot threads not deleted yet, with the run's server (the caller checks every party ended);
+        `started_before` as in party_threads_to_clean."""
+        where, args = "", []
+        if started_before is not None:
+            where, args = " AND r.guild_id IS NOT DISTINCT FROM ? AND s.start_utc <= ?", [guild_id, iso(started_before)]
         return self.conn.execute(
-            """SELECT s.*, r.guild_id FROM slots s JOIN runs r ON r.id = s.run_id
-               WHERE s.thread_id IS NOT NULL AND s.thread_deleted_utc IS NULL ORDER BY s.start_utc, s.id""").fetchall()
+            f"""SELECT s.*, r.guild_id FROM slots s JOIN runs r ON r.id = s.run_id
+               WHERE s.thread_id IS NOT NULL AND s.thread_deleted_utc IS NULL{where}
+               ORDER BY s.start_utc, s.id""", args).fetchall()
 
     def mark_party_thread_deleted(self, party_id, now):
         with self.conn:
