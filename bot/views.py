@@ -462,7 +462,7 @@ def _party_day(party):
 
 
 class RatePartyButton(discord.ui.DynamicItem[discord.ui.Button], template=r"rate:(?P<party>[0-9]+)"):
-    """The "Rate party N" button in a slot's thread. It survives bot restarts (the id carries the party)."""
+    """The "Rate party N" button in a party's thread. It survives bot restarts (the id carries the party)."""
 
     def __init__(self, party_id, label="Rate your party"):
         super().__init__(discord.ui.Button(label=label[:80], style=discord.ButtonStyle.primary,

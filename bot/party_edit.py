@@ -342,28 +342,8 @@ async def apply(ctx, guild_id, slot_id, ops, actor_id, *, warnings=None, names=N
         err = await refresh_party_message(ctx, pid)
         if err and err not in problems:
             problems.append(err)
-    thread = await thread_of(ctx, slot_party)
-    if thread is None:
-        if result.leaving or result.entering:
-            problems.append("I could not find the slot's thread, so nobody was added or removed there.")
-    else:
-        for uid, add in [(u, False) for u in result.leaving] + [(u, True) for u in result.entering]:
-            try:
-                await (thread.add_user if add else thread.remove_user)(discord.Object(id=int(uid)))
-            except discord.NotFound:
-                log.info("user %s not found when changing thread members", uid)
-            except Exception as e:
-                log.exception("thread member change failed")
-                problems.append(f"Could not {'add' if add else 'remove'} <@{uid}> "
-                                f"{'to' if add else 'from'} the thread ({e}). I need Manage Threads.")
-        notes = thread_lines(ctx, result)
-        if notes:
-            ping = [discord.Object(id=int(u)) for u in list(result.entering) + moved_players(result)]
-            try:
-                await thread.send("\n".join(notes)[:1990], allowed_mentions=discord.AllowedMentions(users=ping))
-            except Exception:
-                log.exception("could not announce the party changes")
-                problems.append("Could not announce the changes in the thread.")
+    for thread_id, pids in threads_of_parties(db, result).items():
+        problems += await _update_thread(ctx, result, thread_id, pids)
     if result.entering:
         problems += [p for p in [await confirmations.thread_prompt(ctx, slot_id, ping=[str(u) for u in result.entering])] if p]
     elif result.changes:
@@ -422,10 +402,16 @@ async def disband(ctx, guild_id, slot_id, party_id, actor_id, *, reason_code, re
         if result.errors:
             return [], "\n".join(result.errors)
     message_id = party["message_id"]
-    thread = await thread_of(ctx, party) if message_id else None
+    thread = await thread_of(ctx, party) if message_id or party["thread_id"] else None
     if not db.delete_party(party_id):
         return problems, "I could not delete the party."
-    if thread is not None:
+    if thread is not None and party["thread_id"]:              # its own thread goes with it
+        try:
+            await thread.delete()
+        except Exception as e:
+            log.exception("could not delete the thread of the deleted party %s", party_id)
+            problems.append(f"I could not delete the party's thread ({e}). I need Manage Threads.")
+    elif thread is not None:
         try:
             await thread.get_partial_message(int(message_id)).delete()
         except Exception:
@@ -435,16 +421,65 @@ async def disband(ctx, guild_id, slot_id, party_id, actor_id, *, reason_code, re
     return problems, ""
 
 
+def threads_of_parties(db, result):
+    """{thread id: [party ids]} for the slot's parties: each its own thread, parties posted before share the slot's."""
+    out = {}
+    for pid in result.after:
+        row = db.party(pid)
+        tid = db.party_thread_id(row) if row else None
+        if tid:
+            out.setdefault(tid, []).append(pid)
+    return out
+
+
+async def _update_thread(ctx, result, thread_id, pids):
+    """Add and remove thread members so the thread holds its parties' players, and post what changed there.
+    Returns problems."""
+    old = set().union(*(result.before[p]["members"] for p in pids))
+    new = set().union(*(result.after[p]["members"] for p in pids))
+    leave, enter = sorted(old - new), sorted(new - old)
+    notes = thread_lines(ctx, result, pids)
+    if not (leave or enter or notes):
+        return []
+    names = ", ".join(f"party {result.after[p]['index'] + 1}" for p in pids)
+    thread = await find_channel(ctx, thread_id)
+    if thread is None:
+        return [f"I could not find the thread of {names}, so nobody was added or removed there."] if leave or enter else []
+    problems = []
+    for uid, add in [(u, False) for u in leave] + [(u, True) for u in enter]:
+        try:
+            await (thread.add_user if add else thread.remove_user)(discord.Object(id=int(uid)))
+        except discord.NotFound:
+            log.info("user %s not found when changing thread members", uid)
+        except Exception as e:
+            log.exception("thread member change failed")
+            problems.append(f"Could not {'add' if add else 'remove'} <@{uid}> "
+                            f"{'to' if add else 'from'} the thread of {names} ({e}). I need Manage Threads.")
+    if notes:
+        ping = [discord.Object(id=int(u)) for u in enter + [m for m in moved_players(result) if m in new]]
+        try:
+            await thread.send("\n".join(notes)[:1990], allowed_mentions=discord.AllowedMentions(users=ping))
+        except Exception:
+            log.exception("could not announce the party changes")
+            problems.append(f"Could not announce the changes in the thread of {names}.")
+    return problems
+
+
 def moved_players(result):
     return [c["player_id"] for c in result.changes if c["kind"] == "move"]
 
 
-def thread_lines(ctx, result):
-    """What goes into the slot's thread: one message for the whole edit."""
+def thread_lines(ctx, result, pids=None):
+    """What goes into a thread: one message for the whole edit. `pids` keeps the changes of those parties (a move
+    also shows in the party the player left)."""
     out = []
+    index_of = {result.before[p]["index"]: p for p in result.before}
     for c in result.changes:
         n = result.after[c["party_id"]]["index"] + 1
         d = c.get("detail") or {}
+        if pids is not None and c["party_id"] not in pids and not (
+                c["kind"] == "move" and index_of.get(d.get("from_party")) in pids):
+            continue
         if c["kind"] == "swap":
             out.append(f"<@{c['other_player_id']}> joins party {n} as {role_label(d['in_role'])}, "
                        f"replacing <@{c['player_id']}>.")

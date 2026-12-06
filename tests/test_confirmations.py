@@ -219,7 +219,7 @@ def test_approval_asks_unconfirmed_players_in_the_thread(ctx, make_run):
     assert len(prompt) == 1
     assert {u.id for u in prompt[0]["allowed_mentions"].users} == {5, 6, 7, 8}     # confirmed ones are not pinged
     assert "Your party is set" in prompt[0]["content"]
-    assert cf.prompt_rows(ctx.db, sid)["thread"]["channel_id"] == "7000"
+    assert ctx.db.party_prompt(ctx.db.parties(run["id"])[0]["id"])["channel_id"] == "7000"   # the party's own thread
 
 
 def test_no_thread_prompt_when_everyone_confirmed(ctx, make_run):
@@ -296,7 +296,7 @@ def test_dashboard_flags_declines_missing_threads_and_late_confirmations(ctx, ma
     assert rows[0]["level"] == dashboard.URGENT and any("Swap them out" in t for _, t in found)
     at(clock, "2026-11-02T20:00")
     assert any("not confirmed, starts" in t for _, t in issues(ctx, run)[1])
-    ctx.db.conn.execute("UPDATE slots SET thread_id = NULL")
+    ctx.db.conn.execute("UPDATE parties SET thread_id = NULL")
     ctx.db.conn.commit()
     assert any("Not posted in a thread" in t for _, t in issues(ctx, run)[1])
 
@@ -378,7 +378,7 @@ def test_confirming_after_approval_dms_the_thread_link(ctx, make_run):
     run, ids, chan = draft_day(ctx, make_run)
     approve(ctx, None, D2)
     sid = slot_id(ctx, run)
-    thread_id = ctx.db.conn.execute("SELECT thread_id FROM slots WHERE id = ?", (sid,)).fetchone()["thread_id"]
+    thread_id = ctx.db.parties(run["id"])[0]["thread_id"]
     assert thread_id
     it = pressed(ctx, confirm_views.press_confirm, sid, 3)
     (dm,) = it.user.dms

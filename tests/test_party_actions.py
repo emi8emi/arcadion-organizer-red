@@ -31,6 +31,9 @@ class Thread(FakeThread):
     async def add_user(self, user):
         self.added.append(user.id)
 
+    async def delete(self):
+        self.thread_deleted = True
+
 
 class Channel(FakeParties):
     async def create_thread(self, name, type=None, auto_archive_duration=None):

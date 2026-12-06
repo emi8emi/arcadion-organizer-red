@@ -504,7 +504,7 @@ async def draft_confirm(ctx, interaction, name=None, day=None):
     drafts, approved = ctx.db.day_party_counts(run["id"], day_key)
     if drafts == 0:
         return await say(interaction, f"{day_label(day_key)} has no draft parties" +
-                         (" (it is already approved: players are asked in the slot threads)." if approved else
+                         (" (it is already approved: players are asked in their party threads)." if approved else
                           ". Import one with /draft import."))
     channel_id = server_setting(ctx, interaction.guild_id, "parties_channel_id")
     channel = await find_channel(ctx, channel_id)
@@ -539,7 +539,7 @@ async def party_dashboard(ctx, interaction, name=None, day=None):
 
 
 async def draft_approve(ctx, interaction, name=None, day=None):
-    """Confirm one day's draft parties and post them (one thread per slot, one message per party)."""
+    """Confirm one day's draft parties and post them (one thread per party, holding its message)."""
     if not await require_organizer(ctx, interaction):
         return
     run = await find_run(ctx, interaction, name)
@@ -863,7 +863,7 @@ async def debug_complete(ctx, interaction, name=None, day=None):
     lines = [f"Marked {len(moved)} slot(s) of **{run['name']}** as ended: {', '.join(moved) or 'none'}."]
     if already:
         lines.append(f"{already} slot(s) had already ended and were left alone.")
-    lines.append("The rating button appears in each slot's thread within a minute (or use /rate).")
+    lines.append("The rating button appears in each party's thread within a minute (or use /rate).")
     await say(interaction, "\n".join(lines)[:1990])
 
 

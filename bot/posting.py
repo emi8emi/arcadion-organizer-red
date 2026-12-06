@@ -42,11 +42,25 @@ def party_message(run, slot, party, members, checkpoints, characters=None):
     return "\n".join(lines)
 
 
-async def post_day_parties(ctx, run, day, channel):
-    """Create one thread per slot of the day and post one message per party. Returns (parties posted, errors).
+async def party_thread(ctx, run, slot, party, channel):
+    """The party's own thread, created in `channel` the first time. Raises when Discord refuses or it is gone."""
+    if party["thread_id"]:
+        thread = await ctx.get_channel(int(party["thread_id"]))
+        if thread is None:
+            raise RuntimeError("thread not found")
+        return thread
+    name = f" · {day_label(slot['slot_key'][:10])} {slot['slot_key'][11:16]} · Party {party['party_index'] + 1}"
+    thread = await channel.create_thread(name=(run["name"][:100 - len(name)] + name), auto_archive_duration=10080,
+                                         type=discord.ChannelType.public_thread)
+    ctx.db.set_party_thread(party["id"], thread.id)
+    return thread
 
-    Safe to run again after a failure: a slot that has a thread reuses it and a party that was announced
-    is skipped.
+
+async def post_day_parties(ctx, run, day, channel):
+    """Create one thread per approved party of the day and post its message there, then ask its members to confirm.
+    Returns (parties posted, errors).
+
+    Safe to run again after a failure: a party that has a thread reuses it and a party that was announced is skipped.
     """
     checkpoints = ctx.db.checkpoints(run["fight_id"])
     posted, errors = 0, []
@@ -54,32 +68,25 @@ async def post_day_parties(ctx, run, day, channel):
         todo = [(p, m) for p, m in parties if not p["message_id"]]
         if not todo:
             continue
-        try:
-            if slot["thread_id"]:
-                thread = await ctx.get_channel(int(slot["thread_id"]))
-            else:
-                name = f"{run['name']} · {day_label(day)} {slot['slot_key'][11:16]}"[:100]
-                thread = await channel.create_thread(name=name, type=discord.ChannelType.public_thread,
-                                                     auto_archive_duration=10080)
-                ctx.db.set_slot_thread(slot["id"], thread.id)
-            if thread is None:
-                raise RuntimeError("thread not found")
-        except Exception as e:
-            log.exception("could not create the thread for slot %s", slot["slot_key"])
-            errors.append(f"{slot['slot_key']}: {e}")
-            continue
         for party, members in todo:
+            where = f"{slot['slot_key']} party {party['party_index'] + 1}"
+            try:
+                thread = await party_thread(ctx, run, slot, party, channel)
+            except Exception as e:
+                log.exception("could not create the thread for %s", where)
+                errors.append(f"{where}: {e}")
+                continue
             try:
                 msg = await thread.send(party_message(run, slot, party, members, checkpoints,
                                                       ctx.db.party_member_characters(party["id"])),
                                         allowed_mentions=NO_PING, view=PartyActionsView(party["id"], bool(party["help_requested_utc"])))
             except Exception as e:
-                log.exception("could not post party %s of %s", party["party_index"], slot["slot_key"])
-                errors.append(f"{slot['slot_key']} party {party['party_index'] + 1}: {e}")
+                log.exception("could not post %s", where)
+                errors.append(f"{where}: {e}")
                 continue
             ctx.db.set_party_message(party["id"], msg.id)
             posted += 1
-        from .confirmations import thread_prompt              # ask whoever has not confirmed yet, in the thread
+        from .confirmations import thread_prompt              # ask whoever has not confirmed yet, in their thread
         err = await thread_prompt(ctx, slot["id"])
         if err:
             errors.append(f"{slot['slot_key']}: {err}")

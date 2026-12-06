@@ -251,9 +251,8 @@ class HelpModal(discord.ui.Modal):
 
 
 async def _say_in_thread(ctx, party, text, roles=False):
-    from .services import find_channel
-    slot = ctx.db.conn.execute("SELECT thread_id FROM slots WHERE id = ?", (party["slot_id"],)).fetchone()
-    thread = await find_channel(ctx, slot["thread_id"]) if slot and slot["thread_id"] else None
+    from .parties import thread_of
+    thread = await thread_of(ctx, party)
     if thread is None:
         return
     try:
