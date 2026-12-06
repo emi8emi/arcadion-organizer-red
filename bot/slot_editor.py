@@ -5,6 +5,7 @@ The organizer picks an action, who it is about and what to do (Stage queues it a
 looks at the preview and the warnings, and presses Apply: one write, one message per affected player.
 """
 import io
+import json
 import logging
 from types import SimpleNamespace
 
@@ -13,7 +14,7 @@ import discord
 from . import party_edit, support
 from .config import ROLES, ROLE_SHORT, role_label
 from .db import split_roles
-from .parties import REASONS, dumps, name_of, party_json, swap_checks
+from .parties import REASONS, dumps, name_of, party_json, swap_checks_many
 from .services import checkpoint_name, fflogs_mark, find_channel, role_icons, server_setting, split_for_embeds
 
 log = logging.getLogger("raidbot")
@@ -50,6 +51,7 @@ class SlotEditView(discord.ui.View):
         self.f_party = None                                 # only the players of this party (id) in the member lists
         self.role_pick = None                               # role the next swap/add puts the player in (None = automatic)
         self.page, self.pages = 0, 1                        # Discord lists hold 25 options: the button turns pages
+        self._plans, self._players = {}, {}                 # per-click caches (see fresh): Discord wants an answer in 3 s
         self.action_select = ActionSelect()
         self.subject_select = SubjectSelect()
         self.object_select = ObjectSelect()
@@ -60,8 +62,33 @@ class SlotEditView(discord.ui.View):
 
     # ------------------------------------------------------------ state
 
+    def fresh(self):
+        """Forget the per-click caches: the next read sees the database as it is now."""
+        self._plans, self._players = {}, {}
+
     def preview(self):
-        return party_edit.plan(self.ctx, self.slot_id, self.ops)
+        """The plan of the staged ops, computed once per click and set of ops."""
+        key = json.dumps(self.ops, sort_keys=True, default=str)
+        if key not in self._plans:
+            self._plans[key] = party_edit.plan(self.ctx, self.slot_id, self.ops)
+        return self._plans[key]
+
+    def player(self, did):
+        """The players row (cached for this click; players() fills the cache for many at once)."""
+        if did not in self._players:
+            self._players[did] = self.ctx.db.get_player(did)
+        return self._players[did]
+
+    def players(self, ids):
+        missing = [d for d in ids if d not in self._players]
+        if missing:
+            found = self.ctx.db.players_by_ids(missing)
+            self._players.update({d: found.get(d) for d in missing})
+        return {d: self._players[d] for d in ids}
+
+    def name(self, did):
+        row = self.player(did)
+        return row["display_name"] if row and row["display_name"] else str(did)
 
     def members(self, state, filtered=False):
         """[(party_id, discord_id, role)] of a plan state, in party order. With `filtered`, only those the filters
@@ -72,8 +99,9 @@ class SlotEditView(discord.ui.View):
         if not filtered:
             return out
         keep = []
+        self.players([did for _, did, _ in out])
         for pid, did, role in out:
-            row = self.ctx.db.get_player(did)
+            row = self.player(did)
             prog = row["prog_index"] if row else None
             ok = ((self.f_party is None or pid == self.f_party) and (not self.f_role or role == self.f_role)
                   and (self.f_min is None or (prog is not None and prog >= self.f_min))
@@ -97,8 +125,9 @@ class SlotEditView(discord.ui.View):
         fight = db.run(self.run_id())["fight_id"]
         state, queued = db.fflogs_state_of_players(fight, ids), db.fflogs_checks_queued(fight, ids)
         out = {}
+        self.players(ids)
         for d in ids:
-            row = db.get_player(d)
+            row = self.player(d)
             prog = row["prog_index"] if row else None
             out[d] = (prog, split_roles(row["roles"]) if row and row["roles"] else [],
                       fflogs_mark(prog, state.get(d), queued.get(d)))
@@ -113,22 +142,27 @@ class SlotEditView(discord.ui.View):
             return int(self.subject)
         return None
 
-    def flags(self, party_id, did, role):
-        """Short warnings ('below target', 'day max') for seating `did` as `role`; the role itself is shown apart."""
+    def flags(self, party_id, ids, role):
+        """{discord_id: short warnings ('below target', 'day max')} for seating each as `role`, in a few queries;
+        the role itself is shown apart."""
         party = self.ctx.db.party(party_id) if party_id else None
-        if party is None or role is None:
-            return []
-        return [tag for tag, _ in swap_checks(self.ctx, party, did, role) if tag != "not their role"]
+        if party is None or role is None or not ids:
+            return {d: [] for d in ids}
+        checks = swap_checks_many(self.ctx, party, ids, role)
+        return {d: [tag for tag, _ in checks[d] if tag != "not their role"] for d in ids}
 
     def ranked(self, cands, seat, party_id):
         """Candidates in picker order: who can play the seat first, clean before flagged, each best prog first.
         Returns [(discord_id, prog, roles, flags)]."""
-        out = [(d, g, rs, self.flags(party_id, d, seat)) for d, g, rs in cands]
+        fl = self.flags(party_id, [d for d, _, _ in cands], seat)
+        out = [(d, g, rs, fl[d]) for d, g, rs in cands]
         return sorted(out, key=lambda c: (seat is not None and seat not in c[2], bool(c[3])))   # stable: prog order kept
 
     async def fill(self, interaction):
         """Stage an Add for every open seat of the picked short party (or of every short party): a standby player
         who can play the role, without warnings, prog closest to the party's target first. Nothing is applied."""
+        await interaction.response.defer()          # many checks: answer Discord within 3 s first
+        self.fresh()
         state = self.preview().after
         if self.action == "add" and self.subject and self.subject.isdigit() and int(self.subject) in state:
             targets = [int(self.subject)]
@@ -136,15 +170,19 @@ class SlotEditView(discord.ui.View):
             targets = [pid for pid, st in sorted(state.items(), key=lambda kv: kv[1]["index"])
                        if party_edit.short_by(self.ctx, st) > 0]
         if not targets:
-            return await self.redraw(interaction, "Every party is full: nothing to fill.")
+            return await self.redraw_deferred(interaction, "Every party is full: nothing to fill.")
         want, done, missing = self.ctx.cfg["party"], [], []
+        cands = self.candidates()
+        ranked = {}                                         # (party, role) -> ranked candidates, checked once
         for pid in targets:
             st = self.preview().after[pid]
             have = {r: sum(x == r for x in party_edit.roles_of(st)) for r in ROLES}
             target = (self.ctx.db.party(pid) or {})["target_idx"] or 0
             for role in [r for r in ROLES for _ in range(max(0, want.get(r, 0) - have[r]))]:
                 seated = {d for x in self.preview().after.values() for d in x["members"]}
-                pool = [c for c in self.ranked(self.candidates(), role, pid) if role in c[2] and c[0] not in seated]
+                if (pid, role) not in ranked:
+                    ranked[pid, role] = self.ranked([c for c in cands if role in c[2]], role, pid)
+                pool = [c for c in ranked[pid, role] if c[0] not in seated]
                 pool.sort(key=lambda c: (bool(c[3]), c[1] is None or c[1] < target,
                                          abs((c[1] if c[1] is not None else -99) - target)))
                 for d, g, rs, fl in pool:
@@ -161,7 +199,14 @@ class SlotEditView(discord.ui.View):
         if missing:
             note += f"\n⚠ Still open, nobody on standby can play it: {', '.join(missing)}."
         self.subject = self.object = self.role_pick = None
-        await self.redraw(interaction, note)
+        await self.redraw_deferred(interaction, note)
+
+    async def redraw_deferred(self, interaction, notice=""):
+        """redraw for a click already answered with defer()."""
+        self.notice = notice
+        self.refresh()
+        content, embeds = self.render_parts()
+        await interaction.edit_original_response(content=content, embeds=embeds, view=self)
 
     def seat_role(self):
         """The role a swap or add fills (to list who can play it first), or None."""
@@ -183,8 +228,9 @@ class SlotEditView(discord.ui.View):
             ids = sorted({r[0] for r in db.conn.execute("SELECT discord_id FROM availability WHERE run_id = ?",
                                                         (self.run_id(),))} - taken)
         out = []
+        self.players(ids)
         for d in ids:
-            row = db.get_player(d)
+            row = self.player(d)
             roles = split_roles(row["roles"]) if row and row["roles"] else []
             prog = row["prog_index"] if row else None
             if self.f_role and self.f_role not in roles:
@@ -196,7 +242,7 @@ class SlotEditView(discord.ui.View):
             if self.f_max is not None and prog > self.f_max:
                 continue
             out.append((d, prog, roles))
-        out.sort(key=lambda c: (-(c[1] if c[1] is not None else -1), name_of(db, c[0]).lower()))
+        out.sort(key=lambda c: (-(c[1] if c[1] is not None else -1), self.name(c[0]).lower()))
         return out
 
     def filter_text(self):
@@ -219,10 +265,11 @@ class SlotEditView(discord.ui.View):
     def refresh(self):
         """Rebuild every dropdown for the current action and the staged edits."""
         ctx, db = self.ctx, self.ctx.db
+        self.fresh()                                        # after Apply / Delete / New party the slot changed
         plan = self.preview()
         state = plan.after
         label = lambda pid: f"Party {state[pid]['index'] + 1}"                                   # noqa: E731
-        name = lambda d: name_of(db, d)[:40]                                                      # noqa: E731
+        name = lambda d: self.name(d)[:40]                                                        # noqa: E731
         a = self.action
         for o in self.action_select.options:
             o.default = o.value == a
@@ -380,6 +427,7 @@ class SlotEditView(discord.ui.View):
         return str(interaction.user.id) == self.user_id and _is_organizer(self.ctx, interaction.user)
 
     async def redraw(self, interaction, notice=""):
+        self.fresh()
         self.notice = notice
         self.refresh()
         content, embeds = self.render_parts()

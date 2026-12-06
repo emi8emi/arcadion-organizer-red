@@ -60,37 +60,51 @@ def swap_warnings(ctx, party, in_id, in_role, moving=False):
 
 def swap_checks(ctx, party, in_id, in_role, moving=False):
     """swap_warnings as [(short tag, sentence)]: the tag fits a dropdown line ('below target', 'day max')."""
+    return swap_checks_many(ctx, party, [in_id], in_role, moving)[str(in_id)]
+
+
+def swap_checks_many(ctx, party, ids, in_role, moving=False):
+    """{discord_id: swap_checks(...)} for many players with a handful of queries (pickers list dozens)."""
     db, cfg = ctx.db, ctx.cfg
-    in_id, run_id, slot_key = str(in_id), party["run_id"], party["slot_key"]
-    out = []
-    player = db.get_player(in_id)
-    roles = split_roles(player["roles"]) if player else []
-    if not roles:
-        out.append(("not signed up", "They have not signed up (no roles set with /availability)."))
-    elif in_role not in roles:
-        out.append(("not their role", f"They do not list {role_label(in_role)} among their roles "
-                                       f"({', '.join(role_label(r) for r in roles)})."))
-    prog = player["prog_index"] if player else None
-    if prog is not None and party["target_idx"] is not None and prog < party["target_idx"]:
-        cps = db.checkpoints(db.run(run_id)["fight_id"])
-        out.append(("below target", f"Their prog ({checkpoint_label(cps, prog)}) is below the party's target "
-                                    f"({checkpoint_label(cps, party['target_idx'])})."))
-    if slot_key not in db.ticked_keys(run_id, in_id):
-        out.append(("didn't tick", "They did not tick this slot."))
-    if moving:                                              # already seated in this slot: limits do not change
-        return out
-    mine = db.player_parties(run_id, in_id)
-    for p in mine:
-        if p["slot_key"] == slot_key:
-            out.append(("in this slot", f"They are already in party {p['party_index'] + 1} of this same slot."))
-    lim = db.get_limits(run_id, in_id, cfg)
-    today = sum(p["slot_key"][:10] == slot_key[:10] for p in mine)
-    if today >= lim["max_per_day"]:
-        out.append(("day max", f"This would be party {today + 1} for them today (their max is {lim['max_per_day']})."))
-    if len(mine) >= lim["max_per_run"]:
-        out.append(("run max", f"This would be party {len(mine) + 1} of the run for them (their max is "
-                               f"{lim['max_per_run']})."))
-    return out
+    run_id, slot_key = party["run_id"], party["slot_key"]
+    ids = [str(d) for d in ids]
+    players = db.players_by_ids(ids)
+    ticked = db.ticked_keys_many(run_id, ids)
+    mine_of = {} if moving else db.player_parties_many(run_id, ids)
+    limits = {} if moving else db.limits_many(run_id, ids, cfg)
+    cps = None
+    result = {}
+    for in_id in ids:
+        out = []
+        player = players.get(in_id)
+        roles = split_roles(player["roles"]) if player else []
+        if not roles:
+            out.append(("not signed up", "They have not signed up (no roles set with /availability)."))
+        elif in_role not in roles:
+            out.append(("not their role", f"They do not list {role_label(in_role)} among their roles "
+                                           f"({', '.join(role_label(r) for r in roles)})."))
+        prog = player["prog_index"] if player else None
+        if prog is not None and party["target_idx"] is not None and prog < party["target_idx"]:
+            cps = cps if cps is not None else db.checkpoints(db.run(run_id)["fight_id"])
+            out.append(("below target", f"Their prog ({checkpoint_label(cps, prog)}) is below the party's target "
+                                        f"({checkpoint_label(cps, party['target_idx'])})."))
+        if slot_key not in ticked.get(in_id, set()):
+            out.append(("didn't tick", "They did not tick this slot."))
+        if not moving:                                      # already seated in this slot: limits do not change
+            mine = mine_of.get(in_id, [])
+            for p in mine:
+                if p["slot_key"] == slot_key:
+                    out.append(("in this slot", f"They are already in party {p['party_index'] + 1} of this same slot."))
+            lim = limits[in_id]
+            today = sum(p["slot_key"][:10] == slot_key[:10] for p in mine)
+            if today >= lim["max_per_day"]:
+                out.append(("day max", f"This would be party {today + 1} for them today (their max is "
+                                       f"{lim['max_per_day']})."))
+            if len(mine) >= lim["max_per_run"]:
+                out.append(("run max", f"This would be party {len(mine) + 1} of the run for them (their max is "
+                                       f"{lim['max_per_run']})."))
+        result[in_id] = out
+    return result
 
 
 def comp_text(counts):

@@ -347,6 +347,60 @@ class DB:
 
     # ------------------------------------------------------------ availability
 
+    def players_by_ids(self, discord_ids):
+        """{discord_id: players row} in one query (missing players are left out)."""
+        ids = sorted({str(d) for d in discord_ids})
+        if not ids:
+            return {}
+        marks = ", ".join("?" for _ in ids)
+        return {r["discord_id"]: r for r in self.conn.execute(
+            f"SELECT * FROM players WHERE discord_id IN ({marks})", ids).fetchall()}
+
+    def ticked_keys_many(self, run_id, discord_ids):
+        """{discord_id: set of slot keys ticked in the run}, one query."""
+        ids = sorted({str(d) for d in discord_ids})
+        out = {d: set() for d in ids}
+        if not ids:
+            return out
+        marks = ", ".join("?" for _ in ids)
+        for r in self.conn.execute(
+                f"SELECT a.discord_id, s.slot_key FROM availability a JOIN slots s ON s.id = a.slot_id "
+                f"WHERE a.run_id = ? AND a.discord_id IN ({marks})", (run_id, *ids)).fetchall():
+            out[r["discord_id"]].add(r["slot_key"])
+        return out
+
+    def player_parties_many(self, run_id, discord_ids, statuses=("confirmed", "done")):
+        """{discord_id: player_parties rows}, one query."""
+        ids = sorted({str(d) for d in discord_ids})
+        out = {d: [] for d in ids}
+        if not ids:
+            return out
+        marks, smarks = ", ".join("?" for _ in ids), ",".join("?" for _ in statuses)
+        for r in self.conn.execute(
+                f"""SELECT m.discord_id, s.slot_key, s.start_utc, s.minutes, p.party_index, p.status, m.role
+                    FROM party_members m JOIN parties p ON p.id = m.party_id JOIN slots s ON s.id = p.slot_id
+                    WHERE p.run_id = ? AND m.discord_id IN ({marks}) AND p.status IN ({smarks})
+                    ORDER BY s.start_utc""", (run_id, *ids, *statuses)).fetchall():
+            out[r["discord_id"]].append(r)
+        return out
+
+    def limits_many(self, run_id, discord_ids, cfg):
+        """{discord_id: get_limits(...)}, one query."""
+        ids = sorted({str(d) for d in discord_ids})
+        rows = {}
+        if ids:
+            marks = ", ".join("?" for _ in ids)
+            rows = {r["discord_id"]: r for r in self.conn.execute(
+                f"SELECT * FROM limits WHERE run_id = ? AND discord_id IN ({marks})", (run_id, *ids)).fetchall()}
+        out = {}
+        for d in ids:
+            row = rows.get(d)
+            out[d] = ({"max_per_day": row["max_per_day"], "max_per_run": row["max_per_run"],
+                       "drop_checkpoints": row["drop_checkpoints"], "is_default": False} if row else
+                      {"max_per_day": cfg["default_max_per_day"], "max_per_run": cfg["default_max_per_run"],
+                       "drop_checkpoints": 0, "is_default": True})
+        return out
+
     def ticked_keys(self, run_id, discord_id):
         rows = self.conn.execute(
             """SELECT s.slot_key FROM availability a JOIN slots s ON s.id = a.slot_id

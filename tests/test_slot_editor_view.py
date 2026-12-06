@@ -127,3 +127,58 @@ def test_fill_from_standby_says_when_nobody_fits(ctx, make_run, clock):
     view = open_editor(ctx, slot)
     run_async(next(c for c in view.children if isinstance(c, slot_editor.FillButton)).callback(organizer(user_id=500)))
     assert view.ops == [] and "Main tank" in view.render() and "nobody on standby" in view.render()
+
+
+def busy_slot(ctx, make_run):
+    """Two parties (party 1 short by 4) and 60 players on standby: what a real slot looks like."""
+    run, slot, pids, thread, chan = two_parties(ctx, make_run)
+    roles = [["regen"], ["melee"], ["main_tank", "off_tank"], ["caster", "ranged"], ["shield", "regen"]]
+    for uid in range(100, 160):
+        add_player(ctx, run, uid, roles[uid % 5], uid % 15, [S2], name=f"Standby {uid}")
+    short_party(ctx, pids[0], "1", "3", "5", "8")
+    return slot, pids
+
+
+def count_queries(ctx):
+    calls = {"n": 0}
+    real = ctx.db.conn.execute
+
+    def counted(*a, **k):
+        calls["n"] += 1
+        return real(*a, **k)
+    ctx.db.conn.execute = counted
+    return calls
+
+
+def test_a_busy_slot_stays_within_a_query_budget(ctx, make_run, clock):
+    """Every click must answer Discord within 3 s, over a network database too: keep the queries per click low."""
+    slot, pids = busy_slot(ctx, make_run)
+    calls = count_queries(ctx)
+    it = organizer(user_id=500)
+    run_async(slot_editor.open_slot_panel(ctx, it, slot))
+    assert calls["n"] <= 120, f"opening the editor: {calls['n']} queries"
+    view = it.response.sent[0]["view"]
+    calls["n"] = 0
+    pick = view.subject_select
+    pick._values = [str(pids[0])]
+    run_async(pick.callback(organizer(user_id=500)))
+    assert calls["n"] <= 120, f"picking a party: {calls['n']} queries"
+    calls["n"] = 0
+    run_async(next(c for c in view.children if isinstance(c, slot_editor.FillButton)).callback(organizer(user_id=500)))
+    assert len(view.ops) == 4 and calls["n"] <= 250, f"fill: {calls['n']} queries"
+
+
+def test_fill_answers_discord_before_the_work(ctx, make_run, clock):
+    slot, pids = busy_slot(ctx, make_run)
+    view = open_editor(ctx, slot)
+    it = organizer(user_id=500)
+    order = []
+    real_defer = it.response.defer
+
+    async def defer(**kw):
+        order.append(("defer", len(view.ops)))
+        await real_defer(**kw)
+    it.response.defer = defer
+    run_async(next(c for c in view.children if isinstance(c, slot_editor.FillButton)).callback(it))
+    assert order == [("defer", 0)] and "Staged 4" in it.response.edits[-1]["content"] + "".join(
+        e.description for e in it.response.edits[-1].get("embeds", []))
