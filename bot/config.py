@@ -74,6 +74,16 @@ DEFAULTS = {
     "prog_party_budget_share": 0.9,     # party-end lookups run only under this share
     "prog_best_pull_candidates": 25,    # reports whose players are read (1 point each) to find the furthest pull the character was in
     "prog_mode": "normal",              # cleanup-tag handling for reached prog (see progscore.MODES)
+    # Prog trust (docs/feedback-and-scoring.md): where the export says a player is ready to be seated
+    "trust_band_low": 0.4,              # trust below this is low
+    "trust_band_high": 0.7,             # at or above this is high
+    "trust_prior_weight": 3,            # how many events the player's record on other fights is worth
+    "trust_momentum_days": 30,          # a claim above the logs is judged one band lower after this long away from the fight
+    "trust_confirm_days": 30,           # FFLogs has this long after a snapshot to back a claim (or show it was not)
+    "rust_days": [30, 90, 180],         # days away from the fight for 1, 2, 3 checkpoints of rust
+    "rust_inactive_days": 14,           # no logs of anything for this long: one more checkpoint on every fight
+    "rust_cap_experienced": [10, 1],    # this many kills or more: rust is at most this many checkpoints
+    "rust_cap_some": 2,                 # 1 kill or more (below the line above): at most this many
     "export_votes": False,           # the old like/dislike compatibility is kept but no longer sent to the solver
     "compat_min_parties": 3,         # a like/dislike is inferred for a pair only after this many rated parties together
     "compat_prior": 2,               # shrinks inferred scores towards 0: score = diff * n / (n + prior)
