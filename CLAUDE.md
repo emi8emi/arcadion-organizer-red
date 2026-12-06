@@ -13,8 +13,8 @@ afterwards.
 ```bash
 uv sync                                              # Python 3.11+, one shared env (package = false, nothing installed)
 (cd dashboard/server && docker compose up -d)        # local PostgreSQL 16 for dev and tests
-uv run pytest                                        # whole suite (~2.5 min; needs PostgreSQL)
-uv run pytest tests/test_grid.py::test_name -q       # one test
+uv run pytest                                        # whole suite, in parallel (-n auto; ~4 min; needs PostgreSQL)
+uv run pytest tests/test_grid.py::test_name -q -n0   # one test (-n0: no worker start-up)
 uv run python -m bot                                 # run the bot (needs .env: DISCORD_TOKEN, DATABASE_URL, GUILD_ID)
 (cd dashboard/server && uv run python -m app.migrate)   # apply schema migrations (bot refuses to start otherwise)
 uv run python -m bot.seed --run "test1"              # 7 fake players to fill a party; --remove deletes them
@@ -24,7 +24,8 @@ docker compose up -d --build                         # bot + db + migrate; test 
 Dashboard: `cd dashboard/server && uv run uvicorn app.main:app --port 8000`; web (SvelteKit 5): `cd dashboard/web && npm run dev`
 (proxies `/api` to :8000).
 
-Tests: each test gets its own Postgres schema with the dashboard's migrations applied, then dropped. DB URL comes
+Tests: each test process migrates one Postgres schema and empties its tables before each test (`shared_db_url`;
+the plain `db_url` fixture still gives a fresh schema for tests that look at migrations). DB URL comes
 from `TEST_DATABASE_URL`, else `POSTGRES_USER`/`POSTGRES_PASSWORD` from `.env`. Tests that run the real solver
 need `../raid-solver` (private repo `arcadion-solver`) and are skipped without it. No test talks to Discord. CI runs
 `uv run pytest -q -rs` on 3.11 and 3.13.

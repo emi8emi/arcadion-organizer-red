@@ -16,7 +16,12 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8.0",
+    "pytest-xdist>=3.8.0",
 ]
+
+[tool.pytest.ini_options]
+# Tests run in parallel (pytest-xdist; each worker has its own schema). For one test, -n0 starts faster.
+addopts = "-n auto"
 
 [tool.uv]
 # Two plain folders (raid-bot/ and raid-solver/) share one environment;

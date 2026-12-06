@@ -285,8 +285,9 @@ the migration runner rolls a failed file back, but it cannot undo one that succe
 uv run pytest
 ```
 
-Each test gets its own schema with the dashboard's migrations applied, so tests cannot see each other's data and
-nothing is left behind; the whole suite takes about 2.5 minutes (571 tests) because of that. The suite covers the grid
+Tests run in parallel (`-n auto`, pytest-xdist). Each test process migrates its own schema once and empties every
+table before each test, so tests cannot see each other's data and nothing is left behind; the whole suite (750+
+tests) takes about 4 minutes. For a single test, add `-n0` to skip starting the workers. The suite covers the grid
 (including both DST-change days), the database layer and its Postgres wrapper, the export and fingerprint, draft
 import and its refusals, confirmations, party actions and swaps, the heatmap, characters, prog scoring, and every
 command handler and menu callback using fake Discord interactions, plus the dashboard's migration runner
