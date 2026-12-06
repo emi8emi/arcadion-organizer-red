@@ -152,7 +152,9 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
             "drop": {"opt_in": n_drop > 0, "max_drop": drop_units(pos, prog, n_drop)},
             "unmatched_last_run": did in unmatched,
             "available": sorted(set(ticks[did]["keys"])),
-            "scores": {**score_of[did], "verified_prog": verified_of.get(did)},
+            # drop_checkpoints: the plain count, so the solver can measure drops from the ready prog trust gives
+            # (max_drop above is in units from the claim and stays in the fingerprint as it was)
+            "scores": {**score_of[did], "verified_prog": verified_of.get(did), "drop_checkpoints": n_drop},
             **({"needs_support": needs[did]} if did in needs else {}),
         })
 
