@@ -175,8 +175,8 @@ async def post_party_rating_prompt(ctx, party_id):
     if thread is None:
         return False
     try:
-        await thread.send(f"Party {party['party_index'] + 1} has ended. Did the party meet your expectations? Press the button "
-                          "(one tap if it did). Answers are private; only organizers see them, without names.", view=RatePromptView([party]))
+        from .posting import RATE_PROMPT
+        await thread.send(RATE_PROMPT.format(what="party"), view=RatePromptView([party]))
     except Exception:
         log.exception("could not post the rating prompt of party %s", party_id)
         return False

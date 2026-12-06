@@ -16,6 +16,8 @@ from .party_views import PartyActionsView
 log = logging.getLogger("raidbot")
 
 NO_PING = discord.AllowedMentions(users=True, roles=False, everyone=False)
+RATE_PROMPT = ("This {what} has ended. Please share your feedback on the party's quality so we can continue creating "
+               "strong parties for prog.")
 
 
 def party_message(run, slot, party, members, checkpoints, characters=None):
@@ -115,13 +117,8 @@ async def post_rating_prompts(ctx):
             log.warning("thread %s for %s is gone; no rating prompt (players can use /rate)",
                         thread_id, parties[0]["slot_key"])
         else:
-            if len(parties) == 1 and parties[0]["thread_id"]:
-                text = f"Party {parties[0]['party_index'] + 1} has ended. Did the party meet your expectations? Press the button"
-            else:
-                text = "This slot has ended. Did the party meet your expectations? Press your party's button"
             try:
-                await thread.send(text + " (one tap if it did). Answers are private; only organizers see them, "
-                                  "without names.", view=RatePromptView(parties))
+                await thread.send(RATE_PROMPT.format(what="slot"), view=RatePromptView(parties))
             except Exception:
                 log.exception("could not post the rating prompt for %s", parties[0]["slot_key"])
                 continue

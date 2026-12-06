@@ -364,15 +364,6 @@ def support_suggestions(db, cfg, now):
     return out
 
 
-def submit_reached(ctx, reporter_id, party_id, reached):
-    """Save this player's answer to "did the party reach its target?". Returns (ok, message)."""
-    party, why = check_rater(ctx.db, ctx.cfg, ctx.now(), reporter_id, party_id)
-    if party is None:
-        return False, why
-    ctx.db.set_reached_target(party, reporter_id, bool(reached), ctx.now())
-    return True, ""
-
-
 def demoted_players(db, cfg, as_of, fight_id):
     """{player_id: {"reporters": n, "parties": n}} for players the export places one checkpoint below the prog they chose.
 
@@ -431,6 +422,7 @@ def submit_furthest(ctx, reporter_id, party_id, idx):
     if int(idx) not in {c["idx"] for c in ctx.db.checkpoints(fight)}:
         return False, "That checkpoint is not part of this fight."
     ctx.db.set_reached_idx(party, reporter_id, idx, ctx.now())
+    ctx.db.set_reached_target(party, reporter_id, int(idx) >= party["target_idx"], ctx.now())   # the dashboard's 🎯 line
     return True, ""
 
 

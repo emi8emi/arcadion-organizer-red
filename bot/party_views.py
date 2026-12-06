@@ -221,6 +221,8 @@ async def press_help(ctx, interaction, party_id):
 
 
 class HelpModal(discord.ui.Modal):
+    """What is wrong, and who sees it: the party thread and the organizers (default), or only the organizers."""
+
     def __init__(self, ctx, party_id):
         super().__init__(title="Request help")
         self.ctx, self.party_id = ctx, party_id
@@ -228,6 +230,12 @@ class HelpModal(discord.ui.Modal):
                                          style=discord.TextStyle.paragraph,
                                          placeholder="e.g. someone is late, you're in the wrong party, someone is being a bad noodle")
         self.add_item(self.note)
+        self.who = discord.ui.Select(min_values=1, max_values=1, options=[
+            discord.SelectOption(label="The party and the organizers", value="public", default=True,
+                                 description="Your party sees the request in the thread."),
+            discord.SelectOption(label="Only the organizers (private)", value="private",
+                                 description="Nothing shows in the thread; only organizers read it.")])
+        self.add_item(discord.ui.Label(text="Who should see it?", component=self.who))
 
     async def on_submit(self, interaction):
         ctx = self.ctx
@@ -235,12 +243,20 @@ class HelpModal(discord.ui.Modal):
         if party is None or party["status"] not in ("confirmed", "done"):
             return await _reply(interaction, "That party is not active.")
         note = (self.note.value or "").strip()
-        ctx.db.set_party_help(self.party_id, interaction.user.id, note, ctx.now())
-        await _reply(interaction, "🚩 Help requested. The helpers and organizers were pinged in the thread.")
-        await refresh_party_message(ctx, self.party_id)
+        private = (self.who.values or ["public"])[0] == "private"
         run = ctx.db.run(party["run_id"])
+        if private:
+            told = await _tell_organizers(ctx, run, party, interaction.user.id, note, private=True)
+            return await _reply(interaction, "🔒 Sent to the organizers only. Your party won't see this request."
+                                if told else "⚠ I couldn't reach the organizers (no reminder channel is set). "
+                                "Please contact an organizer directly.")
+        ctx.db.set_party_help(self.party_id, interaction.user.id, note, ctx.now())
+        await _reply(interaction, "🚩 Help requested. The organizers have been told, and your party can see the "
+                                  "request in the thread.")
+        await refresh_party_message(ctx, self.party_id)
+        told = await _tell_organizers(ctx, run, party, interaction.user.id, note, private=False)
         role = ctx.db.helper_role(run["fight_id"], run["guild_id"])
-        if role is None and run["guild_id"]:
+        if role is None and not told and run["guild_id"]:          # no organizers channel: ping them here as before
             from .services import server_setting
             org = server_setting(ctx, run["guild_id"], "organizer_role_id")
             role = int(org) if org else None
@@ -248,6 +264,30 @@ class HelpModal(discord.ui.Modal):
         await _say_in_thread(ctx, party, f"{ping}🚩 <@{interaction.user.id}> asks for help with "
                                          f"**Party {party['party_index'] + 1}**" + (f": {note}" if note else "."),
                              roles=True)
+
+
+async def _tell_organizers(ctx, run, party, user_id, note, *, private):
+    """Post the help request in the organizers' reminder channel (pinging the organizer role) with a link to the
+    party's thread. Returns False when there is no such channel or Discord refused."""
+    from .confirmations import thread_url
+    from .services import find_channel, server_setting
+    channel = await find_channel(ctx, server_setting(ctx, run["guild_id"], "reminder_channel_id"))
+    if channel is None:
+        return False
+    org = server_setting(ctx, run["guild_id"], "organizer_role_id")
+    url = thread_url(run, ctx.db.party_thread_id(party))
+    start = parse_iso(party["start_utc"])
+    text = (f"{f'<@&{org}> ' if org else ''}{'🔒 **Private** help request' if private else '🚩 Help request'} "
+            f"from <@{user_id}> for **{run['name']} · Party {party['party_index'] + 1}** "
+            f"({discord.utils.format_dt(start, 'f')})" + (f": {note}" if note else ".")
+            + (" The party can't see this." if private else "") + (f"\n{url}" if url else ""))
+    try:
+        await channel.send(text[:1990], allowed_mentions=discord.AllowedMentions(
+            users=False, everyone=False, roles=[discord.Object(id=int(org))] if org else False))
+    except Exception:
+        log.exception("could not tell the organizers about the help request of party %s", party["id"])
+        return False
+    return True
 
 
 async def _say_in_thread(ctx, party, text, roles=False):

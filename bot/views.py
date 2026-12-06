@@ -6,7 +6,7 @@ import discord
 from . import characters as ch
 from .config import ROLES, role_label
 from .db import parse_iso, split_roles
-from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, submit_holdbacks, submit_nobody, submit_reached,
+from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, submit_holdbacks, submit_nobody,
                     time_reason, run_cleanup_days)
 from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
                        profile_text, signup_open, snapshot_note, tick_lines, validate_limits)
@@ -502,8 +502,24 @@ async def open_rating(ctx, interaction, party_id):
     await interaction.response.send_message(view.render(), view=view, ephemeral=True)
 
 
+RATE_TEXT = [
+    "Click **All good** if everything went well and you have no notes.",
+    "Click **I have notes** if there were things to note for future parties.",
+    "",
+    "This feedback should be related to gameplay not the vibes. Was anyone not at the prog point? Did anything hold "
+    "the party back from reaching the prog point? Such as consistent early wipes (players not clean in mechs before "
+    "the prog point), tiredness, IRL distractions or unpreparedness.",
+    "",
+    "These are not speed prog parties so we are only looking to verify that people are meeting the party "
+    "expectations. This info is used specifically to make sure proggers are matched with other proggers at a "
+    "similar prog point. All feedback given is confidential and anonymous unless you identify yourself. Only admin "
+    "and organizers will read what you share.",
+]
+
+
 class RateView(discord.ui.View):
-    """Ephemeral: "Did the party meet your expectations?" One tap for yes, or a form naming who fell short and why."""
+    """Ephemeral: one tap for "All good", or a form ("I have notes") naming who fell short and why, plus how far the
+    party got (dropdown)."""
 
     def __init__(self, ctx, party_id, user_id):
         super().__init__(timeout=900)
@@ -516,15 +532,13 @@ class RateView(discord.ui.View):
         self.clear_items()
         self.add_item(NobodyButton())
         self.add_item(HoldbackButton())
-        self.add_item(ReachedButton(True))
-        self.add_item(ReachedButton(False))
         self.add_item(FurthestSelect(self.ctx, self.party_id, self.user_id))
 
     def confirm_replace(self, n):
         self.clear_items()
         self.add_item(ReplaceReportsButton())
         self.add_item(KeepReportsButton())
-        self.notice = (f"⚠ You already named {n} report(s) for this party. Answering **Yes, it did** removes them. "
+        self.notice = (f"⚠ You already left {n} note(s) for this party. Answering **All good** removes them. "
                        "Replace them?")
 
     async def save_nobody(self, interaction):
@@ -536,10 +550,7 @@ class RateView(discord.ui.View):
 
     def render(self):
         db = self.ctx.db
-        lines = [f"**Did the party meet your expectations?** {self.title}",
-                 "Tap **Yes, it did** if so. Otherwise say who fell short and why: not ready, tired, late, needed more helpers, "
-                 "early wipes. You can name yourself too. Also tell us whether the party reached its target. "
-                 "Only organizers see answers, and never your name."]
+        lines = [f"**{self.title}**", *RATE_TEXT]
         mine = db.holdbacks_by(self.party_id, self.user_id)
         if mine:
             lines.append("Your answer: " + "; ".join(
@@ -567,7 +578,7 @@ class RateView(discord.ui.View):
 
 class NobodyButton(discord.ui.Button):
     def __init__(self):
-        super().__init__(label="Yes, it did", emoji="👍", style=discord.ButtonStyle.success)
+        super().__init__(label="All good", emoji="👍", style=discord.ButtonStyle.success)
 
     async def callback(self, interaction):
         v = self.view
@@ -613,7 +624,7 @@ class FurthestSelect(discord.ui.Select):
             cps = cps[start:start + 25]
         w = ctx.db.wrapup(party_id, user_id)
         mine = w["reached_idx"] if w else None
-        super().__init__(placeholder="How far did the party get? (optional)", row=2, min_values=1, max_values=1,
+        super().__init__(placeholder="How far did the party get? (optional)", row=1, min_values=1, max_values=1,
                          options=[discord.SelectOption(label=checkpoint_label(cps, c["idx"])[:100], value=str(c["idx"]),
                                                        default=c["idx"] == mine) for c in cps])
 
@@ -625,22 +636,9 @@ class FurthestSelect(discord.ui.Select):
         await v.redraw(interaction)
 
 
-class ReachedButton(discord.ui.Button):
-    def __init__(self, reached):
-        super().__init__(label="We reached the target" if reached else "We didn't reach the target",
-                         style=discord.ButtonStyle.secondary, row=1)
-        self.reached = reached
-
-    async def callback(self, interaction):
-        v = self.view
-        ok, why = submit_reached(v.ctx, v.user_id, v.party_id, self.reached)
-        v.notice = "✅ Saved." if ok else f"⚠ {why} Nothing was saved."
-        await v.redraw(interaction)
-
-
 class HoldbackButton(discord.ui.Button):
     def __init__(self):
-        super().__init__(label="Not quite…", style=discord.ButtonStyle.primary)
+        super().__init__(label="I have notes", emoji="📝", style=discord.ButtonStyle.primary)
 
     async def callback(self, interaction):
         v = self.view

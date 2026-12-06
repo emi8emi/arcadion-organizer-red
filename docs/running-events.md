@@ -20,7 +20,7 @@ Nothing is solved automatically: at each cutoff the bot nags the organizers unti
 | 8 | whoever runs the solver | `python ../raid-solver/solve.py exports/<file>.json -o draft.json` (the solver reads `ready_prog` / `max_prog` from `scores`). |
 | 9 | organizer | `/draft import [day]` with `draft.json`. Without `day` the bot finds the day by matching the draft's fingerprint to the exports. It replaces only that day's draft and refuses a stale file or a slot on another day. Nothing is posted to players yet. |
 | 10 | organizer | `/draft approve [day]` marks that day's draft parties `confirmed` and posts them in `parties_channel_id`: one public thread per party (`<event> · <day> <time> · Party <n>`), holding its message (members as mentions with their role, the target checkpoint, helper and "placed below their prog" marks, Discord timestamps). Refused if the day has no draft or is already approved. With no channel configured (or one the bot cannot find) the day is still confirmed and you are told, and players see their party under `/myschedule`. If some posts fail, running it again posts only what is missing. A confirmed day can no longer be replaced by an import. |
-| 11 | players | When a slot ends, the bot (in its once-a-minute loop) posts once in each party's thread its "Rate party N" button ("Did the party meet your expectations?"); a party ended early with its button gets it at once. See [Expectation reports](feedback-and-scoring.md#expectation-reports-did-anyone-hold-the-party-back). |
+| 11 | players | When a slot ends, the bot (in its once-a-minute loop) posts once in each party's thread its "Rate party N" button ("This slot has ended. Please share your feedback on the party's quality…"); a party ended early with its button gets it at once. See [Expectation reports](feedback-and-scoring.md#expectation-reports-did-anyone-hold-the-party-back). |
 | 12 | bot | `thread_cleanup_days` (default 2, per server with `/settings set thread_cleanup_days`, 0 = never) after a party ended (its **Party ended** button, else its slot's end) the bot deletes the party's thread. Ratings close at the same moment. Threads from before per-party threads (one per slot) go once every party of the slot is that old. Without **Manage Threads** the thread stays and the reminder channel is told once. |
 
 Carry-over between days is done by the bot, so the solver is unchanged: each player's `max_per_run` is reduced
@@ -146,9 +146,13 @@ Parties approved before per-party threads existed keep their shared slot thread.
   (`P2 Nails`), never their numbers.
 * **Change notices**: a player taken out of a party is DMed first (with the *Why was I swapped?* button); if their DMs are closed the notice goes to the parties channel instead, and the organizer is told which players that happened to.
 * **Request help**: every party message has a 🚩 *Request help* button (players in the party and organizers). It asks for
-  an optional note, flags the party (🚩 line on the party message, a line in `/run hub`, an urgent issue on the
-  dashboard) and pings the fight's helper role in the thread, or the organizer role when no helper role is set.
-  Pressing it again (now *Help received*) clears the flag. In the slot editor, **Role…** chooses the role a player
+  an optional note and who should see it. **The party and the organizers** (default) flags the party (🚩 line on the
+  party message, a line in `/run hub`, an urgent issue on the dashboard), says so in the thread (pinging the fight's
+  helper role if one is set) and posts the request in the organizers' reminder channel, pinging the organizer role,
+  with a link to the thread. **Only the organizers (private)** posts only that reminder-channel message (marked
+  private); nothing shows in the thread. Without a reminder channel a public request pings the organizer role in the
+  thread as before, and a private one tells the player to contact an organizer. Pressing it again (now *Help
+  received*) clears the flag. In the slot editor, **Role…** chooses the role a player
   sits for the next swap or add (automatic by default).
 * **Helpers in parties**: the slot editor marks seated helpers (⭐) and players who need support (🆘 and the number),
   and the hub and editor warn when a player who needs support has fewer helpers or higher-prog players in their

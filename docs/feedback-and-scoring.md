@@ -20,11 +20,12 @@ the database for pair-compatibility work later, but nobody is asked for them and
 * **Who can answer:** players in the same confirmed party of a slot that has ended, until the party's thread is
   deleted (`thread_cleanup_days` after the end, default 2, or earlier with `/debug cleanup`), or within `vote_window_hours` after the end when threads
   are kept (`thread_cleanup_days` 0). Press "Rate party N" in the party's thread (the button id is unchanged), or use `/rate` if that message is lost.
-* **How:** an ephemeral message "Did the party meet your expectations?" with **Yes, it did** (one tap) and **Not quite…**, a form: who (any member, yourself included), why (not ready / didn't know the fight, tired or not focused,
+* **How:** an ephemeral message (wording in `bot/views.py` `RATE_TEXT`: gameplay, not the vibes; confidential) with
+  **All good** (one tap) and **I have notes**, a form: who (any member, yourself included), why (not ready / didn't know the fight, tired or not focused,
   late, left early or no-show, needed more helpers, caused a lot of early wipes, something else) and optional details.
-  Naming a player again replaces your earlier report on them; one reason per submit. "No" removes your reports for the party.
-* **Party result:** the same message has **We reached the target** / **We didn't reach the target**, saved apart from the
-  held-back answer (migration 0015). The dashboard's party page shows the counts. Later FFLogs will record the real result.
+  Naming a player again replaces your earlier report on them; one reason per submit. **All good** removes your reports for the party (after asking).
+* **Party result:** derived from the dropdown below (the furthest point at or past the party's target = reached),
+  saved apart from the held-back answer (migration 0015). The dashboard's party page shows the counts.
 * **Progress when FFLogs can't say (migration 0016):** the same message has an optional dropdown, "How far did the party
   get?" (the fight's checkpoints; with more than 25, the 25 around the target). The party's value is the **most common
   answer** (a tie goes to the lower checkpoint). It is labelled **mixed** (answers differ, not trusted), **single**

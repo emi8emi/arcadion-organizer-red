@@ -249,7 +249,7 @@ def test_each_party_gets_its_rate_button_in_its_own_thread(ctx, make_run, clock)
         msg = chan.threads[int(p["thread_id"])].sent[-1]
         assert isinstance(msg["view"], RatePromptView)
         assert [c.item.custom_id for c in msg["view"].children] == [f"rate:{p['id']}"]
-        assert f"Party {p['party_index'] + 1} has ended" in msg["content"]
+        assert "Please share your feedback" in msg["content"]
     assert run_async(post_rating_prompts(ctx)) == 0
 
 

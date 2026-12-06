@@ -4,7 +4,7 @@ from datetime import timedelta
 from bot import handlers, hub, scores
 from bot.holdbacks import ReviewView
 from bot.views import HoldbackModal, open_rating
-from bot.votes import (holdback_counts, holdback_penalties, submit_holdbacks, submit_nobody, submit_reached, support_suggestions,
+from bot.votes import (holdback_counts, holdback_penalties, submit_holdbacks, submit_nobody, support_suggestions,
                        votes_for_export)
 from conftest import NOW, organizer, player, run_async
 from test_votes import ENDED, at, two_parties
@@ -55,7 +55,7 @@ def test_the_prompt_view_and_modal(ctx, make_run, clock):
         it = player(1)
         await open_rating(ctx, it, pa)
         view = it.response.sent[0]["view"]
-        assert "Did the party meet your expectations?" in it.text
+        assert "Click **All good** if everything went well" in it.text
         yes = player(1)
         await view.children[1].callback(yes)
         [modal] = yes.response.modals
@@ -79,7 +79,7 @@ def test_the_prompt_view_and_modal(ctx, make_run, clock):
         sure = player(1)
         await view.children[0].callback(sure)
         assert "✅ Saved: the party met your expectations" in sure.response.edits[-1]["content"]
-        assert [c.label for c in view.children if hasattr(c, "label")][:2] == ["Yes, it did", "Not quite…"]
+        assert [c.label for c in view.children if hasattr(c, "label")][:2] == ["All good", "I have notes"]
         first = player(3)                                                         # no reports yet: saved straight away
         await open_rating(ctx, first, pa)
         v3 = first.response.sent[0]["view"]
@@ -184,31 +184,35 @@ def test_the_hub_suggests_a_support_flag_after_enough_reports(ctx, make_run, clo
 
 
 def test_the_target_question_is_saved_apart_from_the_held_back_answer(ctx, make_run, clock):
-    from bot.dashboard import detail_text
+    """'Did we reach the target?' comes from the dropdown (furthest point >= the party's target)."""
+    from bot.views import FurthestSelect
+    from bot.votes import submit_furthest
     run, pa, _ = two_parties(ctx, make_run)
+    ctx.db.conn.execute("UPDATE parties SET target_idx = 3 WHERE id = ?", (pa,))
+    ctx.db.conn.commit()
     at(clock, ENDED)
 
-    async def scenario():
-        it = player(1)
+    async def pick(uid, idx):
+        it = player(uid)
         await open_rating(ctx, it, pa)
-        view = it.response.sent[0]["view"]
-        labels = [c.label for c in view.children if hasattr(c, "label")]
-        assert labels == ["Yes, it did", "Not quite…", "We reached the target", "We didn't reach the target"]
-        yes = player(1)
-        await view.children[2].callback(yes)
-        assert "✅ Saved." in yes.response.edits[-1]["content"] and "Reached the target: yes" in yes.response.edits[-1]["content"]
+        select = next(c for c in it.response.sent[0]["view"].children if isinstance(c, FurthestSelect))
+        select._values = [str(idx)]
+        done = player(uid)
+        await select.callback(done)
+        return done.response.edits[-1]["content"]
+
+    async def scenario():
+        text = await pick(1, 4)
+        assert "✅ Saved." in text and "Reached the target: yes" in text
         assert ctx.db.wrapup(pa, 1)["nobody"] is None                          # the other question is still open
-        await view.children[3].callback(player(1))                             # changing the answer replaces it
-        await view.children[1].callback(player(1))
-        other = player(3)
-        await open_rating(ctx, other, pa)
-        await other.response.sent[0]["view"].children[2].callback(player(3))
+        assert "Reached the target: no" in await pick(1, 2)                    # changing the answer replaces it
+        await pick(3, 5)
     run_async(scenario())
     assert ctx.db.reached_counts(pa) == (1, 1)
     send(ctx, 1, pa, [2], "tired")                                             # a held-back answer keeps the target one
     assert ctx.db.wrapup(pa, 1)["reached_target"] is False and ctx.db.wrapup(pa, 1)["nobody"] is False
     at(clock, "2026-11-20T00:00")
-    assert submit_reached(ctx, 1, pa, True)[0] is False
+    assert submit_furthest(ctx, 1, pa, 4)[0] is False
 
 
 def test_the_review_can_flag_a_player_for_support_after_the_organizer_decides(ctx, make_run, clock):
