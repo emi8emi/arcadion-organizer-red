@@ -23,8 +23,8 @@ ACTIONS = {
     "swap": "Swap a player for someone else",
     "move": "Move a player to another party",
     "trade": "Trade two players between parties",
-    "remove": "Take a player out (leaves the party short)",
-    "add": "Add a player to a short party",
+    "remove": "Remove a player",
+    "add": "Add a player",
     "role": "Change a player's role",
     "pf_add": "Fill a seat from Party Finder",
     "pf_remove": "Free a Party Finder seat",
@@ -458,7 +458,7 @@ class SlotEditView(discord.ui.View):
         if self.notice:
             lines.append(self.notice)
         if self.action in NEEDS_REASON or self.action == "delete_party":
-            lines.append("Players taken out are told in the parties channel and can read the reason, so keep it polite.")
+            lines.append("Removed or swapped players are warned and can read the reason, so keep it polite.")
         return "\n".join(lines)
 
     def render_parts(self):
@@ -549,7 +549,7 @@ class SlotEditView(discord.ui.View):
         pid = ctx.db.create_manual_party(self.slot_id, interaction.user.id, ctx.now(), target_idx)
         party = ctx.db.party(pid)
         run = ctx.db.run(party["run_id"])
-        note = f"✅ Created party {party['party_index'] + 1}. Fill it with Add a player to a short party."
+        note = f"✅ Created party {party['party_index'] + 1}. Fill it with Add a player."
         channel_id = server_setting(ctx, self.guild_id, "parties_channel_id")
         channel = await find_channel(ctx, channel_id) if channel_id else None
         if channel is None:
