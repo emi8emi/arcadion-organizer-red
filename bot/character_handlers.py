@@ -8,65 +8,65 @@ def _instructions(name, world, token):
     return (f"To prove **{name} @ {world}** is yours:\n"
             "1. On Lodestone, open your character and choose Edit Profile, then Character Profile.\n"
             f"2. Put this code anywhere in the text: `{token}`\n"
-            "3. Save, make sure the profile is public, then run /character verify within an hour. "
+            "3. Save, make sure the profile is public, then verify within an hour. "
             "You can delete the code afterwards.")
 
 
-async def character_add(ctx, interaction, name, world):
-    """Start a claim. Nothing is stored as a character until /character verify succeeds."""
+def add_claim(ctx, user, name, world):
+    """Start a claim. Nothing is stored as a character until it is verified. Returns the text to show."""
     try:
         name, world = ch.parse_character(name, world)
     except ValueError as e:
-        return await say(interaction, str(e))
-    uid, db = interaction.user.id, ctx.db
-    db.upsert_player(uid, interaction.user.display_name, now=ctx.now())
+        return str(e)
+    uid, db = user.id, ctx.db
+    db.upsert_player(uid, user.display_name, now=ctx.now())
     if ch.owns(db, uid, name, world):
-        return await say(interaction, f"**{name} @ {world}** is already one of your verified characters.")
+        return f"**{name} @ {world}** is already one of your verified characters."
     if len(ch.list_characters(db, uid)) >= ch.MAX_CHARACTERS:
-        return await say(interaction, f"You can have up to {ch.MAX_CHARACTERS} characters. Remove one first.")
+        return f"You can have up to {ch.MAX_CHARACTERS} characters. Remove one first."
     replaced = ch.get_claim(db, uid)
     token = ch.start_claim(db, uid, name, world, ctx.now())
     text = _instructions(name, world, token)
     if replaced and (replaced["name"], replaced["world"]) != (name, world):
         text = f"Your pending check for {replaced['name']} @ {replaced['world']} was replaced.\n" + text
-    await say(interaction, text)
+    return text
 
 
-async def character_verify(ctx, interaction):
-    uid, db = interaction.user.id, ctx.db
+async def verify_claim(ctx, user, before_lookup):
+    """Check the pending claim on Lodestone. `before_lookup` is awaited just before the (slow) lookup, so the
+    caller can answer Discord first. Returns the text to show."""
+    uid, db = user.id, ctx.db
     claim = ch.get_claim(db, uid)
     if claim is None:
-        return await say(interaction, "Nothing to verify. Start with /character add name world.")
+        return "Nothing to verify. Add a character first."
     if ctx.lodestone is None:
-        return await say(interaction, "Lodestone checks are not set up on this bot.")
+        return "Lodestone checks are not set up on this bot."
 
     now = ctx.now()
     if not ch.claim_fresh(claim, now):
         token = ch.renew_claim(db, uid, now)
-        return await say(interaction, "Your code expired, here is a new one.\n"
-                         + _instructions(claim["name"], claim["world"], token))
+        return "Your code expired, here is a new one.\n" + _instructions(claim["name"], claim["world"], token)
     wait = ch.cooldown_left(claim, now)
     if wait:
-        return await say(interaction, f"Please wait {wait} seconds before checking again.")
+        return f"Please wait {wait} seconds before checking again."
     ch.touch_claim(db, uid, now)
 
     token = claim["token"]
-    await interaction.response.defer(ephemeral=True)
+    await before_lookup()
     try:
         profile = await ctx.lodestone.fetch_profile(claim["name"], claim["world"])
     except CharacterNotFound:
-        return await say(interaction, f"Lodestone has no character called {claim['name']} on {claim['world']}. "
-                                      "Check the spelling, and that the character is allowed to show up in "
-                                      "Lodestone searches. Use /character add to try another name.")
+        return (f"Lodestone has no character called {claim['name']} on {claim['world']}. Check the spelling, and "
+                "that the character is allowed to show up in Lodestone searches, then add it again.")
     except LodestoneError as e:
-        return await say(interaction, f"{e} Your code `{token}` is still valid, try again in a bit.")
+        return f"{e} Your code `{token}` is still valid, try again in a bit."
 
     now_claim = ch.get_claim(db, uid)                  # the claim may have been replaced while we waited
     if now_claim is None or now_claim["token"] != token:
-        return await say(interaction, "Your pending check changed while I was looking. Run /character verify again.")
+        return "Your pending check changed while I was looking. Verify again."
     if token.lower() not in profile.intro.lower():
-        return await say(interaction, f"I found {profile.name}, but not your code `{token}` in the Character "
-                                      "Profile. Save the profile and try again (Lodestone can take a minute).")
+        return (f"I found {profile.name}, but not your code `{token}` in the Character Profile. Save the profile "
+                "and try again (Lodestone can take a minute).")
     char, displaced = ch.complete_claim(db, uid, profile, now)
     char, _ = await ch.refresh(db, getattr(ctx, "fflogs", None), char, now)
     from .prog_queue import enqueue_registration
@@ -76,7 +76,25 @@ async def character_verify(ctx, interaction):
         text += " Someone else had verified this character before; their link was removed."
     if getattr(ctx, "fflogs", None) is not None and not char["fflogs_id"]:
         text += " FFLogs does not know this character yet; it will be linked once it has logs."
-    await say(interaction, text)
+    return text
+
+
+def remove_character(ctx, user, character_id):
+    char = ch.get_character(ctx.db, user.id, character_id)
+    if char is None:
+        return "You have no such character."
+    ch.delete_character(ctx.db, user.id, character_id, now=ctx.now())
+    return f"Removed **{ch.label(char)}**."
+
+
+async def character_add(ctx, interaction, name, world):
+    await say(interaction, add_claim(ctx, interaction.user, name, world))
+
+
+async def character_verify(ctx, interaction):
+    async def defer():
+        await interaction.response.defer(ephemeral=True)
+    await say(interaction, await verify_claim(ctx, interaction.user, defer))
 
 
 async def character_list(ctx, interaction):
@@ -85,11 +103,7 @@ async def character_list(ctx, interaction):
 
 async def character_remove(ctx, interaction, character_id):
     """`character_id` is the row id the command's autocomplete (character_choices) provides."""
-    char = ch.get_character(ctx.db, interaction.user.id, character_id)
-    if char is None:
-        return await say(interaction, "You have no such character.")
-    ch.delete_character(ctx.db, interaction.user.id, character_id, now=ctx.now())
-    await say(interaction, f"Removed **{ch.label(char)}**.")
+    await say(interaction, remove_character(ctx, interaction.user, character_id))
 
 
 def character_choices(ctx, discord_id):
