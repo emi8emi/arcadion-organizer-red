@@ -58,8 +58,14 @@ class App:
             doc = {**raw, "points": raw.get("points") or []}
         summary = [{k: p.get(k) for k in ("key", "kill", "lastPhase", "fightPercentage", "duration", "url", "label",
                                           "encounterID")} | {"phases": p.get("phases") or []} for p in self.ordered()]
+        seen = {}
+        for p in self.pulls.values():
+            for sr in p.get("hp") or []:
+                if not sr.get("add"):
+                    seen[sr["name"]] = seen.get(sr["name"], 0) + 1
         return {"short": self.short, "doc": doc, "display_name": raw.get("display_name") or "",
                 "encounters": [e for e, _ in logs.targets_of(raw)], "pulls": summary,
+                "enemies": sorted(seen, key=lambda n: (-seen[n], n)),
                 "budget": self.budget.as_dict(), "job": dict(self.job)}
 
     def evaluate(self, q, body):

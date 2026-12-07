@@ -70,6 +70,7 @@ def test_state_lists_cached_pulls_and_budget(app):
     assert [p["key"] for p in body["pulls"]] == ["A#1", "B#2"]
     assert body["budget"]["limit"] == 600 and body["doc"]["points"][0]["name"] == "Fresh"
     assert body["encounters"] == [1074, 1061, 1048, 1042]
+    assert body["enemies"] == ["Titan"]
 
 
 def test_evaluate_reports_errors_for_invalid_points(app):
@@ -148,8 +149,7 @@ def test_unknown_path_is_404(app):
     assert call(app, "/api/nothing")[0] == 404
 
 
-@pytest.mark.xfail(strict=True, reason="page.html arrives in the next step")
 def test_page_only_calls_endpoints_the_server_has():
     page = (ROOT / "tools" / "progpoint_editor" / "page.html").read_text(encoding="utf-8")
-    used = set(re.findall(r"/api/([a-z]+)", page))
+    used = set(re.findall(r"""\bapi\(["']([a-z]+)""", page))
     assert used and used <= set(server.ROUTES)
