@@ -197,6 +197,32 @@ every party in the draft matches the signups (known slot and players, ticked slo
   The bot uses it to turn "OK with N checkpoints lower" into the solver's distance units.
 * Fights and their checkpoints come from `prog_points/<SHORT>.json` (the files the prog point editor writes), not from SQL. On every start the bot creates the fight if it is new and, when a file changed, replaces its checkpoints and moves stored numbers (players' prog, signup snapshots, party targets, scorer results) to the new numbering by phase and name. Every fight gets a final `Clear` point (a kill) automatically. An optional `display_name` in the file is the name players see.
 
+## Prog point editor
+
+`prog_points/<SHORT>.json` files are made with a local editor:
+
+```bash
+uv run python -m tools.progpoint_editor UWU      # opens http://127.0.0.1:<port>/ in the browser
+```
+
+* **Logs:** find public pulls of the fight (clears, wipes, "ended in phase N", at most N per report) or paste a
+  report link. Pulls are downloaded once (casts, every enemy's HP, enemy buffs/debuffs, deaths) into
+  `.cache/progpoint-editor/<SHORT>/`.
+* **Casts / Auras:** every enemy cast and every enemy buff/debuff across the cached pulls, sorted by how differently
+  it shows up in two groups (clears vs wipes, or "split by point #k": did that point fire). Each occurrence shows its
+  time since the phase start and how much it varies; clicking it makes a condition.
+* **Grid / Timeline:** when each point fired in each pull (with an enemy's HP at that moment), and one pull's
+  timeline (click a cast, an enemy's HP line, the time axis or a phase line to make a condition).
+* Every point shows in how many clears and wipes it fires. Scoring is `bot/progpoints.py` itself, so the editor
+  and the bot always agree. **Save** validates, keeps the `fflogs` block and other keys, renumbers `idx` and keeps a
+  backup in the cache folder. The bot picks the file up on its next start.
+* It uses the bot's FFLogs client (`FFLOGS_CLIENT_ID` / `FFLOGS_CLIENT_SECRET` in `.env`) and keeps to 600 points an
+  hour (`--budget N`), stopping when FFLogs reports 75% of the client's hourly limit spent so the bot keeps the rest.
+  `--ignore-bot-budget` drops both limits. Searching costs about 26 points per page of 25 reports.
+
+Conditions: `cast`, `hp` (an enemy's HP at or below x%), `buff` (an aura put on or taken off an enemy, e.g. Titan's
+"Woken"), `phase`, `time`, `kill`; a point fires when all (or any) of its conditions did. See `bot/progpoints.py`.
+
 ## Layout
 
 ```
@@ -230,6 +256,7 @@ dashboard/
   server/tests/            tests for the migration runner
   web/                     SvelteKit app (login page and run list so far)
 prog_points/               prog point files, one per fight
+tools/progpoint_editor/    the prog point editor (python -m tools.progpoint_editor UWU)
 docs/                      running events, event spec (+ JSON schema), feedback and scoring
 tests/                     pytest suite for the bot
 dashboard/server/docker-compose.yml   local PostgreSQL for development and tests

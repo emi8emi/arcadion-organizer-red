@@ -18,6 +18,7 @@ uv run pytest tests/test_grid.py::test_name -q -n0   # one test (-n0: no worker 
 uv run python -m bot                                 # run the bot (needs .env: DISCORD_TOKEN, DATABASE_URL, GUILD_ID)
 (cd dashboard/server && uv run python -m app.migrate)   # apply schema migrations (bot refuses to start otherwise)
 uv run python -m bot.seed --run "test1"              # 7 fake players to fill a party; --remove deletes them
+uv run python -m tools.progpoint_editor UWU          # local editor for prog_points/UWU.json (finds and caches FFLogs pulls)
 docker compose up -d --build                         # bot + db + migrate; test stack: -p arcadion-test --env-file .env.test
 ```
 
@@ -53,6 +54,10 @@ need `../raid-solver` (private repo `arcadion-solver`) and are skipped without i
 - **Background work:** `reminder_loop` (every minute: snapshots at day cutoffs, auto-end parties, rating prompts,
   confirmation reminders, scheduled openings, FFLogs health, prog map refresh/purge, export reminders; each step
   isolated in try/except) and a separate `prog_loop` running queued FFLogs jobs (`prog_queue.py`, `prog_map.py`).
+- **Prog point conditions** (`bot/progpoints.py`): `cast`, `hp` (per enemy), `buff` (enemy auras), `phase`, `time`,
+  `kill`. `progpoints.py`, `prog_scorer.py` and `fflogs_api.py` began as copies from a separate tool but are the bot's
+  own now; the editor (`tools/progpoint_editor/`) scores through them, so there is no second copy to keep in sync.
+  The scorer downloads HP (`includeResources`) and auras only for fights whose file uses `hp` / `buff`.
 - **FFLogs prog map:** fights to map are prog point files with an `fflogs` block (all encounter ids per expansion,
   zone, difficulty, `part` for split fights). Progress is keyed by Lodestone id and read through currently linked
   characters. Measure FFLogs costs with `rateLimitData.currentRequest` (`prog_map.CostMeter`); `recentReports` stops at

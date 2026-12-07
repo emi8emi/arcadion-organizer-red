@@ -15,6 +15,9 @@ Condition types (times are seconds from pull start):
   phase  {id}                      the pull entered that phase
   time   {gte, since_phase?}       the pull lasted at least gte seconds (from pull start or a phase start)
   kill   {}                        the pull was a kill (reached at the end of the pull)
+  buff   {aura | aid, target?, kind: "apply"|"remove" (default apply), nth (default 1), phase?}
+         an aura (buff or debuff) put on / taken off an enemy, counted like casts; e.g. Titan's "Woken".
+         Pulls carry these as `auras`; auras that players put on enemies (DoTs, raid debuffs) are not in it.
 
 A point with mode "all" (default) is reached when every condition fired; "any" when at least one did.
 `idx` matches checkpoints(fight_id, idx, phase, name) / players.prog_index in the bot schema.
@@ -30,8 +33,7 @@ point in at least `min` of their most recent `of` pulls (default 3 of 5). Per-ta
     "tag_rules": {"cleanup": {"min": 4, "of": 6}}
 Tags and rules are metadata: changing them does not invalidate stored scores.
 
-The editor page (progpoints_editor.html) carries a JS port of condition_time/point_time; tests keep the
-two in lockstep.
+The prog point editor (tools/progpoint_editor) scores through this module on its server; it has no copy of it.
 """
 import hashlib
 import json
@@ -40,6 +42,7 @@ from pathlib import Path
 
 VERSION = 1
 KINDS = ("cast", "begincast")
+AURA_KINDS = ("apply", "remove")
 MODES = ("all", "any")
 
 
@@ -81,6 +84,17 @@ def normalize_condition(c):
         return {"type": "time", "gte": float(c["gte"]), "since_phase": None if since is None else int(since)}
     if t == "kill":
         return {"type": "kill"}
+    if t == "buff":
+        if not c.get("aura") and c.get("aid") is None:
+            raise ProgPointError("A buff condition needs 'aura' or 'aid'.")
+        kind = c.get("kind", "apply")
+        if kind not in AURA_KINDS:
+            raise ProgPointError(f"Buff kind must be one of {AURA_KINDS}, not {kind!r}.")
+        nth = int(c.get("nth", 1))
+        if nth < 1:
+            raise ProgPointError("Buff 'nth' must be >= 1.")
+        return {"type": "buff", "aura": c.get("aura") or None, "aid": c.get("aid"), "target": c.get("target") or None,
+                "kind": kind, "nth": nth, "phase": None if c.get("phase") is None else int(c["phase"])}
     raise ProgPointError(f"Unknown condition type {t!r}.")
 
 
@@ -174,8 +188,9 @@ def needs(doc):
     """Which data a scoring run has to download: {'casts','hp','phases'} booleans."""
     types = {c["type"] for p in doc["points"] for c in p["conditions"]}
     scoped = any(c.get("since_phase") is not None or c.get("phase") is not None
-                 for p in doc["points"] for c in p["conditions"] if c["type"] in ("time", "cast"))
-    return {"casts": "cast" in types, "hp": "hp" in types, "phases": "phase" in types or scoped}
+                 for p in doc["points"] for c in p["conditions"] if c["type"] in ("time", "cast", "buff"))
+    return {"casts": "cast" in types, "hp": "hp" in types, "phases": "phase" in types or scoped,
+            "auras": "buff" in types}
 
 
 def _norm(s):
@@ -193,30 +208,39 @@ def phase_windows(pull, pid):
     return [(p["t"], ph[i + 1]["t"] if i + 1 < len(ph) else float("inf")) for i, p in enumerate(ph) if p["id"] == pid]
 
 
+def _nth_event(events, cond, pull, kind_key, kind, name_key, name, who_key, who):
+    """Time of the nth event (a cast or an aura) matching the condition, counted inside its phase if it has one."""
+    wins = phase_windows(pull, cond["phase"]) if cond.get("phase") is not None else None
+    if wins is not None and not wins:
+        return None
+    n = 0
+    for e in sorted(events or [], key=lambda e: e["t"]):
+        if e.get(kind_key) != kind:
+            continue
+        if wins is not None and not any(a <= e["t"] < b for a, b in wins):
+            continue
+        if cond.get("aid") is not None:
+            if e.get("aid") != cond["aid"]:
+                continue
+        elif _norm(e.get(name_key)) != _norm(name):
+            continue
+        if who and _norm(e.get(who_key)) != _norm(who):
+            continue
+        n += 1
+        if n == cond.get("nth", 1):
+            return e["t"]
+    return None
+
+
 def condition_time(cond, pull):
     """Time (s) the condition first held in this pull, or None."""
     t = cond["type"]
     if t == "cast":
-        n = 0
-        wins = phase_windows(pull, cond["phase"]) if cond.get("phase") is not None else None
-        if wins is not None and not wins:
-            return None
-        for c in sorted(pull.get("casts") or [], key=lambda c: c["t"]):
-            if c["type"] != cond.get("kind", "cast"):
-                continue
-            if wins is not None and not any(a <= c["t"] < b for a, b in wins):
-                continue
-            if cond.get("aid") is not None:
-                if c.get("aid") != cond["aid"]:
-                    continue
-            elif _norm(c["ability"]) != _norm(cond.get("ability")):
-                continue
-            if cond.get("source") and _norm(c["src"]) != _norm(cond["source"]):
-                continue
-            n += 1
-            if n == cond.get("nth", 1):
-                return c["t"]
-        return None
+        return _nth_event(pull.get("casts"), cond, pull, "type", cond.get("kind", "cast"),
+                          "ability", cond.get("ability"), "src", cond.get("source"))
+    if t == "buff":
+        return _nth_event(pull.get("auras"), cond, pull, "kind", cond.get("kind", "apply"),
+                          "aura", cond.get("aura"), "target", cond.get("target"))
     if t == "hp":
         if cond.get("enemy"):
             series = next((s for s in pull.get("hp") or [] if _norm(s["name"]) == _norm(cond["enemy"])), None)
@@ -260,10 +284,3 @@ def evaluate(doc, pull):
         if t is not None:
             reached.append({"idx": p["idx"], "phase": p["phase"], "name": p["name"], "t": t})
     return {"reached": reached, "highest": max(reached, key=lambda r: r["idx"]) if reached else None}
-
-
-def render_editor(clears, points=None):
-    """Embed the clears (list of pull dicts) and optional existing points into the editor page."""
-    html = (Path(__file__).with_name("progpoints_editor.html")).read_text(encoding="utf-8")
-    data = {"__CLEARS__": clears, "__POINTS__": points or {"version": VERSION, "encounter": "", "points": []}}
-    return re.sub(r"__(CLEARS|POINTS)__", lambda m: json.dumps(data[m.group(0)]).replace("</", "<\\/"), html)

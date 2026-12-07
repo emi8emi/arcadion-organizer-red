@@ -34,7 +34,7 @@ except ImportError:                                   # flat folder / script
     from fflogs_api import FFLogsError, build_fight
 
 STATE_VERSION = 1
-ALL = {"casts": True, "hp": True, "phases": True}
+ALL = {"casts": True, "hp": True, "phases": True, "auras": True}
 
 PHASE_QUERY = """
 query ($code: String!, $fights: [Int]) {
@@ -102,8 +102,9 @@ def fetch_phases(client, code, fight):
 
 
 def build_pull(client, code, meta, fight, need=ALL, label=None, phases=None, windows=None):
-    """Download one pull as the dict progpoints.evaluate() reads: casts, hp series, phases, duration."""
-    d = build_fight(client, code, meta, fight, need_casts=need["casts"], need_hp=need["hp"], windows=windows)
+    """Download one pull as the dict progpoints.evaluate() reads: casts, hp series, auras, phases, duration."""
+    d = build_fight(client, code, meta, fight, need_casts=need["casts"], need_hp=need["hp"], windows=windows,
+                    need_auras=need.get("auras", False))
     d["phases"] = phases if phases is not None else (fetch_phases(client, code, fight) if need["phases"] else [])
     d["label"] = label or f"{code} #{fight['id']}"
     return d

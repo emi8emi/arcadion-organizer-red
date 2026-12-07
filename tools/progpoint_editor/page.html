@@ -1,0 +1,599 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prog point editor</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:13px system-ui,sans-serif;background:#15171c;color:#e6e6e6;display:flex;flex-direction:column;height:100vh}
+input,select,button,textarea{font:inherit;color:inherit;background:#1f222a;border:1px solid #444;border-radius:4px;padding:3px 6px}
+#tl-pull option.hit,#tl-pull.hit{color:#81c784}
+#tl-pull option.miss,#tl-pull.miss{color:#777}
+button{cursor:pointer}button:hover:not(:disabled){background:#2a2f3a}button:disabled{opacity:.4;cursor:default}
+button.primary{border-color:#4fc3f7}
+input[type=number]{width:70px}
+a{color:#4fc3f7}
+#bar{padding:8px 12px;border-bottom:1px solid #333;display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+#banner{background:#5c2b18;color:#ffd7c2;padding:6px 12px;display:none}
+#restore{background:#22324a;padding:6px 12px;display:none}
+#wrap{flex:1;display:flex;min-height:0}
+#side{flex:none;width:440px;border-right:1px solid #333;overflow-y:auto;padding:10px}
+#newcond{position:sticky;top:-10px;z-index:2;background:#15171c;margin:-10px -10px 0;padding:2px 10px 8px;border-bottom:1px solid #333;box-shadow:0 6px 8px -6px #000}
+#main{flex:1;display:flex;flex-direction:column;min-width:0}
+#tabs{display:flex;gap:2px;padding:6px 10px 0;border-bottom:1px solid #333}
+#tabs button{border-radius:6px 6px 0 0;border-bottom:none}
+#tabs button.on{background:#2a3a55;border-color:#4fc3f7}
+.tab{flex:1;overflow:auto;padding:10px;display:none;min-height:0}
+.tab.on{display:block}
+#t-timeline.on{display:flex;flex-direction:column;padding:0}
+h3{margin:12px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;opacity:.7}
+.card{border:1px solid #333;border-radius:6px;padding:8px;margin-bottom:8px;background:#1a1d24}
+.card.sel{border-color:#4fc3f7}.card.pend{border-color:#ffb74d}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:3px 0}
+.row label{opacity:.7}
+.cond{border-left:3px solid #555;padding-left:6px;margin:4px 0}
+.cov{font:11px ui-monospace,monospace;opacity:.9}.bad{color:#e57373}.warn{color:#ffb74d}.good{color:#81c784}
+.muted{opacity:.6}
+.chip{background:#2a3a55;border-radius:10px;padding:1px 4px 1px 8px;display:inline-block;margin:1px}
+.chip a{cursor:pointer;opacity:.7;padding:0 3px}
+.occ{background:#232838;border:1px solid #3a4152;border-radius:10px;padding:1px 7px;margin:1px;display:inline-block;cursor:pointer;font:11px ui-monospace,monospace}
+.occ:hover{border-color:#ffb74d}
+.phase{margin:10px 0 2px;color:#9ecbff;font-weight:600}
+table{border-collapse:collapse;width:100%}
+th,td{padding:3px 6px;border-bottom:1px solid #262a33;text-align:left;vertical-align:top;white-space:nowrap}
+th{position:sticky;top:0;background:#1a1d24;z-index:1;cursor:default}
+tr.click:hover td{background:#1f2430;cursor:pointer}
+.bars{display:flex;gap:8px}.bar{width:90px}
+.bar i{display:block;height:5px;background:#4fc3f7;border-radius:3px}.bar.g1 i{background:#ffb74d}
+.cell{font:11px ui-monospace,monospace;cursor:pointer}.cell.hit{color:#81c784}.cell.miss{color:#444}
+#tlhead{padding:6px 10px;border-bottom:1px solid #333;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+#readout{padding:4px 10px;font:12px/16px ui-monospace,monospace;white-space:pre;height:57px;overflow:hidden;flex:none;border-bottom:1px solid #333}
+#tlscroll{flex:1;overflow:auto;position:relative}
+#tlinner{position:relative}
+#cv,#ov{position:absolute;top:0;left:0}
+#ov{pointer-events:none}
+.prog{height:6px;background:#2a2e38;border-radius:3px;width:200px;display:inline-block;vertical-align:middle}
+.prog i{display:block;height:6px;background:#81c784;border-radius:3px}
+</style></head><body>
+<div id="bar">
+  <b id="title">Prog points</b>
+  <button id="save" class="primary">Save</button><span id="dirty" class="warn"></span>
+  <span id="msg" class="muted"></span>
+  <span style="flex:1"></span>
+  <span id="budget" class="muted"></span>
+</div>
+<div id="banner">⚠ --ignore-bot-budget is on: the editor may use up the FFLogs points the bot needs this hour.</div>
+<div id="restore">This fight has unsaved changes from an earlier session. <button id="dorestore">Restore them</button> <button id="norestore">Discard</button></div>
+<div id="wrap">
+  <div id="side">
+    <div id="newcond">
+    <h3>New condition</h3>
+    <div id="builder" class="card muted">Pick a cast or aura in the Casts / Auras tabs, or click the timeline (a cast, an enemy's HP line, the time axis or a phase line).</div>
+    <div class="row"><button id="addkill">＋ kill condition</button></div>
+    </div>
+    <h3>Prog points <span id="count" class="muted"></span></h3>
+    <div class="row"><label>HP of</label><select id="enemy"></select><label>groups</label><select id="by"></select></div>
+    <div id="plist"></div>
+    <h3 id="tagrules-h" hidden>Tag rules <span class="muted">(blank = 3 of 5)</span></h3>
+    <div id="tagrules"></div>
+  </div>
+  <div id="main">
+    <div id="tabs"></div>
+    <div id="t-logs" class="tab">
+      <h3>Find public pulls</h3>
+      <div class="row">
+        <select id="f-kind"><option value="both">clears and wipes</option><option value="kills">clears</option><option value="wipes">wipes</option></select>
+        <label>ended in</label><select id="f-ended"></select>
+        <label>per report</label><input id="f-per" type="number" value="2" min="1">
+        <label>min s</label><input id="f-min" type="number" value="0" min="0">
+        <label>how many</label><input id="f-want" type="number" value="20" min="1">
+        <label>pages</label><input id="f-pages" type="number" value="4" min="1" title="a page is 25 reports and costs ~26 FFLogs points">
+        <button id="find">Find</button>
+      </div>
+      <div id="found"></div>
+      <div class="row"><input id="url" type="text" size="60" placeholder="or paste a report link (…/reports/CODE#fight=9, or the whole report)"><button id="addurl">Download</button></div>
+      <div class="row" id="job"></div>
+      <h3>Cached pulls <span id="pcount" class="muted"></span></h3>
+      <div class="row"><button id="drop">Drop selected</button></div>
+      <div id="cached"></div>
+    </div>
+    <div id="t-casts" class="tab"><div class="row"><select id="c-phase" class="phasesel"></select><input id="c-text" type="text" size="24" placeholder="filter ability / source"><span class="muted">sorted by how differently each cast shows up in the two groups</span></div><div id="casts"></div></div>
+    <div id="t-auras" class="tab"><div class="row"><select id="a-phase" class="phasesel"></select><input id="a-text" type="text" size="24" placeholder="filter aura / target"><span class="muted">buffs and debuffs on enemies (not the ones players put there)</span></div><div id="auras"></div></div>
+    <div id="t-grid" class="tab"><div id="grid"></div></div>
+    <div id="t-timeline" class="tab">
+      <div id="tlhead"><label>pull <input id="tl-pfilter" type="text" size="12" placeholder="filter pulls" title="words must all match, e.g. wipe p2; ✓ / ✗ match pulls that reach / miss the selected point"> <select id="tl-pull"></select></label><button id="tl-prev" title="previous pull in the list">◀</button><button id="tl-next" title="next pull in the list">▶</button><label title="only pulls the selected point (or the waiting condition) fires in"><input id="tl-only" type="checkbox"> only ✓</label><span id="tl-hits" class="muted"></span><label>zoom <input id="zoom" type="range" min="2" max="80" value="14"></label>
+        <label>filter <input id="tl-filter" type="text" size="16" placeholder="ability / enemy"></label><a id="tl-link" target="_blank">FFLogs</a></div>
+      <div id="readout"></div>
+      <div id="tlscroll"><div id="tlinner"><canvas id="cv"></canvas><canvas id="ov"></canvas></div></div>
+    </div>
+  </div>
+</div>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+function h(tag,attrs,...kids){
+  const e=document.createElement(tag);
+  for(const k in (attrs||{})){const v=attrs[k];if(v==null||v===false)continue;
+    if(k==="on")for(const ev in v)e.addEventListener(ev,v[ev]);
+    else if(k==="class")e.className=v;else if(k==="value")e.value=v;else if(k==="checked")e.checked=v;
+    else if(k==="disabled")e.disabled=v;else if(k==="style")e.style.cssText=v;else e.setAttribute(k,v===true?"":v);}
+  kids.flat().forEach(c=>{if(c!=null&&c!==false)e.append(c.nodeType?c:document.createTextNode(c));});
+  return e;
+}
+const fmt=t=>t==null?"–":Math.floor(t/60)+":"+(t%60).toFixed(1).padStart(4,"0");
+const pct=v=>v==null?"–":(Math.round(v*10)/10)+"%";
+const norm=s=>(s||"").trim().replace(/\s+/g," ").toLowerCase();
+async function api(path,body){
+  const r=await fetch("/api/"+path,body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.error||("HTTP "+r.status));
+  return j;
+}
+const say=t=>{$("msg").textContent=t;};
+function debounce(f,ms){let t;return(...a)=>{clearTimeout(t);t=setTimeout(()=>f(...a),ms);};}
+
+// ------------------------------------------------------------------ state
+const S={short:"",doc:null,pulls:[],enemies:[],sel:-1,pending:null,res:null,dirty:false,by:"",enemy:"",tab:"logs",
+         pullCache:new Map(),tl:{key:null,pull:null,zoom:14,filter:"",pfilter:"",only:false},found:[],phases:{}};
+const LS=()=>"progpoint-editor:"+S.short;
+function editedDoc(){
+  const d=S.doc,rules={};
+  for(const t in (d.tag_rules||{})){const r=d.tag_rules[t];if(r&&r.min>=1&&r.of>=r.min&&usedTags().includes(t))rules[t]={min:+r.min,of:+r.of};}
+  return {encounter:d.encounter,encounter_id:d.encounter_id,encounter_name:d.encounter_name,tag_rules:rules,
+          points:d.points.map(p=>({phase:p.phase||"",name:p.name||"",mode:p.mode||"all",tags:p.tags||[],conditions:p.conditions}))};
+}
+const usedTags=()=>[...new Set(S.doc.points.flatMap(p=>p.tags||[]))].sort();
+function changed(){
+  S.dirty=true;$("dirty").textContent="● unsaved";
+  try{localStorage.setItem(LS(),JSON.stringify(editedDoc()));}catch(e){}
+  renderList();renderBySelect();evaluateSoon();
+}
+
+// ------------------------------------------------------------------ descriptions / condition editor
+function phaseName(id){return S.phases[id]||null;}
+function describe(c){
+  if(c.type==="cast")return (c.kind==="begincast"?"begins casting ":"casts ")+(c.ability||"#"+c.aid)+(c.nth>1?" (#"+c.nth+")":"")+(c.source?" ["+c.source+"]":"")+(c.phase!=null?" in P"+c.phase:"");
+  if(c.type==="buff")return (c.aura||"#"+c.aid)+(c.kind==="remove"?" removed from ":" applied to ")+(c.target||"any enemy")+(c.nth>1?" (#"+c.nth+")":"")+(c.phase!=null?" in P"+c.phase:"");
+  if(c.type==="hp")return (c.enemy||"main boss")+" HP ≤ "+c.lte+"%";
+  if(c.type==="phase")return "enters phase "+c.id+(phaseName(c.id)?" ("+phaseName(c.id)+")":"");
+  if(c.type==="kill")return "the pull is a kill";
+  return "≥ "+c.gte+"s "+(c.since_phase==null?"into the pull":"into phase "+c.since_phase);
+}
+function suggestName(c){
+  if(c.type==="cast")return (c.ability||"#"+c.aid)+(c.nth>1?" #"+c.nth:"");
+  if(c.type==="buff")return (c.target?c.target+" ":"")+(c.aura||"#"+c.aid);
+  if(c.type==="hp")return (c.enemy||"Boss")+" ≤ "+c.lte+"%";
+  if(c.type==="phase")return phaseName(c.id)||"Phase "+c.id;
+  if(c.type==="kill")return "Clear";
+  return "+"+c.gte+"s";
+}
+function condEditor(c,onchange){
+  const txt=(key,size,ph)=>h("input",{type:"text",size,placeholder:ph||"",value:c[key]||"",on:{change:e=>{c[key]=e.target.value||null;if(key==="ability"||key==="aura")c.aid=null;onchange();}}});
+  const num=(key,w,step,ph)=>h("input",{type:"number",step:step||"any",placeholder:ph||"",style:"width:"+(w||70)+"px",value:c[key]==null?"":c[key],
+    on:{change:e=>{const v=e.target.value;c[key]=v===""?null:+v;onchange();}}});
+  const sel=(key,opts)=>h("select",{on:{change:e=>{c[key]=e.target.value;onchange();}}},...opts.map(k=>h("option",{value:k,selected:k===c[key]},k)));
+  if(c.type==="cast")return h("div",{class:"row"},txt("ability",16),h("span",{class:"muted"},c.aid!=null?"id "+c.aid:""),sel("kind",["cast","begincast"]),
+    h("label",{},"nth"),num("nth",50,1),h("label",{},"source"),txt("source",10,"any"),h("label",{},"phase"),num("phase",50,1,"any"));
+  if(c.type==="buff")return h("div",{class:"row"},txt("aura",14),h("span",{class:"muted"},c.aid!=null?"id "+c.aid:""),sel("kind",["apply","remove"]),
+    h("label",{},"nth"),num("nth",50,1),h("label",{},"on"),txt("target",10,"any enemy"),h("label",{},"phase"),num("phase",50,1,"any"));
+  if(c.type==="hp")return h("div",{class:"row"},h("select",{on:{change:e=>{c.enemy=e.target.value||null;onchange();}}},
+      h("option",{value:""},"main boss"),...[...new Set([...S.enemies,c.enemy].filter(Boolean))].map(n=>h("option",{value:n,selected:n===c.enemy},n))),
+    h("label",{},"HP ≤"),num("lte",70,0.1),"%");
+  if(c.type==="phase")return h("div",{class:"row"},h("label",{},"phase id"),num("id",60,1));
+  if(c.type==="kill")return h("div",{class:"row muted"},"reached at the end of a kill");
+  return h("div",{class:"row"},h("label",{},"≥ seconds"),num("gte",70,0.1),h("label",{},"since phase"),num("since_phase",60,1,"pull"));
+}
+
+// ------------------------------------------------------------------ builder
+function setPending(cond,t){S.pending={cond,t};renderBuilder();drawOverlay();renderPullSelect();locatePending();}
+// Ask the server (the bot's own scorer) when the waiting condition fires in each pull.
+const locatePending=debounce(async()=>{
+  const p=S.pending;if(!p||!["cast","buff","hp","phase","time","kill"].includes(p.cond.type))return;
+  try{const r=await api("locate",{cond:p.cond});if(S.pending!==p)return;p.times=r.times;}
+  catch(e){if(S.pending!==p)return;p.times=null;}
+  if(p.t==null&&S.tl.key&&p.times)p.t=p.times[S.tl.key]??null;
+  renderBuilder();renderPullSelect();drawOverlay();
+  if(S.jumpWhenLocated){S.jumpWhenLocated=false;showPendingOnTimeline();}
+},150);
+// Open the timeline where the waiting condition fires: in the open pull if it fires there, else the first pull it does.
+async function showPendingOnTimeline(){
+  const p=S.pending;if(!p||!p.times)return;
+  const keys=shownPulls().map(x=>x.p.key).concat(S.pulls.map(x=>x.key));
+  const key=p.times[S.tl.key]!=null?S.tl.key:keys.find(k=>p.times[k]!=null);if(!key)return;
+  if(p.cond.type==="cast"){S.tl.filter="";$("tl-filter").value="";}
+  showTab("timeline");await openPull(key);
+  const t=p.times[key];p.t=t;scrollToTime(t);
+  if(p.cond.type==="cast"&&geo){        // bring its row into view too
+    const r=geo.rows.findIndex(r=>r.marks.some(m=>Math.abs(m.t-t)<0.01&&(p.cond.aid==null||m.aid===p.cond.aid)));
+    if(r>=0){const s=$("tlscroll");s.scrollTop=Math.max(0,geo.top.rows+r*ROW-s.clientHeight/2);}
+  }
+  renderBuilder();drawOverlay();
+}
+function renderBuilder(){
+  const b=$("builder"),p=S.pending;b.className="card "+(p?"pend":"muted");b.textContent="";
+  if(!p){b.append("Pick a cast or aura in the Casts / Auras tabs, or click the timeline (a cast, an enemy's HP line, the time axis or a phase line).");return;}
+  const nHit=p.times?Object.keys(p.times).length:null;
+  b.append(h("div",{},h("b",{},describe(p.cond)),p.t!=null?"  @ "+fmt(p.t)+" in the open pull":""),
+    nHit!=null?h("div",{class:"muted"},"fires in "+nHit+"/"+S.pulls.length+" pulls"):null,
+    condEditor(p.cond,()=>{p.times=null;p.t=null;renderBuilder();locatePending();}),
+    h("div",{class:"row"},h("button",{on:{click:()=>addPoint(true)}},"＋ New prog point"),
+      h("button",{disabled:S.sel<0,on:{click:()=>addPoint(false)}},"＋ Add to selected point"),
+      h("button",{disabled:!nHit,title:"open the timeline where this fires",on:{click:showPendingOnTimeline}},"⇢ Timeline"),
+      h("button",{on:{click:()=>{S.pending=null;renderBuilder();drawOverlay();renderPullSelect();}}},"✕")));
+}
+function addPoint(isNew){
+  const p=S.pending;if(!p)return;const c=JSON.parse(JSON.stringify(p.cond));
+  if(isNew){
+    const pts=S.doc.points;let at=pts.length;
+    const ph=c.phase!=null?phaseName(c.phase):(c.type==="phase"?phaseName(c.id):null);
+    const pt={phase:ph||(pts.length?pts[pts.length-1].phase:""),name:suggestName(c),mode:"all",tags:[],conditions:[c]};
+    // keep the order of the open pull when we know when this fires in it
+    const sc=S.res&&S.res.scores&&S.tl.key?S.res.scores[S.tl.key]:null;
+    if(p.t!=null&&sc)for(let i=0;i<pts.length;i++){const t=sc[i];if(t!=null&&t>p.t){at=i;break;}}
+    pts.splice(at,0,pt);S.sel=at;
+  }else if(S.sel>=0)S.doc.points[S.sel].conditions.push(c);
+  S.pending=null;renderBuilder();changed();renderPullSelect();
+}
+
+// ------------------------------------------------------------------ point list
+function groupNames(){return S.res&&S.res.groups?Object.keys(S.res.groups):[];}
+function hpLine(i){
+  if(!S.enemy||!S.res||!S.res.hp)return null;
+  const parts=[];
+  for(const g of groupNames()){
+    const vals=S.res.groups[g].map(k=>(S.res.hp[k]||{})[i]).filter(v=>v!=null);
+    if(vals.length)parts.push(g+" "+pct(Math.min(...vals))+"–"+pct(Math.max(...vals)));
+  }
+  return parts.length?h("div",{class:"cov"},S.enemy+" HP when it fires: "+parts.join(" · ")):null;
+}
+function covLine(i){
+  const r=S.res;if(!r)return h("div",{class:"cov muted"},"…");
+  if(r.error)return null;
+  const s=r.summary[i];if(!s)return null;
+  const names=Object.keys(s.hits);
+  const spans=names.map((g,gi)=>{const [n,of]=s.hits[g];const cls=of===0?"muted":gi===0?(n===of?"good":n===0?"bad":"warn"):"";return h("span",{class:cls},g+" "+n+"/"+of);});
+  const sel=S.tl.key&&r.scores[S.tl.key]?r.scores[S.tl.key][i]:null;
+  return h("div",{class:"cov"},...spans.flatMap((x,k)=>k?[" · ",x]:[x]),s.min!=null?" · "+fmt(s.min)+" – "+fmt(s.max):"",
+    sel!=null?" · open pull "+fmt(sel):"",s.early?h("span",{class:"warn"}," · ⚠ before #"+(i-1)+" in "+s.early):"");
+}
+// The timeline's pull picker: with a point selected, pulls that reach it get a ✓ and its time, the rest are dimmed.
+// What the marks follow: the condition waiting in the builder if it has been located, else the selected point.
+function pullMarks(){
+  if(S.pending&&S.pending.times)return {times:S.pending.times,what:"the waiting condition"};
+  const i=S.sel,sc=S.res&&S.res.scores;
+  if(i<0||!sc||S.res.error)return null;
+  const times={};for(const k in sc)if(sc[k][i]!=null)times[k]=sc[k][i];
+  return {times,what:"#"+i};
+}
+function shownPulls(){
+  const m=pullMarks(),words=norm(S.tl.pfilter).split(" ").filter(Boolean);
+  return S.pulls.map(p=>{
+    const t=m?m.times[p.key]:null,hit=t!=null;
+    return {p,t,hit,label:(m?(hit?"✓ "+fmt(t)+" · ":"✗ · "):"")+(p.kill?"clear":"wipe P"+(p.lastPhase??"?"))+" · "+fmt(p.duration)+" · "+p.label};
+  }).filter(x=>(!S.tl.only||!m||x.hit)&&words.every(w=>norm(x.label).includes(w)));
+}
+function renderPullSelect(){
+  const ps=$("tl-pull"),m=pullMarks(),list=shownPulls();ps.textContent="";
+  const cur=S.pulls.find(p=>p.key===S.tl.key);
+  if(cur&&!list.some(x=>x.p.key===cur.key)){        // keep the open pull visible even when the filter hides it
+    const t=m?m.times[cur.key]:null;
+    ps.append(h("option",{value:cur.key,selected:true,class:"miss"},"(filtered out) "+cur.label));
+  }
+  list.forEach(x=>ps.append(h("option",{value:x.p.key,selected:x.p.key===S.tl.key,class:m?(x.hit?"hit":"miss"):null},x.label)));
+  const hit=!!(m&&S.tl.key&&m.times[S.tl.key]!=null);
+  ps.classList.toggle("hit",!!m&&hit);ps.classList.toggle("miss",!!m&&!!S.tl.key&&!hit);
+  const n=m?Object.keys(m.times).filter(k=>S.pulls.some(p=>p.key===k)).length:0;
+  $("tl-hits").textContent=(m?n+"/"+S.pulls.length+" pulls reach "+m.what:"")+(list.length<S.pulls.length?"  ·  showing "+list.length:"");
+}
+function stepPull(d){
+  const list=shownPulls();if(!list.length)return;
+  const i=list.findIndex(x=>x.p.key===S.tl.key);
+  const j=i<0?(d>0?0:list.length-1):(i+d+list.length)%list.length;
+  const x=list[j];openPull(x.p.key).then(()=>{if(x.t!=null)scrollToTime(x.t);});
+}
+function renderList(){
+  renderPullSelect();
+  const L=$("plist"),pts=S.doc.points;L.textContent="";$("count").textContent="("+pts.length+")";
+  if(S.res&&S.res.error)L.append(h("div",{class:"card bad"},"⚠ "+S.res.error));
+  let last=null;
+  const phases=[...new Set(pts.map(p=>p.phase).filter(Boolean))];
+  let dl=$("phaselist");if(!dl){dl=h("datalist",{id:"phaselist"});document.body.append(dl);}dl.textContent="";phases.forEach(x=>dl.append(h("option",{value:x})));
+  pts.forEach((p,i)=>{
+    if(p.phase!==last){L.append(h("div",{class:"phase"},p.phase||"(no phase)"));last=p.phase;}
+    const move=d=>{const j=i+d;[pts[i],pts[j]]=[pts[j],pts[i]];S.sel=j;changed();};
+    L.append(h("div",{class:"card"+(i===S.sel?" sel":""),on:{click:e=>{if(e.target.closest("input,select,button,a"))return;S.sel=i;renderList();renderBuilder();
+        const t=S.res&&S.tl.key&&S.res.scores[S.tl.key]?S.res.scores[S.tl.key][i]:null;if(t!=null)scrollToTime(t);drawOverlay();}}},
+      h("div",{class:"row"},h("b",{},"#"+i),
+        h("input",{type:"text",size:22,value:p.name,on:{change:e=>{p.name=e.target.value;changed();}}}),
+        h("button",{title:"up",disabled:i===0,on:{click:()=>move(-1)}},"↑"),
+        h("button",{title:"down",disabled:i===pts.length-1,on:{click:()=>move(1)}},"↓"),
+        h("button",{title:"delete",on:{click:()=>{pts.splice(i,1);S.sel=-1;changed();}}},"🗑")),
+      h("div",{class:"row"},h("label",{},"phase"),h("input",{type:"text",size:14,list:"phaselist",value:p.phase,on:{change:e=>{p.phase=e.target.value;changed();}}}),
+        h("select",{title:"all = every condition must happen; any = the first one counts",on:{change:e=>{p.mode=e.target.value;changed();}}},
+          ...["all","any"].map(m=>h("option",{value:m,selected:m===p.mode},m+" of")))),
+      h("div",{class:"row"},h("label",{},"tags"),...(p.tags||[]).map(t=>h("span",{class:"chip"},t,h("a",{on:{click:()=>{p.tags=p.tags.filter(x=>x!==t);changed();}}},"×"))),
+        h("input",{type:"text",size:10,placeholder:"add tag",on:{change:e=>{const add=e.target.value.split(",").map(x=>norm(x)).filter(Boolean);p.tags=[...new Set([...(p.tags||[]),...add])];changed();}}})),
+      ...p.conditions.map((c,ci)=>h("div",{class:"cond"},h("div",{class:"row"},h("span",{},describe(c)),
+          p.conditions.length>1?h("button",{title:"remove condition",on:{click:()=>{p.conditions.splice(ci,1);changed();}}},"✕"):null),
+        condEditor(c,changed))),
+      covLine(i),hpLine(i)));
+  });
+  if(!pts.length)L.append(h("div",{class:"muted"},"No prog points yet."));
+  const tr=$("tagrules");tr.textContent="";S.doc.tag_rules=S.doc.tag_rules||{};
+  usedTags().forEach(t=>{const r=S.doc.tag_rules[t]||{};const set=(k,v)=>{const cur=S.doc.tag_rules[t]||{};cur[k]=v;S.doc.tag_rules[t]=cur;changed();};
+    tr.append(h("div",{class:"row"},h("b",{},t),h("label",{},"in at least"),h("input",{type:"number",min:1,style:"width:52px",placeholder:"3",value:r.min??"",on:{change:e=>set("min",+e.target.value||undefined)}}),
+      h("label",{},"of the last"),h("input",{type:"number",min:1,style:"width:52px",placeholder:"5",value:r.of??"",on:{change:e=>set("of",+e.target.value||undefined)}}),h("label",{},"pulls")));});
+  $("tagrules-h").hidden=!usedTags().length;
+}
+function renderBySelect(){
+  const s=$("by"),keep=S.by;s.textContent="";
+  s.append(h("option",{value:""},"clears / wipes"));
+  S.doc.points.forEach((p,i)=>s.append(h("option",{value:i,selected:String(i)===String(keep)},"split by #"+i+" "+p.name)));
+  if(keep!==""&&+keep>=S.doc.points.length)S.by="";
+}
+
+// ------------------------------------------------------------------ evaluate
+let evalSeq=0;
+async function evaluate(){
+  const seq=++evalSeq;
+  try{const r=await api("evaluate",{doc:editedDoc(),by:S.by===""?null:+S.by,enemy:S.enemy||null});
+    if(seq!==evalSeq)return;S.res=r;}
+  catch(e){S.res={error:e.message};}
+  renderList();if(S.tab==="grid")renderGrid();if(S.tab==="casts"||S.tab==="auras")loadTable();drawOverlay();
+}
+const evaluateSoon=debounce(evaluate,300);
+
+// ------------------------------------------------------------------ tabs
+const TABS=[["logs","Logs"],["casts","Casts"],["auras","Auras"],["grid","Grid"],["timeline","Timeline"]];
+function showTab(t){
+  S.tab=t;if(location.hash!=="#"+t)history.replaceState(null,"","#"+t);TABS.forEach(([k])=>{$("t-"+k).classList.toggle("on",k===t);});
+  [...$("tabs").children].forEach(b=>b.classList.toggle("on",b.dataset.t===t));
+  if(t==="casts"||t==="auras")loadTable();if(t==="grid")renderGrid();if(t==="timeline")openPull(S.tl.key||(S.pulls[0]&&S.pulls[0].key));
+}
+
+// ------------------------------------------------------------------ logs tab
+function renderBudget(b){
+  if(!b)return;$("budget").textContent="FFLogs: editor "+b.spent+(b.ignore_bot?"":" / "+b.limit)+" pts this hour"+(b.fflogs?" · client "+b.fflogs[0]+" / "+b.fflogs[1]:"");
+  $("banner").style.display=b.ignore_bot?"block":"none";
+}
+function renderPhaseSelect(){
+  for(const [id,label] of [["f-ended","any phase"],["c-phase","all phases"],["a-phase","all phases"]]){
+    const s=$(id),keep=s.value;s.textContent="";s.append(h("option",{value:""},label));
+    Object.keys(S.phases).sort((a,b)=>a-b).forEach(k=>s.append(h("option",{value:k,selected:k===keep},"P"+k+" "+S.phases[k])));
+  }
+}
+async function find(){
+  const spec={kind:$("f-kind").value,ended_in:$("f-ended").value===""?null:+$("f-ended").value,per_report:+$("f-per").value,
+    min_seconds:+$("f-min").value,want:+$("f-want").value,max_pages:+$("f-pages").value};
+  say("finding…");
+  try{const r=await api("find",{spec});S.found=r.found;renderBudget(r.budget);say("found "+r.found.length);}
+  catch(e){say("find failed: "+e.message);S.found=[];}
+  renderFound();
+}
+function renderFound(){
+  const F=$("found");F.textContent="";if(!S.found.length)return;
+  const rows=S.found.map(f=>{f.pick=f.pick!==false;return h("tr",{},h("td",{},h("input",{type:"checkbox",checked:f.pick,on:{change:e=>{f.pick=e.target.checked;}}})),
+    h("td",{},f.kill?"clear":"wipe"),h("td",{},"P"+(f.lastPhase??"?")),h("td",{},f.kill?"":pct(f.fightPercentage)),h("td",{},fmt(f.seconds)),h("td",{},h("a",{href:f.url,target:"_blank"},f.key)));});
+  F.append(h("table",{},h("tr",{},h("th",{},""),h("th",{},"result"),h("th",{},"last phase"),h("th",{},"fight %"),h("th",{},"length"),h("th",{},"pull")),...rows),
+    h("div",{class:"row"},h("button",{class:"primary",on:{click:()=>download({keys:S.found.filter(f=>f.pick).map(f=>f.key)})}},"Download selected")));
+}
+async function download(body){
+  try{await api("download",body);pollJob();}catch(e){say("download: "+e.message);}
+}
+async function pollJob(){
+  let j;try{j=await api("progress");}catch(e){return;}
+  renderBudget(j.budget);
+  const J=$("job");J.textContent="";
+  if(j.running||j.error||j.total){
+    J.append(h("span",{class:"prog"},h("i",{style:"width:"+(j.total?100*j.done/j.total:0)+"%"})),
+      " "+j.done+"/"+j.total+(j.current?" · "+j.current:""),j.running?h("button",{on:{click:()=>api("cancel",{})}},"Cancel"):null,
+      j.error?h("span",{class:"bad"}," "+j.error):null);
+  }
+  if(j.running)setTimeout(pollJob,700);else{await loadState(false);S.found=S.found.filter(f=>!S.pulls.some(p=>p.key===f.key));renderFound();}
+}
+function renderCached(){
+  const C=$("cached");C.textContent="";$("pcount").textContent="("+S.pulls.length+")";
+  C.append(h("table",{},h("tr",{},h("th",{},""),h("th",{},"result"),h("th",{},"last phase"),h("th",{},"fight %"),h("th",{},"length"),h("th",{},"pull"),h("th",{},"")),
+    ...S.pulls.map(p=>h("tr",{class:"click",on:{click:e=>{if(e.target.closest("input,a"))return;S.tl.key=p.key;showTab("timeline");}}},
+      h("td",{},h("input",{type:"checkbox",on:{change:e=>{p.drop=e.target.checked;}}})),h("td",{},p.kill?"clear":"wipe"),h("td",{},"P"+(p.lastPhase??"?")),
+      h("td",{},p.kill?"":pct(p.fightPercentage)),h("td",{},fmt(p.duration)),h("td",{},p.label),h("td",{},h("a",{href:p.url,target:"_blank"},"FFLogs"))))));
+}
+
+// ------------------------------------------------------------------ casts / auras tabs
+let tableSeq=0;
+async function loadTable(){
+  const kind=S.tab==="auras"?"auras":"casts",seq=++tableSeq,box=$(kind);
+  try{
+    const r=await api("casts",{kind,doc:editedDoc(),by:S.by===""?null:+S.by,text:$(kind==="auras"?"a-text":"c-text").value});
+    if(seq!==tableSeq)return;
+    const ph=$(kind==="auras"?"a-phase":"c-phase").value;
+    let rows=r.rows;
+    if(ph!==""){rows=rows.map(x=>({...x,occ:x.occ.filter(o=>String(o.phase)===ph)})).filter(x=>x.occ.length);}
+    renderTable(box,rows,Object.keys(r.groups));
+  }catch(e){box.textContent="⚠ "+e.message;}
+}
+function renderTable(box,rows,groups){
+  box.textContent="";
+  if(!rows.length){box.append(h("div",{class:"muted"},S.pulls.length?"Nothing matches.":"No cached pulls yet: get some in the Logs tab."));return;}
+  const shown=rows.slice(0,300);
+  box.append(h("table",{},h("tr",{},h("th",{},"by / on"),h("th",{},"name"),h("th",{},"kind"),h("th",{},groups.join(" vs ")),h("th",{},"max/pull"),h("th",{},"occurrences (phase, nth, time since phase start ± spread, pulls)")),
+    ...shown.map(r=>h("tr",{},h("td",{},r.who||"–"),h("td",{},r.name,h("span",{class:"muted"}," "+(r.aid??""))),h("td",{},r.kind),
+      h("td",{},h("div",{class:"bars"},...groups.map((g,gi)=>{const [n,of]=r.in[g];return h("div",{class:"bar g"+gi,title:g},h("span",{class:"cov"},g+" "+n+"/"+of),h("i",{style:"width:"+(of?100*n/of:0)+"%"}));}))),
+      h("td",{},r.max_per_pull),
+      h("td",{style:"white-space:normal"},...r.occ.slice(0,40).map(o=>h("span",{class:"occ",title:"click: use this as a condition · double-click: show it on the timeline",
+        on:{click:()=>setPending(condFor(r,o),null),dblclick:()=>{setPending(condFor(r,o),null);S.jumpWhenLocated=true;}}},(o.phase!=null?"P"+o.phase+" ":"")+"#"+o.nth+" +"+o.median+"s"+(o.spread?" ±"+o.spread:"")+" ("+o.n+")")),
+        r.occ.length>40?h("span",{class:"muted"}," …"+(r.occ.length-40)+" more"):null)))));
+  if(rows.length>300)box.append(h("div",{class:"muted"},(rows.length-300)+" more rows: use the filter"));
+}
+function condFor(r,o){
+  return r.type==="cast"?{type:"cast",ability:r.name,aid:r.aid,source:r.who,kind:r.kind,nth:o.nth,phase:o.phase}
+                        :{type:"buff",aura:r.name,aid:r.aid,target:r.who,kind:r.kind,nth:o.nth,phase:o.phase};
+}
+
+// ------------------------------------------------------------------ grid tab
+function renderGrid(){
+  const G=$("grid");G.textContent="";const r=S.res;
+  if(!r||r.error){G.append(h("div",{class:"bad"},r?r.error:"…"));return;}
+  const pts=S.doc.points,byKey=new Map(S.pulls.map(p=>[p.key,p]));
+  const head=h("tr",{},h("th",{},"pull"),...pts.map((p,i)=>h("th",{title:p.phase+" · "+p.name},"#"+i)));
+  const rows=[];
+  for(const g of Object.keys(r.groups)){
+    rows.push(h("tr",{},h("td",{colspan:pts.length+1,class:"phase"},g+" ("+r.groups[g].length+")")));
+    for(const k of r.groups[g]){const p=byKey.get(k),sc=r.scores[k]||{},hp=(r.hp||{})[k]||{};
+      rows.push(h("tr",{},h("td",{},h("a",{href:p?p.url:"#",target:"_blank"},k)," ",h("span",{class:"muted"},p?(p.kill?"clear":"P"+(p.lastPhase??"?")):"")),
+        ...pts.map((_,i)=>{const t=sc[i];return h("td",{class:"cell "+(t!=null?"hit":"miss"),on:{click:()=>{S.tl.key=k;showTab("timeline");if(t!=null)setTimeout(()=>scrollToTime(t),50);}}},
+          t!=null?fmt(t)+(hp[i]!=null?" · "+pct(hp[i]):""):"·");})));}
+  }
+  G.append(h("table",{},head,...rows));
+}
+
+// ------------------------------------------------------------------ timeline tab
+const ROW=22,LAB=210,AX=26,HPH=170,TOP=44,PAD=12,COLORS=["#4fc3f7","#ffb74d","#81c784","#ba68c8","#e57373","#f06292","#4db6ac","#fff176"];
+let geo=null,hover=null;
+async function openPull(key){
+  if(!key){$("readout").textContent="No cached pulls yet: get some in the Logs tab.";return;}
+  S.tl.key=key;$("tl-pull").value=key;
+  let p=S.pullCache.get(key);
+  if(!p){try{p=await api("pull?key="+encodeURIComponent(key));S.pullCache.set(key,p);}catch(e){say(e.message);return;}}
+  if(S.tl.key!==key)return;                          // another pull was opened while this one loaded
+  S.tl.pull=p;
+  const pe=S.pending;if(pe&&pe.times){pe.t=pe.times[key]??null;renderBuilder();}   // its marker follows the open pull
+  $("tl-link").href=p.url||"#";layout();drawTimeline();renderList();
+}
+function layout(){
+  const p=S.tl.pull;if(!p){geo=null;return;}
+  const f=norm(S.tl.filter),rows=[],idx={};
+  for(const m of p.casts||[]){
+    if(f&&!norm(m.ability).includes(f)&&!norm(m.src).includes(f))continue;
+    const key=m.src+"|"+(m.aid??m.ability);
+    if(!(key in idx)){idx[key]=rows.length;rows.push({label:m.src+" – "+m.ability,marks:[]});}
+    rows[idx[key]].marks.push(m);
+  }
+  const sx=S.tl.zoom,W=LAB+Math.round(p.duration*sx)+40,top={ax:TOP,hp:TOP+AX,rows:TOP+AX+HPH+PAD};
+  geo={p,rows,sx,W,top,H:top.rows+rows.length*ROW+PAD};
+  $("tlinner").style.width=W+"px";$("tlinner").style.height=geo.H+"px";
+}
+const xOf=t=>LAB+t*geo.sx,tOf=x=>(x-LAB)/geo.sx;
+function viewport(){const s=$("tlscroll");return {x0:s.scrollLeft,w:s.clientWidth,h:geo?geo.H:1};}
+function sizeCanvas(cv,v){const dpr=window.devicePixelRatio||1;cv.width=v.w*dpr;cv.height=v.h*dpr;cv.style.width=v.w+"px";cv.style.height=v.h+"px";cv.style.left=v.x0+"px";
+  const g=cv.getContext("2d");g.setTransform(dpr,0,0,dpr,-v.x0*dpr,0);return g;}
+function drawTimeline(){
+  if(!geo)return;const v=viewport(),g=sizeCanvas($("cv"),v),{p,rows,top,H}=geo,x0=v.x0,x1=v.x0+v.w;
+  const tA=Math.max(0,tOf(x0)-2),tB=tOf(x1)+2;g.font="11px system-ui";g.clearRect(x0,0,v.w,H);
+  const step=[5,10,15,30,60,120].find(s=>s*geo.sx>=60)||120;
+  g.strokeStyle="#2a2e38";g.fillStyle="#8a90a0";g.lineWidth=1;
+  for(let t=Math.floor(tA/step)*step;t<=Math.min(p.duration,tB);t+=step){if(t<0)continue;const x=Math.round(xOf(t))+.5;g.beginPath();g.moveTo(x,top.ax);g.lineTo(x,H);g.stroke();g.fillText(fmt(t).replace(/\.0$/,""),x+3,top.ax+16);}
+  for(let q=0;q<=100;q+=25){const y=top.hp+HPH*(1-q/100);g.strokeStyle="#2a2e38";g.beginPath();g.moveTo(x0+LAB,y);g.lineTo(x1,y);g.stroke();}
+  (p.hp||[]).forEach((s,i)=>{g.strokeStyle=COLORS[i%COLORS.length];g.lineWidth=s.add?1:2;g.setLineDash(s.add?[3,3]:[]);g.beginPath();let started=false;
+    for(const [t,pc] of s.points){if(t<tA-30||t>tB+30)continue;const x=xOf(t),y=top.hp+HPH*(1-pc/100);started?g.lineTo(x,y):g.moveTo(x,y);started=true;}g.stroke();});
+  g.setLineDash([]);
+  g.fillStyle="#e57373";for(const d of p.deaths||[]){if(d.t<tA||d.t>tB)continue;const x=xOf(d.t);g.fillRect(x-1,top.ax+18,2,8);}
+  g.setLineDash([4,4]);g.strokeStyle="#9ecbff";
+  for(const ph of p.phases||[]){if(ph.t<tA||ph.t>tB)continue;const x=xOf(ph.t);g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.stroke();g.fillStyle="#9ecbff";g.fillText("P"+ph.id+(ph.name?" "+ph.name:""),x+3,top.ax-4);}
+  g.setLineDash([]);geo.hits=[];
+  rows.forEach((r,i)=>{const y=top.rows+i*ROW,cy=y+ROW/2;g.strokeStyle="#20242c";g.beginPath();g.moveTo(x0+LAB,y+ROW);g.lineTo(x1,y+ROW);g.stroke();
+    for(const m of r.marks){if(m.t+(m.dur||0)<tA||m.t>tB)continue;const x=xOf(m.t);
+      if(m.type==="begincast"&&m.dur){g.fillStyle="#ffb74d55";g.fillRect(x,cy-3,m.dur*geo.sx,6);}
+      g.beginPath();g.moveTo(x,cy-6);g.lineTo(x+5,cy);g.lineTo(x,cy+6);g.lineTo(x-5,cy);g.closePath();
+      if(m.type==="begincast"){g.strokeStyle="#ffb74d";g.lineWidth=1.5;g.stroke();}else{g.fillStyle="#4fc3f7";g.fill();}
+      geo.hits.push({x,cy,m});}});
+  // label column, pinned to the left of the viewport
+  g.fillStyle="#15171c";g.fillRect(x0,0,LAB,H);g.strokeStyle="#333";g.beginPath();g.moveTo(x0+LAB-.5,0);g.lineTo(x0+LAB-.5,H);g.stroke();
+  g.fillStyle="#8a90a0";for(let q=0;q<=100;q+=25)g.fillText(q+"%",x0+LAB-30,top.hp+HPH*(1-q/100)+(q===100?10:-2));
+  (p.hp||[]).forEach((s,i)=>{g.fillStyle=COLORS[i%COLORS.length];g.fillText("■ "+s.name+(s.add?" (add)":""),x0+6,top.hp+12+i*14);});
+  if(!(p.hp||[]).length){g.fillStyle="#8a90a0";g.fillText("no HP data",x0+6,top.hp+12);}
+  g.fillStyle="#e57373";g.fillText("deaths ▮",x0+6,top.ax+24);
+  rows.forEach((r,i)=>{g.fillStyle="#cfd3dc";const y=top.rows+i*ROW+ROW/2+4;g.save();g.beginPath();g.rect(x0,top.rows+i*ROW,LAB-6,ROW);g.clip();g.fillText(r.label,x0+6,y);g.restore();});
+  drawOverlay();
+}
+function drawOverlay(){
+  if(!geo||S.tab!=="timeline")return;const v=viewport(),g=sizeCanvas($("ov"),v),{H}=geo;g.clearRect(v.x0,0,v.w,H);g.font="11px system-ui";
+  const sc=S.res&&S.res.scores?S.res.scores[geo.p.key]||{}:{};
+  S.doc.points.forEach((pt,i)=>{const t=sc[i];if(t==null)return;const x=xOf(t),sel=i===S.sel;if(x<v.x0+LAB||x>v.x0+v.w+200)return;
+    g.strokeStyle=sel?"#fff":"#81c784";g.lineWidth=sel?2:1;g.setLineDash([2,3]);g.beginPath();g.moveTo(x,(i%3)*13+2);g.lineTo(x,H);g.stroke();g.setLineDash([]);
+    g.fillStyle=sel?"#fff":"#81c784";g.fillText("#"+i+" "+pt.name,x+3,(i%3)*13+12);});
+  const pe=S.pending;if(pe&&pe.t!=null){const x=xOf(pe.t);g.strokeStyle="#ffb74d";g.lineWidth=2;g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.stroke();}
+  if(hover!=null){const x=xOf(hover);g.strokeStyle="#fff6";g.lineWidth=1;g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.stroke();}
+}
+function scrollToTime(t){if(!geo)return;const s=$("tlscroll");s.scrollLeft=Math.max(0,xOf(t)-s.clientWidth/2);}
+function hpAt(s,t){let v=null;for(const [ts,pc] of s.points){if(ts>t)break;v=pc;}return v;}
+function activePhase(t){let a=null;for(const ph of geo.p.phases||[])if(ph.t<=t)a=ph;return a;}
+function pointer(e){const r=$("tlinner").getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
+function nearHit(x,y){let best=null,bd=8;for(const k of geo.hits)if(Math.abs(k.cy-y)<=ROW/2){const d=Math.abs(k.x-x);if(d<=bd){bd=d;best=k;}}return best;}
+function nearSeries(t,y){
+  let best=null,bd=12;
+  for(const s of geo.p.hp||[]){const v=hpAt(s,t);if(v==null)continue;const d=Math.abs(geo.top.hp+HPH*(1-v/100)-y);if(d<bd){bd=d;best={s,v};}}
+  return best;
+}
+$("tlscroll").addEventListener("scroll",()=>{if(geo)drawTimeline();},{passive:true});
+$("tlinner").addEventListener("mousemove",e=>{
+  if(!geo)return;const {x,y}=pointer(e);if(x-$("tlscroll").scrollLeft<LAB){hover=null;drawOverlay();return;}
+  const t=Math.max(0,Math.min(geo.p.duration,tOf(x)));hover=t;
+  let txt="t = "+fmt(t)+(activePhase(t)?"  (P"+activePhase(t).id+" +"+(t-activePhase(t).t).toFixed(1)+"s)":"")+"\n"+(geo.p.hp||[]).filter(s=>!s.add).map(s=>s.name+": "+pct(hpAt(s,t))).join("   ")+"\n";
+  const k=nearHit(x,y);if(k)txt+=k.m.type+" "+k.m.ability+" ["+k.m.src+"] @ "+fmt(k.m.t)+(k.m.dur?"  (cast time "+k.m.dur+"s)":"");
+  else if(y>=geo.top.hp&&y<geo.top.rows){const n=nearSeries(t,y);if(n)txt+="click: "+n.s.name+" HP ≤ "+pct(n.v);}
+  $("readout").textContent=txt;drawOverlay();
+});
+$("tlinner").addEventListener("mouseleave",()=>{hover=null;drawOverlay();});
+$("tlinner").addEventListener("click",e=>{
+  if(!geo)return;const {x,y}=pointer(e);if(x-$("tlscroll").scrollLeft<LAB)return;
+  const t=Math.round(tOf(x)*10)/10,{top,p}=geo;
+  const k=nearHit(x,y);
+  if(k&&y>=top.rows){
+    const m=k.m,ap=activePhase(m.t);
+    // nth = position of this very cast among the same source's casts of it in its phase (how the scorer counts)
+    const same=(p.casts||[]).filter(c=>c.type===m.type&&(c.aid??c.ability)===(m.aid??m.ability)&&c.src===m.src&&(!ap||activePhase(c.t)===ap));
+    return setPending({type:"cast",ability:m.ability,aid:m.aid??null,source:m.src,kind:m.type,nth:same.indexOf(m)+1,phase:ap?ap.id:null},m.t);
+  }
+  if(y<top.hp){
+    const ph=(p.phases||[]).find(q=>Math.abs(xOf(q.t)-x)<8);
+    if(ph)return setPending({type:"phase",id:ph.id},ph.t);
+    const a=activePhase(t);return setPending({type:"time",gte:a?Math.round((t-a.t)*10)/10:t,since_phase:a?a.id:null},t);
+  }
+  if(y<top.rows){const n=nearSeries(t,y);if(n)return setPending({type:"hp",enemy:n.s.name,lte:Math.round(n.v*10)/10},t);}
+});
+window.addEventListener("resize",debounce(()=>{if(S.tab==="timeline")drawTimeline();},100));
+
+// ------------------------------------------------------------------ load / save
+async function loadState(first){
+  const st=await api("state");
+  S.short=st.short;S.pulls=st.pulls;S.enemies=st.enemies;renderBudget(st.budget);
+  S.phases={};for(const p of st.pulls)for(const ph of p.phases||[])if(ph.name&&!S.phases[ph.id])S.phases[ph.id]=ph.name;
+  if(first){
+    S.doc={...st.doc,points:st.doc.points.map(p=>({phase:p.phase,name:p.name,mode:p.mode||"all",tags:p.tags||[],conditions:p.conditions}))};
+    S.fileDoc=JSON.stringify(editedDoc());
+    $("title").textContent="Prog points · "+st.short+(st.display_name?" · "+st.display_name:"");document.title=st.short+" · prog point editor";
+    let stored=null;try{stored=localStorage.getItem(LS());}catch(e){}
+    if(stored&&stored!==S.fileDoc){$("restore").style.display="block";
+      $("dorestore").onclick=()=>{const d=JSON.parse(stored);S.doc={...S.doc,...d};$("restore").style.display="none";changed();};
+      $("norestore").onclick=()=>{localStorage.removeItem(LS());$("restore").style.display="none";};}
+    if(st.job&&st.job.running)pollJob();
+  }
+  const es=$("enemy"),keep=S.enemy;es.textContent="";es.append(h("option",{value:""},"(none)"));
+  S.enemies.forEach(n=>es.append(h("option",{value:n,selected:n===keep},n)));
+  renderPhaseSelect();renderCached();renderBySelect();renderList();evaluate();
+}
+$("save").onclick=async()=>{
+  try{const r=await api("save",{doc:editedDoc()});S.dirty=false;$("dirty").textContent="";S.fileDoc=JSON.stringify(editedDoc());
+    try{localStorage.removeItem(LS());}catch(e){}
+    say("saved "+r.points+" points to "+r.path+" (the bot picks it up on its next start; changed conditions re-score this fight)");}
+  catch(e){say("not saved: "+e.message);}
+};
+window.addEventListener("beforeunload",e=>{if(S.dirty){e.preventDefault();e.returnValue="";}});
+$("addkill").onclick=()=>setPending({type:"kill"},null);
+$("enemy").onchange=e=>{S.enemy=e.target.value;evaluate();};
+$("by").onchange=e=>{S.by=e.target.value;evaluate();};
+$("find").onclick=find;
+$("addurl").onclick=()=>{const u=$("url").value.trim();if(u)download({url:u});};
+$("drop").onclick=async()=>{const keys=S.pulls.filter(p=>p.drop).map(p=>p.key);if(!keys.length)return;await api("drop",{keys});keys.forEach(k=>S.pullCache.delete(k));loadState(false);};
+$("c-text").oninput=debounce(loadTable,250);$("a-text").oninput=debounce(loadTable,250);
+$("c-phase").onchange=loadTable;$("a-phase").onchange=loadTable;
+$("tl-pull").onchange=e=>{const m=pullMarks(),t=m?m.times[e.target.value]:null;openPull(e.target.value).then(()=>{if(t!=null)scrollToTime(t);});};
+$("tl-pfilter").oninput=e=>{S.tl.pfilter=e.target.value;renderPullSelect();};
+$("tl-only").onchange=e=>{S.tl.only=e.target.checked;renderPullSelect();};
+$("tl-prev").onclick=()=>stepPull(-1);$("tl-next").onclick=()=>stepPull(1);
+$("zoom").oninput=e=>{const s=$("tlscroll"),mid=geo?tOf(s.scrollLeft+s.clientWidth/2):0;S.tl.zoom=+e.target.value;layout();scrollToTime(mid);drawTimeline();};
+$("tl-filter").oninput=debounce(e=>{S.tl.filter=$("tl-filter").value;layout();drawTimeline();},150);
+TABS.forEach(([k,label])=>$("tabs").append(h("button",{"data-t":k,on:{click:()=>showTab(k)}},label)));
+const startTab=location.hash.slice(1);
+loadState(true).then(()=>showTab(TABS.some(([k])=>k===startTab)?startTab:(S.pulls.length?"casts":"logs"))).catch(e=>say("could not load: "+e.message));
+</script>
+</body></html>
