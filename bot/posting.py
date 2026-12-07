@@ -62,7 +62,7 @@ async def party_thread(ctx, run, slot, party, channel):
         if thread is None:
             raise RuntimeError("thread not found")
         return thread
-    name = f" · {day_label(slot['slot_key'][:10])} {slot['slot_key'][11:16]} · Party {party['party_index'] + 1}"
+    name = f" · {day_label(slot['slot_key'][:10])} {slot['slot_key'][11:16]} ET · Party {party['party_index'] + 1}"
     thread = await channel.create_thread(name=(run["name"][:100 - len(name)] + name), auto_archive_duration=10080,
                                          type=discord.ChannelType.public_thread)
     ctx.db.set_party_thread(party["id"], thread.id)
@@ -198,7 +198,7 @@ async def post_rating_prompts(ctx):
                         ctx, e, "rate_prompt", thread_id, guild_id=parties[0]["guild_id"],
                         channel_id=retries.channel_of(thread), payload={"thread_id": str(thread_id),
                                                                         "party_ids": [p["id"] for p in parties]},
-                        what=f"post the rate button of {parties[0]['slot_key'][:10]} {parties[0]['slot_key'][11:16]} "
+                        what=f"post the rate button of {parties[0]['slot_key'][:10]} {parties[0]['slot_key'][11:16]} ET "
                              "(I need Send Messages in Threads)"):
                     continue                                   # anything else: next minute
         for p in parties:

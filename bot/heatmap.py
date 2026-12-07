@@ -100,7 +100,7 @@ def render_availability(db, run, cfg, day=None, preface=None):
             f"Looking for groups of {size}."]
     if preface:
         head = head[:1] + list(preface) + head[1:]
-    head.append(f"Times are {cfg['timezone']}. \"groups\" = how many full groups of {size} the ticks could make.")
+    head.append(f"Times are New York time (ET). \"groups\" = how many full groups of {size} the ticks could make.")
     days = defaultdict(list)
     for slot in db.run_slots(run["id"]):
         days[slot["slot_key"][:10]].append(slot["slot_key"])
@@ -141,7 +141,7 @@ def render(db, run, cfg, day=None, preface=None):
 
     head = [f"**{run['name']}** ({run['status']}): {len(signed)} players have ticked slots"
             + (f", {len(incomplete)} still need roles or prog" if incomplete else "") + ".",
-            f"Times are {cfg['timezone']}. MT/OT = main/off tank, RG/SH = regen/shield healer, ML/RN/CS = melee/ranged/caster: ticked players who can play that role (flex players count in each). "
+            f"Times are New York time (ET). MT/OT = main/off tank, RG/SH = regen/shield healer, ML/RN/CS = melee/ranged/caster: ticked players who can play that role (flex players count in each). "
             "\"fill\" = full parties the role mix could support, ignoring prog and limits; `--` = cannot fill."]
     if preface:
         head = head[:1] + list(preface) + head[1:]

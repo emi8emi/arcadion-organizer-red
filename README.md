@@ -149,8 +149,8 @@ one log line; players can still use `/rate`.
 The bot works in any server it is invited to. Runs, the organizer role, the reminder channel and the parties
 channel are all kept per server, and nothing from one server reaches another. To run it for several servers, leave
 `GUILD_ID` empty and, in each new server, an admin (Manage Server) runs `/settings set` to pick the organizer role,
-the reminder channel and the parties channel. Until the reminder channel is set, that server gets no export
-reminders (they are sent once it is set). What is shared on purpose: a player's profile (roles, prog, timezone,
+the reminder channel and the parties channel (and optionally `timezone`: the default for players who haven't set their own with `/availability timezone:`; New York otherwise, and per server unlike the channels). Until the reminder channel is set, that server gets no export
+reminders (they are sent once it is set). What is shared on purpose: a player's profile (roles, prog, timezone (`players.tz`; the older `players.timezone` column is unused),
 verified characters) follows them between servers, and every server writes to the same database. The dashboard is
 still single-server: login and the run list use `DISCORD_GUILD_ID`. There is no allowlist: anyone who can invite
 the bot can use it, so keep the bot private in the Discord developer portal if you do not want that.

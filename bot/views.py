@@ -460,8 +460,8 @@ class LimitsModal(discord.ui.Modal):
 # ---------------------------------------------------------------- rating (private, ephemeral only)
 
 def party_title(party):
-    """'Mon 02 Nov 17:00 · party 1' (local slot time, short enough for a button label)."""
-    return f"{_party_day(party)} {party['slot_key'][11:16]} · party {party['party_index'] + 1}"
+    """'Mon 02 Nov 17:00 ET · party 1' (New York time, the same for everyone; short enough for a button label)."""
+    return f"{_party_day(party)} {party['slot_key'][11:16]} ET · party {party['party_index'] + 1}"
 
 
 def _party_day(party):

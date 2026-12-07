@@ -46,7 +46,7 @@ def test_render_shows_counts_marker_and_legend(ctx, make_run):
     fill_one_party(ctx, run, SLOT)
     add_player(ctx, run, 21, ["regen"], 0, ["2026-11-02T18:30"])
     (msg,) = heatmap.render(ctx.db, run, ctx.cfg)
-    assert "9 players have ticked slots" in msg and "America/New_York" in msg
+    assert "9 players have ticked slots" in msg and "New York time (ET)" in msg
     assert "MT OT RG SH ML RN CS" in msg
     assert "17:00   1  1  1  1  2  1  1    8  ✓ ~1" in msg
     assert "18:30   0  0  1  0  0  0  0    1  --" in msg
