@@ -345,6 +345,11 @@ class DB:
                 self.conn.execute("UPDATE players SET tz = ? WHERE discord_id = ?", (tz, did))
         return self.get_player(did)
 
+    def panel_guilds(self):
+        """Ids of the servers with a posted player panel."""
+        return [r["guild_id"] for r in self.conn.execute(
+            "SELECT guild_id FROM guild_settings WHERE user_panel_message_id IS NOT NULL ORDER BY guild_id")]
+
     def set_player_tz(self, discord_id, tz):
         """The player's own timezone (players.tz), or None to follow the server's default again."""
         did = str(discord_id)

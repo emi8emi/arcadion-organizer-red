@@ -63,3 +63,22 @@ def test_no_role_changes_once_every_day_has_closed(ctx, make_run, clock):
     clock["now"] = NOW + timedelta(days=10)
     it = toggle(page, "regen")
     assert "closed for every day" in it.text and ctx.db.get_player("5")["roles"] == ""
+
+
+def test_back_after_the_menu_timed_out_gives_a_working_menu(ctx, make_run):
+    view = menu(ctx, make_run)
+    _, page = open_roles(view)
+    view.day = view.days[1]
+    view.stop()                                                     # what the 15-minute timeout does
+    back = player(5)
+    run_async(page.back.callback(back))
+    fresh = back.response.edits[-1]["view"]
+    assert isinstance(fresh, AvailabilityView) and fresh is not view and not fresh.is_finished()
+    assert fresh.day == view.days[1]                                # still on the day they were looking at
+
+
+def test_a_toggle_retires_the_page_it_replaced(ctx, make_run):
+    view = menu(ctx, make_run)
+    _, page = open_roles(view)
+    toggle(page, "regen")
+    assert page.is_finished()

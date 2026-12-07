@@ -162,7 +162,7 @@ with four buttons, private to whoever presses them and working after a restart: 
 Other… to type one). The bot updates its posted panels at start-up, so changes appear without setting the channel
 again; buttons of older panels keep working until then.
 Setting the channel again replaces the message, moving it deletes the old one, and `/settings clear` with
-"User panel channel" deletes it. The bot needs View Channel and Send Messages there, plus Pin Messages (or Manage
+"User panel channel" deletes it. The bot needs View Channel, Send Messages and Embed Links there, plus Pin Messages (or Manage
 Messages) to pin; it warns if it cannot. The message id is stored in migration `0004_user_panel.sql`.
 
 ## Further docs

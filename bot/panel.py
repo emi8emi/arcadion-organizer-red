@@ -175,14 +175,14 @@ async def refresh_panels(ctx):
     """At start-up: give every posted panel the current text and buttons (a new button doesn't appear on an old
     message by itself). Returns how many were updated; a missing message or channel is skipped."""
     done = 0
-    for row in ctx.db.conn.execute("SELECT guild_id FROM guild_settings WHERE user_panel_message_id IS NOT NULL"):
+    for guild_id in ctx.db.panel_guilds():
         try:
-            message = await _old_message(ctx, row["guild_id"])
+            message = await _old_message(ctx, guild_id)
             if message is not None:
                 await message.edit(content=None, embed=panel_card(), view=PanelView())
                 done += 1
         except Exception:
-            log.warning("could not update the panel of server %s", row["guild_id"], exc_info=True)
+            log.warning("could not update the panel of server %s", guild_id, exc_info=True)
     return done
 
 
@@ -247,11 +247,11 @@ async def install_panel(ctx, guild_id, channel):
     except discord.HTTPException as e:
         if await retries.add_if_forbidden(ctx, e, "panel", guild_id, guild_id=guild_id, channel_id=channel.id,
                                           payload={"guild_id": str(guild_id), "channel_id": str(channel.id)},
-                                          what="post and pin the player panel (I need View Channel, Send Messages "
+                                          what="post and pin the player panel (I need View Channel, Send Messages, Embed Links "
                                                "and Pin Messages)"):
-            return [f"⚠ I could not post the panel in {channel.mention}. I need View Channel and Send Messages "
+            return [f"⚠ I could not post the panel in {channel.mention}. I need View Channel, Send Messages and Embed Links "
                     "there; I'll post it by myself once I have them."]
-        return [f"⚠ I could not post the panel in {channel.mention}. I need View Channel and Send Messages there; "
+        return [f"⚠ I could not post the panel in {channel.mention}. I need View Channel, Send Messages and Embed Links there; "
                 "run /settings set user_panel_channel again once that is fixed."]
     ctx.db.set_guild_setting(guild_id, "user_panel_message_id", message.id)
     try:

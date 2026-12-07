@@ -306,7 +306,15 @@ class RolesBackButton(discord.ui.Button):
         super().__init__(label="← Back", style=discord.ButtonStyle.primary, row=2)
 
     async def callback(self, interaction):
-        await self.view.owner.refresh_after_edit(interaction)
+        page = self.view
+        page.stop()
+        owner = page.owner
+        if owner.is_finished():              # the menu timed out while the player was on this page: build it again
+            day = owner.day
+            owner = AvailabilityView(owner.ctx, owner.ctx.db.run(owner.run_id), owner.user_id, owner.display_name)
+            if day in owner.days:
+                owner.day = day
+        await owner.refresh_after_edit(interaction)
 
 
 class RolesPage(discord.ui.View):
@@ -340,6 +348,7 @@ class RolesPage(discord.ui.View):
             return await interaction.response.edit_message(content=self.text("⚠ Keep at least one role on."), view=self)
         have ^= {role}
         v.ctx.db.upsert_player(v.user_id, v.display_name, roles=sorted(have), now=v.ctx.now())
+        self.stop()                          # the new page takes over this message
         page = RolesPage(v)
         await interaction.response.edit_message(content=page.text(), view=page)
 
