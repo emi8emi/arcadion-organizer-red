@@ -9,8 +9,11 @@ import logging
 
 import discord
 
+from datetime import timedelta
+
 from .db import parse_iso
-from .parties import minutes_played, post_party_rating_prompt, reason_label, refresh_party_message
+from .parties import minutes_played, post_party_rating_prompt, reason_label, refresh_party_message, say_in_thread
+from .votes import expected_end, slot_end
 
 log = logging.getLogger("raidbot")
 
@@ -73,12 +76,121 @@ class PartyHelpButton(discord.ui.DynamicItem[discord.ui.Button], template=r"phel
         await press_help(interaction.client.ctx, interaction, self.party_id)
 
 
+class PartyStartedButton(discord.ui.DynamicItem[discord.ui.Button], template=r"pstart:(?P<party>[0-9]+)"):
+    """Press when the lockout really starts: the automatic end becomes this moment plus the slot's length."""
+
+    def __init__(self, party_id):
+        super().__init__(discord.ui.Button(label="🎮 We started", style=discord.ButtonStyle.primary,
+                                           custom_id=f"pstart:{party_id}"))
+        self.party_id = int(party_id)
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["party"]))
+
+    async def callback(self, interaction):
+        await press_start(interaction.client.ctx, interaction, self.party_id)
+
+
+class PartyFinishedButton(discord.ui.DynamicItem[discord.ui.Button], template=r"pfinish:(?P<party>[0-9]+)"):
+    """After an automatic end: press when the party really finished (once, within an hour)."""
+
+    def __init__(self, party_id):
+        super().__init__(discord.ui.Button(label="🏁 We actually finished", style=discord.ButtonStyle.primary,
+                                           custom_id=f"pfinish:{party_id}"))
+        self.party_id = int(party_id)
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["party"]))
+
+    async def callback(self, interaction):
+        await press_finish(interaction.client.ctx, interaction, self.party_id)
+
+
 class PartyActionsView(discord.ui.View):
-    def __init__(self, party_id, asked=False):
+    def __init__(self, party_id, asked=False, can_start=False, can_finish=False):
         super().__init__(timeout=None)
+        if can_start:
+            self.add_item(PartyStartedButton(party_id))
+        if can_finish:
+            self.add_item(PartyFinishedButton(party_id))
         self.add_item(PartyEndedButton(party_id))
         self.add_item(PartyHelpButton(party_id, asked))
         self.add_item(PartyEditButton(party_id))
+
+    @classmethod
+    def of(cls, party):
+        """The buttons a party has now: "We started" until it starts or ends, "We actually finished" after an
+        automatic end until it is pressed."""
+        keys = party.keys()
+        col = lambda name: party[name] if name in keys else None              # noqa: E731
+        return cls(party["id"], bool(col("help_requested_utc")),
+                   can_start=not col("started_utc") and not col("ended_utc"),
+                   can_finish=col("ended_by") == "auto" and not col("finished_utc"))
+
+
+FINISH_HOURS = 1        # "We actually finished" is refused this long after the automatic end
+START_EARLY_MINUTES = 30
+
+
+def _can_press(ctx, interaction, party_id):
+    me = str(interaction.user.id)
+    return me in {m["discord_id"] for m in ctx.db.party_members(party_id)} or _is_organizer(ctx, interaction.user)
+
+
+async def press_start(ctx, interaction, party_id):
+    """🎮 We started: record when the lockout really started (once), so the party ends that long after it."""
+    party, now = ctx.db.party(party_id), ctx.now()
+    if party is None or party["status"] not in ("confirmed", "done"):
+        return await _reply(interaction, "That party is not active.")
+    if not _can_press(ctx, interaction, party_id):
+        return await _reply(interaction, "Only the players in this party (or organizers) can press this.")
+    if party["started_utc"]:
+        return await _reply(interaction, "The start was already recorded at "
+                                         f"{discord.utils.format_dt(parse_iso(party['started_utc']), 't')}.")
+    start = parse_iso(party["start_utc"])
+    if party["ended_utc"] or now >= slot_end(party):
+        return await _reply(interaction, "This slot is already over, so the start can't change any more.")
+    if now < start - timedelta(minutes=START_EARLY_MINUTES):
+        return await _reply(interaction, f"You can press this from {START_EARLY_MINUTES} minutes before the slot "
+                                         f"starts ({discord.utils.format_dt(start, 'R')}).")
+    if not ctx.db.set_party_started(party_id, now):
+        return await _reply(interaction, "Someone just recorded the start.")
+    ends = discord.utils.format_dt(expected_end(ctx.db.party(party_id)), "t")
+    await _reply(interaction, f"🎮 Got it, have a good prog! I'll end the party automatically at {ends}. If you finish "
+                              "earlier, press **Party ended**.")
+    await refresh_party_message(ctx, party_id)
+    await say_in_thread(ctx, party_id, f"🎮 <@{interaction.user.id}> started the lockout at "
+                                       f"{discord.utils.format_dt(now, 't')}. The party ends automatically at {ends}.")
+
+
+async def press_finish(ctx, interaction, party_id):
+    """🏁 We actually finished: after an automatic end, record when the party really finished (once, within an hour)."""
+    party, now = ctx.db.party(party_id), ctx.now()
+    if party is None or party["status"] not in ("confirmed", "done"):
+        return await _reply(interaction, "That party is not active.")
+    if not _can_press(ctx, interaction, party_id):
+        return await _reply(interaction, "Only the players in this party (or organizers) can press this.")
+    if not party["ended_utc"] or party["ended_by"] != "auto":
+        return await _reply(interaction, "This is for after I end a party automatically. To end it yourself, press "
+                                         "**Party ended**.")
+    if party["finished_utc"]:
+        return await _reply(interaction, "The real end was already recorded at "
+                                         f"{discord.utils.format_dt(parse_iso(party['finished_utc']), 't')}.")
+    if now - parse_iso(party["ended_utc"]) > timedelta(hours=FINISH_HOURS):
+        return await _reply(interaction, "It's been more than an hour since the party ended automatically, so I can't "
+                                         "record a later finish any more.")
+    started = parse_iso(party["started_utc"] or party["start_utc"])
+    if not ctx.db.set_party_finished(party_id, now, max(0, round((now - started).total_seconds() / 60))):
+        return await _reply(interaction, "Someone just recorded the end.")
+    await _reply(interaction, "🏁 Thanks! I noted the real end. This keeps your play time right and helps us find the "
+                              "right logs for your prog.")
+    from .prog_queue import party_finished
+    party_finished(ctx, party_id)                     # FFLogs: search up to the real end
+    await refresh_party_message(ctx, party_id)
+    await say_in_thread(ctx, party_id, f"🏁 <@{interaction.user.id}> recorded the real end: "
+                                       f"{discord.utils.format_dt(now, 't')}.")
 
 
 class WhySwappedButton(discord.ui.DynamicItem[discord.ui.Button], template=r"pwhy:(?P<change>[0-9]+)"):
@@ -172,7 +284,7 @@ async def confirm_end(ctx, interaction, party_id, override):
     if now < parse_iso(party["start_utc"]):
         return await interaction.response.edit_message(content="The slot has not started yet.", view=None)
     ctx.db.end_party(party_id, now, interaction.user.id, minutes_played(party, now),
-                     actor_id=interaction.user.id, override=override)
+                     actor_id=interaction.user.id, override=override, scheduled_end=slot_end(party))
     await interaction.response.edit_message(content="✅ Marked as ended. The rating button is in the thread.", view=None)
     from .prog_queue import enqueue_party_end
     enqueue_party_end(ctx, party_id)                 # look the members up on FFLogs once the logs are up

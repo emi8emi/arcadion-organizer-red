@@ -19,7 +19,8 @@ from .snapshots import take_due_snapshots
 from .panel import PanelButton
 from .views import RatePartyButton
 from .parties import auto_end_parties
-from .party_views import PartyEditButton, PartyEndedButton, PartyHelpButton, WhySwappedButton
+from .party_views import (PartyEditButton, PartyEndedButton, PartyFinishedButton, PartyHelpButton, PartyStartedButton,
+                          WhySwappedButton)
 from .confirm_views import CancelButton, ConfirmButton
 from .confirmations import send_confirmation_reminders
 from .threads_cleanup import cleanup_threads
@@ -41,6 +42,11 @@ def build_ctx(cfg):
         lodestone=LodestoneClient(cfg["lodestone_region"]), fflogs=fflogs)
     if fflogs is not None:                          # remember when FFLogs stops answering (see reminders.watch_fflogs)
         fflogs.monitor = lambda ok, error: ctx.db.record_service("fflogs", ok, ctx.now(), error)
+    from .lyrics import Lyrics
+    if Lyrics.available():                          # announcement lyrics (luneby); without it they are just left out
+        ctx.lyrics = Lyrics(str(ROOT / cfg.get("lyrics_cache", "data/luneby.db")))
+    else:
+        log.info("luneby is not installed: announcements have no lyrics")
     return ctx
 
 
@@ -81,9 +87,29 @@ class RaidBot(discord.Client):
                         "they belong to no server and are ignored. Set GUILD_ID (your home server) or configure "
                         "each server with /settings.")
         self.add_dynamic_items(RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, WhySwappedButton,
+                               PartyStartedButton, PartyFinishedButton,
                                ConfirmButton, CancelButton, PanelButton)           # the thread buttons keep working after a restart
         self.reminder_loop.start()
         self.prog_loop.start()
+        self.loop.create_task(self._register_lyrics())
+
+    async def _register_lyrics(self):
+        """Refill luneby's cache with every server's lyrics source (in the background: it may take a while)."""
+        from .lyrics import register_all
+        try:
+            n = await register_all(self.ctx)
+            if n:
+                log.info("lyrics ready for %d server(s)", n)
+        except Exception:
+            log.exception("registering the lyrics sources failed")
+
+    async def close(self):
+        if self.ctx.lyrics is not None:
+            try:
+                await self.ctx.lyrics.close()
+            except Exception:
+                log.warning("closing luneby failed", exc_info=True)
+        await super().close()
 
     def _role_members(self, guild_id, role_id):
         guild = self.get_guild(int(guild_id))

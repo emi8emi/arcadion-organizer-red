@@ -12,18 +12,28 @@ from .services import cutoff_of, day_label, find_channel, open_days, server_sett
 log = logging.getLogger("raidbot")
 
 
-def announcement_text(ctx, run, rows):
-    """The message posted when an event opens: optional role ping, the organizer's text, the cutoff per day."""
+ANNOUNCE_COLOR = 0x8E6CEF
+
+
+async def announcement(ctx, run, rows):
+    """The message posted when an event opens: (content, embed). The content is only the role ping (pings inside an
+    embed don't notify); the card holds the organizer's text, one field per day with its signup cutoff, and a lyric
+    footer when the server has a lyrics source (/settings set lyrics)."""
+    from .lyrics import footer
     spec = events.spec_from_run(ctx.db, run, ctx.cfg, ctx.grid)
     a = spec.get("announce") or {}
-    ping = f"<@&{a['ping_role_id']}> " if a.get("ping_role_id") else ""
-    lines = [f"{ping}**{run['name']}** is open for signups!"]
-    if a.get("message"):
-        lines.append(a["message"])
-    lines.append("Sign up with /availability. Signups close:")
-    lines += [f"• {day_label(r['day'])}: {discord.utils.format_dt(cutoff_of(r), 'F')} "
-              f"({discord.utils.format_dt(cutoff_of(r), 'R')})" for r in rows]
-    return "\n".join(lines)[:2000]
+    ping = f"<@&{a['ping_role_id']}>" if a.get("ping_role_id") else None
+    text = (a.get("message") + "\n\n") if a.get("message") else ""
+    card = discord.Embed(title=f"{run['name']} — signups are open!"[:256], color=ANNOUNCE_COLOR,
+                         description=(text + "➜ Sign up with **/availability**. Each day closes at its time below.")[:4000])
+    for r in rows[:25]:
+        cut = cutoff_of(r)
+        card.add_field(name=f"📅 {day_label(r['day'])}", inline=True,
+                       value=f"closes {discord.utils.format_dt(cut, 'f')}\n({discord.utils.format_dt(cut, 'R')})")
+    lyric = await footer(ctx, run["guild_id"])
+    if lyric:
+        card.set_footer(text=lyric)
+    return ping, card
 
 
 async def announce(ctx, run, rows):
@@ -50,7 +60,8 @@ async def announce(ctx, run, rows):
 async def post_announcement(ctx, run, rows, channel_id):
     """Post the announcement now (raises what Discord raises) and remember it."""
     channel = await ctx.get_channel(int(channel_id))
-    message = await channel.send(announcement_text(ctx, run, rows),
+    content, card = await announcement(ctx, run, rows)
+    message = await channel.send(content, embed=card,
                                  allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False))
     ctx.db.set_announce_message(run["id"], message.id)
 

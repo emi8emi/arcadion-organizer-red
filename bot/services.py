@@ -56,6 +56,7 @@ class Ctx:
     send_dm: Optional[Callable] = None            # async (user_id, text, view=None): DM a user, raises when Discord refuses
     role_members: Optional[Callable] = None       # (guild_id, role_id) -> ids of the role's members, or None when unknown
     emojis: dict = field(default_factory=dict)    # the bot application's emojis by name (<:MT:id>), set by the bot
+    lyrics: object = None                         # bot.lyrics.Lyrics (luneby) for announcement flavor, or None
 
 
 def day_label(day):

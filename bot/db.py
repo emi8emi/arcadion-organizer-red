@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 21
+REQUIRED_SCHEMA_VERSION = 22
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -836,6 +836,21 @@ class DB:
                                 (str(guild_id),)).fetchone()
         return row["thread_cleanup_days"] if row else None
 
+    def guild_lyrics(self, guild_id):
+        """This server's /settings lyrics source (playlist URL or artist name), or None."""
+        row = self.conn.execute("SELECT lyrics_source FROM guild_settings WHERE guild_id = ?",
+                                (str(guild_id),)).fetchone()
+        return row["lyrics_source"] if row else None
+
+    def set_guild_lyrics(self, guild_id, source):
+        with self.conn:
+            self.conn.execute("INSERT INTO guild_settings (guild_id) VALUES (?) ON CONFLICT DO NOTHING", (str(guild_id),))
+            self.conn.execute("UPDATE guild_settings SET lyrics_source = ? WHERE guild_id = ?", (source, str(guild_id)))
+
+    def all_guild_lyrics(self):
+        return [(r["guild_id"], r["lyrics_source"]) for r in self.conn.execute(
+            "SELECT guild_id, lyrics_source FROM guild_settings WHERE lyrics_source IS NOT NULL ORDER BY guild_id")]
+
     def set_guild_cleanup_days(self, guild_id, days):
         with self.conn:
             self.conn.execute("INSERT INTO guild_settings (guild_id) VALUES (?) ON CONFLICT DO NOTHING", (str(guild_id),))
@@ -917,7 +932,7 @@ class DB:
             where = " AND r.guild_id IS NOT DISTINCT FROM ? AND (s.start_utc <= ? OR p.ended_utc <= ?)"
             args = [guild_id, iso(started_before), iso(started_before)]
         return self.conn.execute(
-            f"""SELECT p.id, p.thread_id, p.ended_utc, p.run_id, s.slot_key, s.start_utc, s.minutes, s.actual_minutes,
+            f"""SELECT p.id, p.thread_id, p.ended_utc, p.started_utc, p.run_id, s.slot_key, s.start_utc, s.minutes, s.actual_minutes,
                       r.guild_id
                FROM parties p JOIN slots s ON s.id = p.slot_id JOIN runs r ON r.id = p.run_id
                WHERE p.thread_id IS NOT NULL AND p.thread_deleted_utc IS NULL{where}
@@ -1450,7 +1465,7 @@ class DB:
         """Every approved party the player is in, newest first (all runs), joined with its slot."""
         return self.conn.execute(
             """SELECT p.id AS party_id, p.run_id, p.party_index, p.status, s.id AS slot_id, s.slot_key,
-                      s.start_utc, s.minutes, s.actual_minutes, p.ended_utc,
+                      s.start_utc, s.minutes, s.actual_minutes, p.ended_utc, p.started_utc,
                       COALESCE(p.thread_deleted_utc, CASE WHEN p.thread_id IS NULL THEN s.thread_deleted_utc END) AS thread_gone_utc
                FROM party_members m JOIN parties p ON p.id = m.party_id JOIN slots s ON s.id = p.slot_id
                WHERE m.discord_id = ? AND p.status IN ('confirmed', 'done') ORDER BY s.start_utc DESC, p.id""",
@@ -1480,7 +1495,7 @@ class DB:
         row = self.conn.execute("SELECT * FROM party_originals WHERE party_id = ?", (party_id,)).fetchone()
         return None if row is None else {"target_idx": row["target_idx"], "members": json.loads(row["members_json"])}
 
-    def end_party(self, party_id, now, by, minutes, actor_id=None, override=False):
+    def end_party(self, party_id, now, by, minutes, actor_id=None, override=False, scheduled_end=None):
         """Mark a party done and log `minutes` of play for each member. `by` is a discord id or 'auto'.
 
         Returns False when it was already ended. `minutes` is the time played (see parties.minutes_played).
@@ -1489,8 +1504,9 @@ class DB:
         if party is None or party["ended_utc"] or party["status"] not in ("confirmed", "done"):
             return False
         with self.conn:
-            self.conn.execute("UPDATE parties SET status = 'done', ended_utc = ?, ended_by = ? WHERE id = ?",
-                              (iso(now), str(by), party_id))
+            self.conn.execute("UPDATE parties SET status = 'done', ended_utc = ?, ended_by = ?, scheduled_end_utc = ? "
+                              "WHERE id = ?", (iso(now), str(by), iso(scheduled_end) if scheduled_end else None,
+                                               party_id))
             self.conn.executemany(
                 "INSERT INTO play_log (slot_id, discord_id, minutes) VALUES (?, ?, ?) "
                 "ON CONFLICT (slot_id, discord_id) DO UPDATE SET minutes = excluded.minutes",
@@ -1522,8 +1538,33 @@ class DB:
     def parties_to_auto_end(self):
         """Confirmed parties with their slot's timing; the caller checks whether the slot has run out."""
         return self.conn.execute(
-            """SELECT p.id, s.start_utc, s.minutes, s.actual_minutes FROM parties p JOIN slots s ON s.id = p.slot_id
-               WHERE p.status = 'confirmed' ORDER BY s.start_utc, p.id""").fetchall()
+            """SELECT p.id, p.started_utc, s.start_utc, s.minutes, s.actual_minutes FROM parties p
+               JOIN slots s ON s.id = p.slot_id WHERE p.status = 'confirmed' ORDER BY s.start_utc, p.id""").fetchall()
+
+    def set_party_started(self, party_id, now):
+        """'We started': once. Returns False when it was already set."""
+        with self.conn:
+            return self.conn.execute("UPDATE parties SET started_utc = ? WHERE id = ? AND started_utc IS NULL",
+                                     (iso(now), party_id)).rowcount == 1
+
+    def set_party_finished(self, party_id, now, minutes):
+        """'We actually finished': once, after an automatic end; the members' play time becomes `minutes`."""
+        party = self.party(party_id)
+        with self.conn:
+            if self.conn.execute("UPDATE parties SET finished_utc = ? WHERE id = ? AND finished_utc IS NULL",
+                                 (iso(now), party_id)).rowcount != 1:
+                return False
+            self.conn.executemany(
+                "UPDATE play_log SET minutes = ? WHERE slot_id = ? AND discord_id = ?",
+                [(minutes, party["slot_id"], m["discord_id"]) for m in self.party_members(party_id)])
+        return True
+
+    def widen_party_jobs(self, party_id, start, end):
+        """Queued FFLogs lookups of a party search this window instead. Returns how many were changed."""
+        with self.conn:
+            return self.conn.execute(
+                "UPDATE prog_jobs SET window_start_utc = ?, window_end_utc = ? WHERE party_id = ? AND status = 'queued'",
+                (iso(start), iso(end), party_id)).rowcount
 
     def standby_pool(self, slot_id):
         """Players who could fill in for a slot: ticked it (or were put back on standby) and sit in no approved party then."""

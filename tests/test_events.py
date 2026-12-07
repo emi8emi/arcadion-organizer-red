@@ -177,8 +177,12 @@ def test_opening_posts_the_announcement_with_the_role_ping_once(ctx, channels):
     run_async(handlers.run_open(ctx, it, "uwu week 1"))
     assert "is open" in it.text and "Announced in <#11>" in it.text
     [post] = channels[11].sent
-    assert post["content"].startswith("<@&456> **UWU week 1** is open for signups!") and "Bring snacks" in post["content"]
-    assert "Mon 02 Nov" in post["content"] and "/availability" in post["content"]
+    assert post["content"] == "<@&456>"                                    # the ping stays outside the card
+    card = post["embed"]
+    assert card.title == "UWU week 1 — signups are open!" and "Bring snacks" in card.description
+    assert [f.name for f in card.fields] == ["📅 Mon 02 Nov", "📅 Wed 04 Nov"]
+    assert "closes <t:" in card.fields[0].value and ":R>" in card.fields[0].value
+    assert "/availability" in card.description and card.footer.text is None   # no lyrics source set
     assert post["allowed_mentions"].roles is True and post["allowed_mentions"].everyone is False
     assert ctx.db.run(run["id"])["announce_message_id"] == "9001"
     ctx.db.set_run_status(run["id"], "draft")                                    # reopening does not post again

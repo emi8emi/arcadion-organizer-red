@@ -114,8 +114,17 @@ Parties approved before per-party threads existed keep their shared slot thread.
 
 * **Party ended** (any member, or an organizer): refused before the slot starts, asks for confirmation, then marks
   the party done, logs the minutes played for burnout tracking and posts the rating button. An organizer can end it
-  for everyone or undo an ended party. When a slot's length runs out, the minute loop ends its parties
-  automatically.
+  for everyone or undo an ended party. When a party's time runs out, the minute loop ends it automatically.
+* **🎮 We started** (any member, or an organizer; once): press when the lockout really starts, from 30 minutes before
+  the slot until its end. The party then ends automatically the slot's length after that moment, even past the
+  slot's scheduled end; ratings and thread cleanup follow that end. The thread is told when it will end.
+* **🏁 We actually finished** (any member, or an organizer; once): shows after an automatic end, and the thread is
+  told about it. Press when the party really finished, at most 1 hour after the automatic end (later presses are
+  refused). It records the real end, corrects the play time (real start to real end), and widens the FFLogs lookup to
+  the real start and end.
+* **Stored times:** a party keeps its natural end (`scheduled_end_utc`, the slot's end), its automatic or button end
+  (`ended_utc`, `ended_by`), its real start (`started_utc`) and its real end (`finished_utc`). The FFLogs lookup
+  searches from the real start (else the slot's start) to the real end (else the end) ± `prog_window_margin_minutes`.
 * **/run hub** (organizers): one private panel per event. Pick a day and a slot; the overview shows each day's
   state and cutoff, every slot with who ticked (role counts, how many full parties the role mix could make),
   approved and draft parties, and the next step. **Who signed up** lists the slot's players (as Discord mentions, so each shows the person's current

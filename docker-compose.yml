@@ -50,6 +50,7 @@ services:
       - ./config.json:/app/config.json:ro
       - ./prog_points:/app/prog_points:ro
       - exports:/app/exports
+      - botdata:/app/data                       # luneby's lyrics cache
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -57,3 +58,4 @@ services:
 volumes:
   pgdata:
   exports:
+  botdata:

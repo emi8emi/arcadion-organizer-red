@@ -49,6 +49,8 @@ DEFAULTS = {
     "thread_cleanup_days": 2,        # delete a party's thread this many days after it ended (0 = never; /settings)
     "retry_minutes": 10,             # retry a Discord action that failed for a missing permission this often
     "retry_days": 7,                 # ... and give up on it after this many days
+    "lyrics_cache": "data/luneby.db",  # luneby's cache for announcement lyrics (/settings set lyrics)
+    "lyrics_timeout_seconds": 3,     # an announcement waits at most this long for a lyric, then goes without
     "vote_expiry_days": 90,          # older votes stop counting (export and /votes summary)
     "vote_floor": 3,                 # /votes summary and /feedback summary hide ratings of players with fewer votes than this
     # How strongly tagged feedback counts as a dislike from the reporter towards the player named (0 = not at all);

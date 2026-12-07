@@ -1,0 +1,104 @@
+"""The real start and end of a party: 🎮 We started and 🏁 We actually finished (migration 0022)."""
+from datetime import datetime, timedelta, timezone
+
+from bot import parties, party_views
+from bot.db import iso
+from bot.prog_queue import party_window
+from bot.votes import party_end
+from conftest import organizer, player, run_async
+from test_party_actions import approved, end_it
+
+START = datetime(2026, 11, 2, 22, 0, tzinfo=timezone.utc)      # S2: Mon 2 Nov 17:00 Eastern, 90 minutes
+
+
+def start(ctx, pid, who=1):
+    it = organizer(user_id=who) if who == 500 else player(who)
+    run_async(party_views.press_start(ctx, it, pid))
+    return it
+
+
+def finish(ctx, pid, who=1):
+    it = player(who)
+    run_async(party_views.press_finish(ctx, it, pid))
+    return it
+
+
+def buttons(thread):
+    view = [e for e in thread.edits if e.get("view") is not None][-1]["view"]
+    return [c.item.custom_id for c in view.children]
+
+
+def test_we_started_moves_the_automatic_end_past_the_slot(ctx, make_run, clock):
+    run, pid, thread, chan = approved(ctx, make_run)
+    clock["now"] = START + timedelta(minutes=20)
+    it = start(ctx, pid)
+    assert "automatically" in it.text
+    p = ctx.db.party(pid)
+    assert p["started_utc"] == iso(START + timedelta(minutes=20))
+    assert party_end(p) == START + timedelta(minutes=110)
+    assert f"pstart:{pid}" not in buttons(thread)
+    assert any("started" in (m.get("content") or "") for m in thread.sent)
+    clock["now"] = START + timedelta(minutes=95)                         # past the slot's end, still playing
+    assert run_async(parties.auto_end_parties(ctx)) == []
+    clock["now"] = START + timedelta(minutes=110)
+    assert run_async(parties.auto_end_parties(ctx)) == [pid]
+    p = ctx.db.party(pid)
+    assert p["ended_utc"] == iso(START + timedelta(minutes=110))
+    assert p["scheduled_end_utc"] == iso(START + timedelta(minutes=90))    # when it would have ended naturally
+    assert f"pfinish:{pid}" in buttons(thread)
+    assert "We actually finished" in thread.sent[-1]["content"]           # told in the thread, not just a button
+
+
+def test_we_started_is_for_members_and_organizers_once_and_in_its_window(ctx, make_run, clock):
+    run, pid, thread, chan = approved(ctx, make_run)
+    clock["now"] = START - timedelta(minutes=31)
+    assert "30 minutes" in start(ctx, pid).text and not ctx.db.party(pid)["started_utc"]
+    clock["now"] = START - timedelta(minutes=10)
+    assert "only" in start(ctx, pid, who=99).text.lower() and not ctx.db.party(pid)["started_utc"]
+    start(ctx, pid, who=500)                                               # an organizer may press it
+    assert ctx.db.party(pid)["started_utc"] == iso(START - timedelta(minutes=10))
+    assert "already" in start(ctx, pid, who=2).text
+    assert ctx.db.party(pid)["started_utc"] == iso(START - timedelta(minutes=10))
+
+
+def test_we_started_is_refused_once_the_slot_is_over(ctx, make_run, clock):
+    run, pid, thread, chan = approved(ctx, make_run)
+    clock["now"] = START + timedelta(minutes=91)
+    assert "over" in start(ctx, pid).text and not ctx.db.party(pid)["started_utc"]
+
+
+def test_we_actually_finished_records_the_real_end_once(ctx, make_run, clock):
+    run, pid, thread, chan = approved(ctx, make_run)
+    clock["now"] = START + timedelta(minutes=20)
+    start(ctx, pid)
+    clock["now"] = START + timedelta(minutes=110)
+    run_async(parties.auto_end_parties(ctx))
+    clock["now"] = START + timedelta(minutes=150)
+    finish(ctx, pid, who=2)
+    p = ctx.db.party(pid)
+    assert p["finished_utc"] == iso(START + timedelta(minutes=150))
+    minutes = {r["minutes"] for r in ctx.db.conn.execute("SELECT minutes FROM play_log WHERE slot_id = ?",
+                                                          (p["slot_id"],))}
+    assert minutes == {130}                                                 # real start to real end
+    assert f"pfinish:{pid}" not in buttons(thread)
+    assert "already" in finish(ctx, pid).text
+    assert party_window(ctx, p) == (START - timedelta(minutes=10), START + timedelta(minutes=180))
+
+
+def test_we_actually_finished_needs_an_automatic_end_within_the_hour(ctx, make_run, clock):
+    run, pid, thread, chan = approved(ctx, make_run)
+    clock["now"] = START + timedelta(minutes=30)
+    assert "automatically" in finish(ctx, pid).text and not ctx.db.party(pid)["finished_utc"]
+    clock["now"] = START + timedelta(minutes=90)
+    run_async(parties.auto_end_parties(ctx))
+    clock["now"] = START + timedelta(minutes=151)                           # 61 minutes after the automatic end
+    assert "hour" in finish(ctx, pid).text and not ctx.db.party(pid)["finished_utc"]
+    assert "only" in finish(ctx, pid, who=99).text.lower()
+
+
+def test_an_early_end_with_the_button_has_no_finish_button(ctx, make_run, clock):
+    run, pid, thread, chan = approved(ctx, make_run)
+    clock["now"] = START + timedelta(minutes=60)
+    end_it(ctx, pid, 1)
+    assert f"pfinish:{pid}" not in buttons(thread)
+    assert "automatically" in finish(ctx, pid).text

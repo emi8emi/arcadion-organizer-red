@@ -662,6 +662,8 @@ def settings_lines(ctx, guild_id):
         else:
             lines.append(f"**{label}:** not set")
     lines.append(cleanup_line(ctx, guild_id))
+    source = ctx.db.guild_lyrics(guild_id)
+    lines.append(f"**Announcement lyrics:** {source}" if source else "**Announcement lyrics:** not set")
     waiting = len(ctx.db.retries_of(guild_id))
     if waiting:
         lines.append(f"**Waiting on a permission:** {waiting} action{'s' if waiting != 1 else ''}; I retry every "
@@ -780,7 +782,7 @@ async def settings_retry(ctx, interaction):
 
 
 async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=None, parties_channel=None,
-                       user_panel_channel=None, thread_cleanup_days=None):
+                       user_panel_channel=None, thread_cleanup_days=None, lyrics=None):
     if not await require_manage_server(interaction):
         return
     given = {"organizer_role_id": organizer_role, "reminder_channel_id": reminder_channel,
@@ -788,17 +790,21 @@ async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=N
     given = {k: v for k, v in given.items() if v is not None}
     if thread_cleanup_days is not None:
         ctx.db.set_guild_cleanup_days(interaction.guild_id, max(0, min(int(thread_cleanup_days), 60)))
-    if not given and thread_cleanup_days is not None:
-        return await say(interaction, "\n".join(["Saved.", *settings_lines(ctx, interaction.guild_id)]))
+    notes = []
+    if lyrics is not None and lyrics.strip():
+        notes += await _set_lyrics(ctx, interaction, lyrics.strip())
+    if not given and (thread_cleanup_days is not None or lyrics is not None):
+        return await say(interaction, "\n".join(["Saved.", *settings_lines(ctx, interaction.guild_id), *notes])[:1990])
     if not given:
         return await say(interaction, "Pick at least one option to set.\n"
                          + "\n".join(settings_lines(ctx, interaction.guild_id)))
     from . import panel                                         # panel imports handlers
-    warnings = []
+    warnings = notes
     me = interaction.guild.me
     for key, obj in given.items():
         if key == "user_panel_channel_id":
-            await interaction.response.defer(ephemeral=True)     # posting and pinning can take a moment
+            if not interaction.response.is_done():
+                await interaction.response.defer(ephemeral=True)  # posting and pinning can take a moment
             warnings.extend(await panel.install_panel(ctx, interaction.guild_id, obj))
             continue
         ctx.db.set_guild_setting(interaction.guild_id, key, obj.id)
@@ -812,9 +818,26 @@ async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=N
     await say(interaction, "\n".join(["Saved.", *settings_lines(ctx, interaction.guild_id), *warnings])[:1990])
 
 
+async def _set_lyrics(ctx, interaction, source):
+    """Check the source with luneby (a lookup: defer first) and save it. Returns note lines for the reply."""
+    from .lyrics import LyricsError, register
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True)
+    try:
+        n = await register(ctx, interaction.guild_id, source)
+    except LyricsError as e:
+        return [f"⚠ Announcement lyrics not saved: {e}."]
+    ctx.db.set_guild_lyrics(interaction.guild_id, source[:300])
+    return [f"🎵 Announcement lyrics come from {source} ({n} songs)."]
+
+
 async def settings_clear(ctx, interaction, setting):
     if not await require_manage_server(interaction):
         return
+    if setting == "lyrics_source":
+        ctx.db.set_guild_lyrics(interaction.guild_id, None)
+        return await say(interaction, "\n".join(["Cleared **Announcement lyrics**.",
+                                                 *settings_lines(ctx, interaction.guild_id)]))
     if setting == "thread_cleanup_days":
         ctx.db.set_guild_cleanup_days(interaction.guild_id, None)
         return await say(interaction, "\n".join(["Cleared **Thread cleanup**.", *settings_lines(ctx, interaction.guild_id)]))

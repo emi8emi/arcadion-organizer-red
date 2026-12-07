@@ -13,7 +13,7 @@ from . import characters as ch
 from . import prog_map, progscore
 from .db import parse_iso
 from .fflogs_api import FFLogsError
-from .votes import slot_end
+from .votes import party_end
 
 log = logging.getLogger("raidbot")
 
@@ -90,8 +90,23 @@ def backfill(ctx):
 
 
 def party_window(ctx, party):
+    """Where FFLogs is searched for a party's logs: from when it really started ("We started", else the slot's start)
+    to when it really ended ("We actually finished", else its end), plus a margin on both sides."""
     margin = timedelta(minutes=ctx.cfg.get("prog_window_margin_minutes", 30))
-    return parse_iso(party["start_utc"]) - margin, slot_end(party) + margin
+    start = parse_iso(party["started_utc"] or party["start_utc"])
+    end = parse_iso(party["finished_utc"] or party["ended_utc"]) if (party["finished_utc"] or party["ended_utc"]) \
+        else party_end(party)
+    return start - margin, end + margin
+
+
+def party_finished(ctx, party_id):
+    """The party recorded its real end: queued lookups search the new window; finished ones are queued again."""
+    if not enabled(ctx):
+        return 0
+    party = ctx.db.party(party_id)
+    if ctx.db.widen_party_jobs(party_id, *party_window(ctx, party)):
+        return 0
+    return enqueue_party_end(ctx, party_id)
 
 
 def enqueue_party_end(ctx, party_id):
