@@ -116,8 +116,8 @@ def test_menu_shows_each_days_cutoff_and_the_current_prog(ctx, make_run, clock):
         assert re.search(r"Mon 02 Nov: <t:\d+:R>", text) and re.search(r"Tue 03 Nov: <t:\d+:R>", text)
         desc = {o.value: o.description for o in view.day_select.options}
         assert desc == {"2026-11-01": "0 ticked · closed",
-                        "2026-11-02": "1 ticked · closes Sun 23:59 EST",
-                        "2026-11-03": "0 ticked · closes Mon 23:59 EST"}
+                        "2026-11-02": "1 ticked · closes Sun 23:59 ET",
+                        "2026-11-03": "0 ticked · closes Mon 23:59 ET"}
     run_async(scenario())
 
 

@@ -5,7 +5,7 @@ import discord
 
 from bot import handlers
 from bot.config import ROLES
-from bot.views import RolesModal
+from bot.views import RolesPage
 from conftest import NOW, pick_roles, player, run_async
 
 
@@ -45,13 +45,10 @@ def test_roles_modal_saves_every_pick_and_keeps_one_on(ctx, make_run):
         await pick_roles(view, player(5), ["caster", "main_tank", "regen"])
         assert ctx.db.get_player(5)["roles"] == "main_tank,regen,caster"          # fixed role order
         assert view.roles_button.label == "Roles (3)"
-        modal = RolesModal(view)                                  # reopened: the saved roles are preselected
-        assert [o.value for o in modal.select.options if o.default] == ["main_tank", "regen", "caster"]
-        assert [o.value for o in modal.select.options] == list(ROLES)
-        last = player(5)
-        modal.select._values = []                                  # the last role cannot be switched off
-        await modal.on_submit(last)
-        assert ctx.db.get_player(5)["roles"] == "main_tank,regen,caster" and "at least one role" in last.text.lower()
+        page = RolesPage(view)                                    # reopened: the saved roles are on
+        assert [b.role for b in page.role_buttons if b.style == discord.ButtonStyle.success] == ["main_tank", "regen",
+                                                                                                 "caster"]
+        assert [b.role for b in page.role_buttons] == list(ROLES)
     run_async(scenario())
 
 

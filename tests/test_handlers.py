@@ -205,7 +205,7 @@ def test_availability_rejects_unknown_timezone(ctx, make_run):
     make_run()
     assert "not a timezone name" in do(ctx, handlers.availability, player(5), "Mars/Base").text
     it = do(ctx, handlers.availability, player(5), "America/Chicago")
-    assert ctx.db.get_player(5)["timezone"] == "America/Chicago" and it.response.sent[0]["view"]
+    assert ctx.db.get_player(5)["tz"] == "America/Chicago" and it.response.sent[0]["view"]
 
 
 def test_menu_saves_every_click(ctx, make_run):
@@ -240,7 +240,7 @@ def test_menu_saves_every_click(ctx, make_run):
         view.day_select._values = ["2026-11-02"]
         await view.day_select.callback(player(5))
         assert view.day == "2026-11-02"
-        assert [o.label for o in view.slot_select.options][6] == "17:00 EST"
+        assert [o.label for o in view.slot_select.options][6] == "17:00 ET"
         assert all(o.value.startswith("2026-11-02") for o in view.slot_select.options)
 
         it2 = player(5)
@@ -344,7 +344,8 @@ def test_a_new_player_has_no_roles_and_is_warned_until_they_pick_some(ctx, make_
         assert "will not be placed in any party" in it.response.sent[0]["content"]
         modal_roles = player(7)
         await view.roles_button.callback(modal_roles)
-        assert not [o for o in modal_roles.response.modals[0].select.options if o.default]
+        page = modal_roles.response.edits[-1]["view"]
+        assert not [b for b in page.role_buttons if b.style == discord.ButtonStyle.success]
         quit_early = player(7)                                                      # Done without roles repeats the warning
         await next(c for c in view.children if isinstance(c, DoneButton)).callback(quit_early)
         assert "no roles selected" in quit_early.response.edits[-1]["content"]

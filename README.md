@@ -149,17 +149,20 @@ one log line; players can still use `/rate`.
 The bot works in any server it is invited to. Runs, the organizer role, the reminder channel and the parties
 channel are all kept per server, and nothing from one server reaches another. To run it for several servers, leave
 `GUILD_ID` empty and, in each new server, an admin (Manage Server) runs `/settings set` to pick the organizer role,
-the reminder channel and the parties channel. Until the reminder channel is set, that server gets no export
-reminders (they are sent once it is set). What is shared on purpose: a player's profile (roles, prog, timezone,
+the reminder channel and the parties channel (and optionally `timezone`: the default for players who haven't set their own with `/availability timezone:`; New York otherwise, and per server unlike the channels). Until the reminder channel is set, that server gets no export
+reminders (they are sent once it is set). What is shared on purpose: a player's profile (roles, prog, timezone (`players.tz`; the older `players.timezone` column is unused),
 verified characters) follows them between servers, and every server writes to the same database. The dashboard is
 still single-server: login and the run list use `DISCORD_GUILD_ID`. There is no allowlist: anyone who can invite
 the bot can use it, so keep the bot private in the Discord developer portal if you do not want that.
 
-**User panel.** `/settings set user_panel_channel:#channel` makes the bot post a message there and pin it. Its buttons
-(Availability, Add character, Verify character, Remove character, My characters) do what `/availability` and
-`/character add | verify | remove | list` do, privately to whoever presses them, and keep working after a restart.
+**User panel.** `/settings set user_panel_channel:#channel` makes the bot post a message there and pin it. It is a card
+with four buttons, private to whoever presses them and working after a restart: 📅 Availability (`/availability`),
+🧙 Characters (a private message with the player's characters and ➕ Add / ✅ Verify / 🗑 Remove, as `/character`),
+🗓 My schedule (`/myschedule`) and 🕒 Timezone (common timezones with their time right now, the server's default, or
+Other… to type one). The bot updates its posted panels at start-up, so changes appear without setting the channel
+again; buttons of older panels keep working until then.
 Setting the channel again replaces the message, moving it deletes the old one, and `/settings clear` with
-"User panel channel" deletes it. The bot needs View Channel and Send Messages there, plus Pin Messages (or Manage
+"User panel channel" deletes it. The bot needs View Channel, Send Messages and Embed Links there, plus Pin Messages (or Manage
 Messages) to pin; it warns if it cannot. The message id is stored in migration `0004_user_panel.sql`.
 
 ## Further docs

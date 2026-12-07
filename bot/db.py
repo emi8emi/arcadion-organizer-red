@@ -19,11 +19,11 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 24
+REQUIRED_SCHEMA_VERSION = 25
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
-                      "user_panel_channel_id", "user_panel_message_id")
+                      "user_panel_channel_id", "user_panel_message_id", "timezone")
 
 
 class SchemaNotReady(RuntimeError):
@@ -328,7 +328,7 @@ class DB:
         return self.conn.execute(
             "SELECT * FROM players WHERE discord_id = ?", (str(discord_id),)).fetchone()
 
-    def upsert_player(self, discord_id, display_name, *, roles=None, prog_index=None, timezone=None, now=None):
+    def upsert_player(self, discord_id, display_name, *, roles=None, prog_index=None, tz=None, now=None):
         """Create the player if new; update only the fields that are given."""
         did = str(discord_id)
         stamp = iso(now) if now else None
@@ -341,9 +341,22 @@ class DB:
                 self.conn.execute("UPDATE players SET roles = ? WHERE discord_id = ?", (join_roles(roles), did))
             if prog_index is not None:
                 self.conn.execute("UPDATE players SET prog_index = ? WHERE discord_id = ?", (prog_index, did))
-            if timezone is not None:
-                self.conn.execute("UPDATE players SET timezone = ? WHERE discord_id = ?", (timezone, did))
+            if tz is not None:                         # players.tz (migration 0025); players.timezone is unused
+                self.conn.execute("UPDATE players SET tz = ? WHERE discord_id = ?", (tz, did))
         return self.get_player(did)
+
+    def panel_guilds(self):
+        """Ids of the servers with a posted player panel."""
+        return [r["guild_id"] for r in self.conn.execute(
+            "SELECT guild_id FROM guild_settings WHERE user_panel_message_id IS NOT NULL ORDER BY guild_id")]
+
+    def set_player_tz(self, discord_id, tz):
+        """The player's own timezone (players.tz), or None to follow the server's default again."""
+        did = str(discord_id)
+        with self.conn:
+            self.conn.execute("INSERT INTO players (discord_id, display_name) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                              (did, did))
+            self.conn.execute("UPDATE players SET tz = ? WHERE discord_id = ?", (tz, did))
 
     # ------------------------------------------------------------ availability
 
@@ -1441,7 +1454,7 @@ class DB:
     def holdback_rows(self, as_of, since=None, include_dismissed=False):
         """Reports created in (since, as_of] with the slot and party number, oldest first."""
         rows = self.conn.execute(
-            """SELECT h.*, s.slot_key, p.party_index, r.fight_id FROM party_holdbacks h
+            """SELECT h.*, s.slot_key, s.start_utc, p.party_index, r.fight_id FROM party_holdbacks h
                JOIN slots s ON s.id = h.slot_id JOIN runs r ON r.id = h.run_id LEFT JOIN parties p ON p.id = h.party_id
                WHERE h.created_utc <= ? ORDER BY h.created_utc, h.id""", (iso(as_of),)).fetchall()
         return [r for r in rows if (since is None or r["created_utc"] >= iso(since))

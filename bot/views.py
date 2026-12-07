@@ -9,7 +9,8 @@ from .db import parse_iso, split_roles
 from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, submit_holdbacks, submit_nobody,
                     time_reason, run_cleanup_days)
 from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
-                       profile_text, signup_open, snapshot_note, tick_lines, validate_limits)
+                       profile_text, signup_open, snapshot_note, tick_lines, slot_time_label, tz_label, user_tz,
+                       validate_limits)
 
 
 NO_ROLES_WARNING = ("⚠ **No roles selected yet.** Press **Roles** and pick every role you can play. "
@@ -17,6 +18,9 @@ NO_ROLES_WARNING = ("⚠ **No roles selected yet.** Press **Roles** and pick eve
 
 
 log = logging.getLogger("raidbot")
+
+
+slot_option_label = slot_time_label                       # the picker's name for it
 
 
 class AvailabilityView(discord.ui.View):
@@ -76,16 +80,16 @@ class AvailabilityView(discord.ui.View):
             discord.SelectOption(label=day_label(d), value=d, description=self._day_description(run, rows[d], per_day[d]),
                                  default=(d == self.day))
             for d in self.days[:25]]
-        tz_name = self.ctx.cfg["timezone"]
+        tz_name = self._tz()
         day_slots = [s for s in self.slots if s["slot_key"][:10] == self.day][:25]
         self.slot_select.options = [
-            discord.SelectOption(
-                label=parse_iso(s["start_utc"]).astimezone(self._zone()).strftime("%H:%M %Z"),
-                value=s["slot_key"], default=(s["slot_key"] in ticked)) for s in day_slots]
+            discord.SelectOption(label=slot_option_label(parse_iso(s["start_utc"]), self.day, tz_name),
+                                 value=s["slot_key"], default=(s["slot_key"] in ticked)) for s in day_slots]
         self.slot_select.max_values = max(1, len(day_slots))
         day_open = day_accepts_signups(self.ctx, run, rows[self.day])
         self.slot_select.disabled = not day_open                  # a closed day keeps its ticks, read-only
-        self.slot_select.placeholder = (f"Slots: {day_label(self.day)} ({tz_name})" if day_open
+        self.slot_select.placeholder = (f"Slots: {day_label(self.day)} (New York day), times in {tz_name}"[:150]
+                                        if day_open
                                         else f"{day_label(self.day)} (locked)")
         if not self.simple:
             self._sync_character(day_open)
@@ -119,13 +123,17 @@ class AvailabilityView(discord.ui.View):
         """Plain text for the day dropdown (Discord timestamps do not render inside dropdowns)."""
         state = day_state(self.ctx, run, day_row)
         if state == "open":
-            local = cutoff_of(day_row).astimezone(self._zone()).strftime("%a %H:%M %Z")
+            cut = cutoff_of(day_row)
+            local = cut.astimezone(self._zone()).strftime("%a %H:%M ") + tz_label(self._tz(), cut)
             return f"{n_ticked} ticked · closes {local}"[:100]
         return f"{n_ticked} ticked · {state}"
 
+    def _tz(self):
+        return user_tz(self.ctx, self.user_id, self.run["guild_id"])
+
     def _zone(self):
         from zoneinfo import ZoneInfo
-        return ZoneInfo(self.ctx.cfg["timezone"])
+        return ZoneInfo(self._tz())
 
     def render(self, limit=1990):
         run = self.run
@@ -268,14 +276,81 @@ class SlotSelect(discord.ui.Select):
 
 
 class RolesButton(discord.ui.Button):
-    """Opens the roles modal."""
+    """Turns the menu into the Roles page (toggle buttons, same message)."""
     def __init__(self):
         super().__init__(label="Roles", style=discord.ButtonStyle.secondary, row=4)
 
     async def callback(self, interaction):
         v = self.view
         if await v.guard(interaction):
-            await interaction.response.send_modal(RolesModal(v))
+            page = RolesPage(v)
+            await interaction.response.edit_message(content=page.text(), view=page)
+
+
+ROLES_PAGE_TEXT = ("**Roles you can play.** Click a role to turn it on (green) or off; every click is saved at once. "
+                   "Pick every role you're willing to play, then press **← Back**.")
+
+
+class RoleToggle(discord.ui.Button):
+    def __init__(self, role, on, row):
+        super().__init__(label=("✓ " if on else "") + role_label(role),
+                         style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary, row=row)
+        self.role = role
+
+    async def callback(self, interaction):
+        await self.view.toggle(interaction, self.role)
+
+
+class RolesBackButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="← Back", style=discord.ButtonStyle.primary, row=2)
+
+    async def callback(self, interaction):
+        page = self.view
+        page.stop()
+        owner = page.owner
+        if owner.is_finished():              # the menu timed out while the player was on this page: build it again
+            day = owner.day
+            owner = AvailabilityView(owner.ctx, owner.ctx.db.run(owner.run_id), owner.user_id, owner.display_name)
+            if day in owner.days:
+                owner.day = day
+        await owner.refresh_after_edit(interaction)
+
+
+class RolesPage(discord.ui.View):
+    """The roles of /availability as toggle buttons in the menu's own message: nothing to submit, nothing that a click
+    elsewhere cancels. At least one role stays on once the player has any."""
+
+    def __init__(self, owner):
+        super().__init__(timeout=owner.timeout)
+        self.owner = owner
+        player = owner.ctx.db.get_player(owner.user_id)
+        have = set(split_roles(player["roles"])) if player else set()
+        self.role_buttons = [RoleToggle(r, r in have, row=0 if i < 4 else 1) for i, r in enumerate(ROLES)]
+        for b in self.role_buttons:
+            self.add_item(b)
+        self.back = RolesBackButton()
+        self.add_item(self.back)
+
+    def text(self, note=""):
+        return ROLES_PAGE_TEXT + (f"\n{note}" if note else "")
+
+    async def interaction_check(self, interaction):
+        return await self.owner.interaction_check(interaction)
+
+    async def toggle(self, interaction, role):
+        v = self.owner
+        if not await v.guard(interaction):
+            return
+        player = v.ctx.db.get_player(v.user_id)
+        have = set(split_roles(player["roles"])) if player else set()
+        if role in have and len(have) == 1:
+            return await interaction.response.edit_message(content=self.text("⚠ Keep at least one role on."), view=self)
+        have ^= {role}
+        v.ctx.db.upsert_player(v.user_id, v.display_name, roles=sorted(have), now=v.ctx.now())
+        self.stop()                          # the new page takes over this message
+        page = RolesPage(v)
+        await interaction.response.edit_message(content=page.text(), view=page)
 
 
 class LimitsButton(discord.ui.Button):
@@ -321,31 +396,6 @@ class DoneButton(discord.ui.Button):
             done = "\n\nSaved. Run /availability to edit."
         await interaction.response.edit_message(content=v.render(1990 - len(done)) + done, view=None)
 
-
-class RolesModal(discord.ui.Modal):
-    """Every role the player can play (flex players pick several). At least one stays selected."""
-
-    def __init__(self, view):
-        super().__init__(title="Roles you can play")
-        self.owner = view
-        player = view.ctx.db.get_player(view.user_id)
-        have = set(split_roles(player["roles"]) if player else ROLES)
-        self.select = discord.ui.Select(
-            min_values=1, max_values=len(ROLES),
-            options=[discord.SelectOption(label=role_label(r), value=r, default=r in have) for r in ROLES])
-        self.add_item(discord.ui.Label(
-            text="Roles", component=self.select,
-            description="Please pick all the roles you're willing to play."))
-
-    async def on_submit(self, interaction):
-        v = self.owner
-        roles = {r for r in self.select.values if r in ROLES}
-        if not roles:
-            await interaction.response.send_message("Keep at least one role.", ephemeral=True)
-            return
-        if await v.guard(interaction):
-            v.ctx.db.upsert_player(v.user_id, v.display_name, roles=sorted(roles), now=v.ctx.now())
-            await v.refresh_after_edit(interaction)
 
 class LimitsModal(discord.ui.Modal):
     def __init__(self, view):
@@ -452,8 +502,8 @@ class LimitsModal(discord.ui.Modal):
 # ---------------------------------------------------------------- rating (private, ephemeral only)
 
 def party_title(party):
-    """'Mon 02 Nov 17:00 · party 1' (local slot time, short enough for a button label)."""
-    return f"{_party_day(party)} {party['slot_key'][11:16]} · party {party['party_index'] + 1}"
+    """'Mon 02 Nov 17:00 ET · party 1' (New York time, the same for everyone; short enough for a button label)."""
+    return f"{_party_day(party)} {party['slot_key'][11:16]} ET · party {party['party_index'] + 1}"
 
 
 def _party_day(party):

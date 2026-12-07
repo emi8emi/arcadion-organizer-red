@@ -171,7 +171,7 @@ async def refresh_party_message(ctx, party_id):
                 ctx, e, "party_message", party_id, guild_id=run["guild_id"], channel_id=retries.channel_of(thread),
                 payload={"party_id": party_id},
                 what=f"update the message of party {party['party_index'] + 1} ({party['slot_key'][:10]} "
-                     f"{party['slot_key'][11:16]}) in **{run['name']}** (I need View Channel and Read Message History)"):
+                     f"{party['slot_key'][11:16]} ET) in **{run['name']}** (I need View Channel and Read Message History)"):
             text += " I'll update it by myself once I have the permission."
         return text
     return ""

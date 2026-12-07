@@ -483,7 +483,7 @@ def test_the_rate_command_lists_rateable_parties_and_opens_the_same_view(ctx, ma
         sent = it.response.sent[0]
         assert sent["ephemeral"] is True and isinstance(sent["view"], RateListView)
         [button] = sent["view"].children
-        assert button.label == "Mon 02 Nov 17:00 · party 1"
+        assert button.label == "Mon 02 Nov 17:00 ET · party 1"
         click = player(1)
         await button.callback(click)
         assert isinstance(click.response.sent[0]["view"], RateView) and click.response.sent[0]["ephemeral"] is True

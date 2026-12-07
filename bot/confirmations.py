@@ -364,7 +364,7 @@ async def _retry_prompt(ctx, error, run, slot, thread, ping, what):
     return await retries.add_if_forbidden(
         ctx, error, "thread_prompt", slot["id"], guild_id=run["guild_id"],
         channel_id=retries.channel_of(thread), payload={"slot_id": slot["id"], "ping": ping},
-        what=f"{what} for {slot['slot_key'][:10]} {slot['slot_key'][11:16]} in **{run['name']}** "
+        what=f"{what} for {slot['slot_key'][:10]} {slot['slot_key'][11:16]} ET in **{run['name']}** "
              "(I need Send Messages in Threads)")
 
 

@@ -242,11 +242,44 @@ def tick_lines(ctx, run, keys, limit=30):
 
 
 def valid_timezone(name):
-    try:
-        ZoneInfo(name)
-        return True
-    except Exception:
-        return False
+    """A real IANA zone name like Europe/London (legacy aliases like EST are refused)."""
+    from zoneinfo import available_timezones
+    return bool(name) and (name == "UTC" or "/" in name) and name in available_timezones()
+
+
+def user_tz(ctx, user_id, guild_id):
+    """The timezone to show and read a person's times in: their own (/availability timezone:), else the server's
+    (/settings set timezone), else New York. Every server falls back the same way (unlike channels)."""
+    player = ctx.db.get_player(str(user_id)) if user_id is not None else None
+    own = player["tz"] if player is not None and "tz" in player.keys() else None
+    if own:
+        return own
+    server = ctx.db.guild_setting(guild_id, "timezone") if guild_id is not None else None
+    return server or ctx.cfg["timezone"]
+
+
+def slot_time_label(start, ny_day, tz_name):
+    """A slot as a person reads it where Discord timestamps don't render (dropdowns, labels): '22:00 GMT', or
+    'Tue 09:00 AEDT' when it falls on another calendar day than its New York day. New York times read 'ET'."""
+    local = start.astimezone(ZoneInfo(tz_name))
+    day = local.strftime("%a ") if local.date().isoformat() != ny_day else ""
+    return f"{day}{local:%H:%M} {tz_label(tz_name, start)}"
+
+
+def slot_ts(start_utc, style="t"):
+    """A slot's start as a Discord timestamp: each viewer sees it in their own timezone (message text only)."""
+    start = parse_iso(start_utc) if isinstance(start_utc, str) else start_utc
+    return f"<t:{int(start.timestamp())}:{style}>"
+
+
+def shared_tz(ctx):
+    """The timezone of labels everyone sees (thread names, public buttons): the grid's, shown as "ET"."""
+    return ctx.grid.tz
+
+
+def tz_label(tz_name, when):
+    """'ET' for the shared New York labels, else the zone's abbreviation at that moment (BST, AEDT, +03)."""
+    return "ET" if tz_name == "America/New_York" else when.astimezone(ZoneInfo(tz_name)).strftime("%Z")
 
 
 def snapshotted_days_of(ctx, run, discord_id):

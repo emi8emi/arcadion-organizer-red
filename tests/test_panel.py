@@ -17,7 +17,10 @@ def forbidden():
 
 class FakeMessage:
     def __init__(self, id, channel):
-        self.id, self.channel, self.pinned, self.deleted = id, channel, False, False
+        self.id, self.channel, self.pinned, self.deleted, self.edits = id, channel, False, False, []
+
+    async def edit(self, **kwargs):
+        self.edits.append(kwargs)
 
     async def pin(self):
         if self.channel.cannot_pin:
@@ -76,7 +79,8 @@ def press(ctx, action, it=None):
 def test_setting_posts_pins_and_remembers(ctx, channels):
     it = set_panel(ctx, channels[11])
     [sent] = channels[11].sent
-    assert sent["content"] == panel.PANEL_TEXT and isinstance(sent["view"], panel.PanelView)
+    assert sent["content"] is None and sent["embed"].title == panel.panel_card().title
+    assert isinstance(sent["view"], panel.PanelView)
     msg = next(iter(channels[11].messages.values()))
     assert msg.pinned
     assert ctx.db.guild_setting(100, "user_panel_channel_id") == str(11)
@@ -84,9 +88,9 @@ def test_setting_posts_pins_and_remembers(ctx, channels):
     assert "<#11>" in it.text and "User panel channel" in it.text and "⚠" not in it.text
 
 
-def test_view_has_all_five_buttons_with_fixed_ids(ctx):
+def test_view_has_four_buttons_with_fixed_ids(ctx):
     ids = [c.custom_id for c in panel.PanelView().children]
-    assert ids == ["panel:avail", "panel:add", "panel:verify", "panel:remove", "panel:list"]
+    assert ids == ["panel:avail", "panel:chars", "panel:sched", "panel:tz"]
     assert all(panel.PanelButton.__discord_ui_compiled_template__.fullmatch(i) for i in ids)
 
 
@@ -215,3 +219,92 @@ def test_a_refused_panel_is_posted_and_pinned_once_the_permission_is_there(ctx, 
     assert msg.pinned and ctx.db.guild_setting(100, "user_panel_message_id") == str(msg.id)
     set_panel(ctx, channels[22])                                    # moved meanwhile: a stored retry would do nothing
     assert run_async(retries.run_due(ctx, 100, force=True)) == ([], [])
+
+
+# ---------------------------------------------------------------- the timezone button
+
+def tz_menu(ctx, it=None):
+    it = press(ctx, "tz", it)
+    return it, it.response.sent[0]["view"]
+
+
+def test_the_timezone_button_shows_the_current_one_and_common_choices(ctx):
+    it, view = tz_menu(ctx)
+    assert "America/New_York" in it.text and "server's default" in it.text      # nothing set: the fallback
+    values = [o.value for o in view.select.options]
+    assert "Europe/London" in values and "Australia/Sydney" in values and values[-2:] == ["-", "other"]
+    london = next(o for o in view.select.options if o.value == "Europe/London")
+    assert "now 12:00" in london.label                                          # NOW is 12:00 UTC (GMT in Oct)
+
+
+def test_picking_a_timezone_saves_it_and_the_default_clears_it(ctx):
+    _, view = tz_menu(ctx)
+    view.select._values = ["Europe/London"]
+    it = player(1)
+    run_async(view.select.callback(it))
+    assert ctx.db.get_player("1")["tz"] == "Europe/London" and "Europe/London" in it.text
+    _, view = tz_menu(ctx)
+    assert next(o for o in view.select.options if o.value == "Europe/London").default
+    view.select._values = ["-"]
+    run_async(view.select.callback(player(1)))
+    assert ctx.db.get_player("1")["tz"] is None
+
+
+def test_other_opens_a_form_that_refuses_fake_names(ctx):
+    _, view = tz_menu(ctx)
+    view.select._values = ["other"]
+    it = player(1)
+    run_async(view.select.callback(it))
+    modal = it.response.modals[0]
+    modal.name._value = "EST"
+    it = player(1)
+    run_async(modal.on_submit(it))
+    assert "not a timezone" in it.text and (ctx.db.get_player("1") is None or ctx.db.get_player("1")["tz"] is None)
+    modal.name._value = " America/Halifax "
+    run_async(modal.on_submit(player(1)))
+    assert ctx.db.get_player("1")["tz"] == "America/Halifax"
+
+
+def test_panels_posted_before_get_the_new_buttons_at_startup(ctx, channels):
+    set_panel(ctx, channels[11])
+    msg = next(iter(channels[11].messages.values()))
+    assert run_async(panel.refresh_panels(ctx)) == 1
+    assert msg.edits[-1]["content"] is None and msg.edits[-1]["embed"].title == panel.panel_card().title
+    assert "panel:chars" in [c.custom_id for c in msg.edits[-1]["view"].children]
+
+
+# ---------------------------------------------------------------- the reworked panel
+
+def test_the_card_explains_each_button(ctx):
+    card = panel.panel_card()
+    text = card.description + "".join(f.name + f.value for f in card.fields)
+    for word in ("Availability", "Characters", "My schedule", "Timezone", "private"):
+        assert word in text
+
+
+def test_characters_opens_its_own_message_with_the_list_and_actions(ctx, clock):
+    verified(ctx, clock, 1)
+    it = press(ctx, "chars", player(1))
+    sent = it.response.sent[0]
+    assert sent["ephemeral"] and "Ann Tank" in sent["content"]
+    view = sent["view"]
+    assert [b.label for b in view.children] == ["➕ Add", "✅ Verify", "🗑 Remove"]
+    add = player(1)
+    run_async(view.children[0].callback(add))
+    assert add.response.modals                                            # the add form
+    verify = player(1)
+    run_async(view.children[1].callback(verify))
+    assert "Nothing to verify" in verify.text
+    remove = player(1)
+    run_async(view.children[2].callback(remove))
+    assert "Which character" in remove.text
+
+
+def test_my_schedule_button(ctx, make_run):
+    make_run()
+    assert press(ctx, "sched", player(1)).text
+
+
+def test_buttons_of_an_old_panel_still_work(ctx):
+    assert "Nothing to verify" in press(ctx, "verify", player(4)).text
+    assert panel.PanelButton.__discord_ui_compiled_template__.fullmatch("panel:list")

@@ -88,7 +88,7 @@ def test_approve_confirms_and_posts_one_thread_per_party(ctx, make_run, clock):
     assert {p["status"] for p in ctx.db.parties(run["id"])} == {"confirmed"}
     assert len(chan.threads) == 2
     first = chan.threads[7000]
-    assert first.name == "UWU week 1 · Mon 02 Nov 17:00 · Party 1" and len(party_posts(first)) == 1
+    assert first.name == "UWU week 1 · Mon 02 Nov 17:00 ET · Party 1" and len(party_posts(first)) == 1
     msg = party_posts(first)[0]
     assert msg["allowed_mentions"].users is True and msg["allowed_mentions"].everyone is False
     text = msg["content"]

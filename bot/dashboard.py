@@ -13,7 +13,7 @@ from . import confirmations as cf
 from .confirmations import MARKS
 from .db import parse_iso
 from .config import ROLES, role_label
-from .services import checkpoint_label, day_label
+from .services import checkpoint_label, day_label, parse_iso, slot_time_label, slot_ts, user_tz
 from .votes import party_furthest, party_validation, slot_end
 
 log = logging.getLogger("raidbot")
@@ -95,9 +95,11 @@ def days_with_parties(ctx, run):
            WHERE p.run_id = ? ORDER BY day""", (run["id"],))]
 
 
-def row_label(row):
+def row_label(row, tz=None):
+    """'17:00 ET · Party 1': in the viewer's `tz` for a dropdown, else a Discord timestamp (message text)."""
     p, s = row["party"], row["slot"]
-    return f"{s['slot_key'][11:16]} · Party {p['party_index'] + 1}"
+    when = slot_time_label(parse_iso(s["start_utc"]), s["slot_key"][:10], tz) if tz else slot_ts(s["start_utc"])
+    return f"{when} · Party {p['party_index'] + 1}"
 
 
 def row_line(row):
@@ -187,7 +189,7 @@ class DashboardView(discord.ui.View):
         self.add_item(DaySelect(self.days, self.day))
         ordered = sorted(self.rows, key=lambda r: (-r["level"], r["slot"]["start_utc"], r["party"]["party_index"]))[:24]
         if ordered:
-            self.add_item(PartySelect(ordered, self.selected))
+            self.add_item(PartySelect(ordered, self.selected, user_tz(self.ctx, self.user_id, self.run["guild_id"])))
         self.add_item(ToggleButton(self.only_attention, back=self.selected is not None))
         self.add_item(RefreshButton())
         row = self.current()
@@ -212,9 +214,9 @@ class DaySelect(discord.ui.Select):
 
 
 class PartySelect(discord.ui.Select):
-    def __init__(self, rows, selected):
+    def __init__(self, rows, selected, tz):
         super().__init__(placeholder="Open a party (needing attention first)", options=[
-            discord.SelectOption(label=f"{DOT[r['level']]} {row_label(r)}"[:100], value=str(r["party"]["id"]),
+            discord.SelectOption(label=f"{DOT[r['level']]} {row_label(r, tz)}"[:100], value=str(r["party"]["id"]),
                                  default=(r["party"]["id"] == selected)) for r in rows])
 
     async def callback(self, interaction):

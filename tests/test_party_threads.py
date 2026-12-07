@@ -115,8 +115,8 @@ def test_approving_creates_one_thread_per_party_with_its_own_prompt(ctx, make_ru
     chan = Channel()
     attach(ctx, chan)
     approve(ctx)
-    assert sorted(t.name for t in chan.threads.values()) == ["UWU week 1 · Mon 02 Nov 17:00 · Party 1",
-                                                             "UWU week 1 · Mon 02 Nov 17:00 · Party 2"]
+    assert sorted(t.name for t in chan.threads.values()) == ["UWU week 1 · Mon 02 Nov 17:00 ET · Party 1",
+                                                             "UWU week 1 · Mon 02 Nov 17:00 ET · Party 2"]
     parties = ctx.db.parties(run["id"])
     for p, mine, theirs in zip(parties, ids, reversed(ids)):
         thread = chan.threads[int(p["thread_id"])]

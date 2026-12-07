@@ -340,7 +340,8 @@ class AnnounceModal(discord.ui.Modal):
         self.add_item(discord.ui.Label(text="Role to ping", component=self.role))
         self.add_item(discord.ui.Label(text="Message", component=self.message))
         self.add_item(discord.ui.Label(text="Open signups at", component=self.open_at,
-                                       description="Date and time in the cutoff timezone. Empty = you open it with /run edit."))
+                                       description=f"Date and time in {d.cutoff_timezone or view.ctx.cfg['timezone']}. "
+                                                   "Empty = you open it with /run edit."[:100]))
 
     async def on_submit(self, interaction):
         d = self.owner.draft
@@ -355,4 +356,8 @@ class AnnounceModal(discord.ui.Modal):
 
 async def start(ctx, interaction):
     view = EventFormView(ctx, interaction.user.id)
+    from .services import user_tz
+    mine = user_tz(ctx, interaction.user.id, interaction.guild_id)
+    if mine != ctx.cfg["timezone"]:                    # typed times (cutoffs, open_at) are read in the organizer's own
+        view.draft.cutoff_timezone = mine
     await interaction.response.send_message(view.render(), view=view, ephemeral=True)

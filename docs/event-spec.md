@@ -37,7 +37,9 @@ every problem at once.
   days: skip some, or spread them over weeks, up to `max_run_days`.
 * A day's slot starts are `first_start`, then every `slot_minutes`, up to and including `last_start`. They no longer
   have to sit on the old 08:00 grid. Slot times are in the grid timezone (`timezone` in `config.json`);
-  `cutoff_at`, `cutoff.time` and `open_at` are read in `cutoff_timezone` (default: the grid timezone).
+  `cutoff_at`, `cutoff.time` and `open_at` are read in `cutoff_timezone` (default: the grid timezone; the guided
+  form fills in the organizer's own timezone). It must be a real zone name like Europe/London: legacy names like EST
+  are refused.
 * Unknown fields are refused, so a typo does not silently do nothing.
 * `announce`: when the event opens (**Open event** in `/run edit`, or by itself at `open_at`) the bot posts the message in `channel_id`,
   pinging `ping_role_id`, with each day's cutoff, once. It is a card (embed): the title, `message`, one field per

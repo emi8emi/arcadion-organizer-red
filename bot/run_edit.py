@@ -5,14 +5,14 @@ entry points (`handlers.run_open`, `run_close`, `run_extend`) both call them, so
 """
 import re
 from datetime import timedelta
-from zoneinfo import ZoneInfo, available_timezones
+from zoneinfo import ZoneInfo
 
 import discord
 
 from . import event_form, events, handlers, openings
 from .db import DuplicateRun, parse_iso
 from .grid import parse_local_datetime
-from .services import cutoff_of, day_label, day_state
+from .services import cutoff_of, day_label, day_state, tz_label, user_tz, valid_timezone
 from .snapshots import ensure_snapshot
 from .views import RunPickerView
 
@@ -59,12 +59,19 @@ def close_day(ctx, run, row):
             f"Next: `/draft export day:{row['day']}`.")
 
 
-def move_cutoff(ctx, run, row, new_cutoff, timezone=None):
-    """Move one day's cutoff (this also reopens a day that already closed, and a closed event)."""
-    tz = timezone.strip() if timezone and timezone.strip() in available_timezones() else ctx.cfg["timezone"]
+def move_cutoff(ctx, run, row, new_cutoff, timezone=None, default_tz=None):
+    """Move one day's cutoff (this also reopens a day that already closed, and a closed event). The time is read in
+    the typed `timezone`, else `default_tz` (the organizer's own), else New York. A typed timezone that isn't real
+    is refused, never replaced."""
+    typed = (timezone or "").strip()
+    if typed and not valid_timezone(typed):
+        return f"'{typed}' is not a timezone name like Europe/London. Nothing was changed."
+    tz = typed or default_tz or ctx.cfg["timezone"]
     try:
-        cutoff = parse_local_datetime(new_cutoff, tz)
-    except ValueError:
+        cutoff = parse_local_datetime(new_cutoff, tz, ctx.now())
+    except ValueError as e:
+        if "doesn't exist" in str(e):
+            return f"{e}. Nothing was changed."
         return (f"The new cutoff looks like 2026-11-01 23:59 (time in {tz}). "
                 "You can also use today and tomorrow with a time.")
     first = ctx.db.first_slot_start(run["id"], row["day"])
@@ -148,7 +155,7 @@ def change_days(ctx, run, add_text, remove):
                     if k in ("first_start", "last_start", "slot_minutes")}
         new_spec = {k: v for k, v in spec.items() if k not in ("days", "announce")}
         new_spec.update(template, days=[{"date": d} for d in added])
-        plan, errors = events.resolve(new_spec, ctx.cfg, ctx.grid, ctx.db, ctx.now())
+        plan, errors = events.resolve(new_spec, ctx.cfg, ctx.grid, ctx.db, ctx.now(), stored=True)
         if errors:
             return False, "Could not add those days:\n" + "\n".join(f"• {e}" for e in errors[:6])
     dropped = ctx.db.remove_days(run["id"], remove) if remove else 0
@@ -247,7 +254,7 @@ class RunEditView(discord.ui.View):
         for opt in self.day_select.options:
             opt.default = opt.value == self.day
             row = ctx.db.run_day(self.run_id, opt.value)
-            opt.description = _day_state_plain(ctx, run, row)
+            opt.description = _day_state_plain(ctx, run, row, user_tz(ctx, self.user_id, run["guild_id"]))
         status = run["status"]
         self.toggle.label = {"draft": "Open event", "open": "Close event", "closed": "Event closed"}[status]
         self.toggle.style = (discord.ButtonStyle.danger if status == "open" else discord.ButtonStyle.success)
@@ -307,10 +314,11 @@ class RunEditView(discord.ui.View):
         await interaction.response.edit_message(content=confirm.text(), view=confirm)
 
 
-def _day_state_plain(ctx, run, row):
-    """Plain text for a dropdown (Discord timestamps do not render inside dropdowns)."""
+def _day_state_plain(ctx, run, row, tz_name):
+    """Plain text for a dropdown, in the organizer's own timezone (Discord timestamps do not render there)."""
     state = day_state(ctx, run, row)
-    local = cutoff_of(row).astimezone(ZoneInfo(ctx.grid.tz)).strftime("%a %d %b %H:%M")
+    cut = cutoff_of(row)
+    local = cut.astimezone(ZoneInfo(tz_name)).strftime("%a %d %b %H:%M ") + tz_label(tz_name, cut)
     return {"open": f"open, closes {local}", "draft": f"not open yet, closes {local}",
             "closed": f"closed {local}", "exported": f"exported"}[state][:100]
 
@@ -320,17 +328,18 @@ class CutoffModal(discord.ui.Modal):
         super().__init__(title=f"Cutoff of {day_label(view.day)}"[:45])
         self.owner = view
         ctx = view.ctx
-        current = cutoff_of(view.row()).astimezone(ZoneInfo(ctx.grid.tz)).strftime("%Y-%m-%d %H:%M")
+        self.my_tz = user_tz(ctx, view.user_id, view.run["guild_id"])       # the organizer's own clock
+        current = cutoff_of(view.row()).astimezone(ZoneInfo(self.my_tz)).strftime("%Y-%m-%d %H:%M")
         self.cutoff = event_form._input("New cutoff", current, "2026-11-01 23:59", required=True, max_length=16)
-        self.tz = event_form._input("Timezone", "", ctx.cfg["timezone"], max_length=40)
-        self.add_item(discord.ui.Label(text="Signups close at", component=self.cutoff,
+        self.tz = event_form._input("Timezone", "", self.my_tz, max_length=40)
+        self.add_item(discord.ui.Label(text=f"Signups close at ({self.my_tz})"[:45], component=self.cutoff,
                                        description="Moving it into the future also reopens a closed day."))
         self.add_item(discord.ui.Label(text="Timezone", component=self.tz,
-                                       description=f"Empty = {ctx.cfg['timezone']}."))
+                                       description=f"Empty = your timezone, {self.my_tz}."[:100]))
 
     async def on_submit(self, interaction):
         v = self.owner
-        await v.redraw(interaction, move_cutoff(v.ctx, v.run, v.row(), self.cutoff.value, self.tz.value))
+        await v.redraw(interaction, move_cutoff(v.ctx, v.run, v.row(), self.cutoff.value, self.tz.value, self.my_tz))
 
 
 class DetailsModal(discord.ui.Modal):

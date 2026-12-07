@@ -12,7 +12,7 @@ from .config import ROLES, role_label
 
 # 1. Cache the sorted list of timezones globally at startup 
 # This avoids scanning 600 timezones on every single keystroke
-ALL_TIMEZONES = sorted(list(available_timezones()))
+ALL_TIMEZONES = sorted(tz for tz in available_timezones() if tz == "UTC" or "/" in tz)   # no legacy names like EST
 
 # 2. Define the autocomplete callback function
 async def timezone_autocomplete(
@@ -239,15 +239,18 @@ class SettingsGroup(app_commands.Group):
                            parties_channel="Channel where I create the party threads after /draft approve",
                            user_panel_channel="Channel where I post and pin the player panel (availability, characters)",
                            thread_cleanup_days="Delete a party's thread this many days after the party ends (0 = never)",
-                           lyrics="Lyric lines for event announcements: a Spotify/YouTube playlist URL or an artist name")
+                           lyrics="Lyric lines for event announcements: a Spotify/YouTube playlist URL or an artist name",
+                           timezone="Times for players who haven't set their own, like Europe/London (default New York)")
+    @app_commands.autocomplete(timezone=timezone_autocomplete)
     async def set(self, interaction: discord.Interaction, organizer_role: Optional[discord.Role] = None,
                   reminder_channel: Optional[discord.TextChannel] = None,
                   parties_channel: Optional[discord.TextChannel] = None,
                   user_panel_channel: Optional[discord.TextChannel] = None,
                   thread_cleanup_days: Optional[app_commands.Range[int, 0, 60]] = None,
-                  lyrics: Optional[app_commands.Range[str, 1, 300]] = None):
+                  lyrics: Optional[app_commands.Range[str, 1, 300]] = None,
+                  timezone: Optional[str] = None):
         await handlers.settings_set(self.ctx, interaction, organizer_role, reminder_channel, parties_channel,
-                                    user_panel_channel, thread_cleanup_days, lyrics)
+                                    user_panel_channel, thread_cleanup_days, lyrics, timezone)
 
     @app_commands.command(name="retry", description="Try again now what failed because I was missing a permission")
     async def retry(self, interaction: discord.Interaction):
@@ -259,7 +262,8 @@ class SettingsGroup(app_commands.Group):
                                    app_commands.Choice(name="Parties channel", value="parties_channel_id"),
                                    app_commands.Choice(name="User panel channel", value="user_panel_channel_id"),
                                    app_commands.Choice(name="Thread cleanup days", value="thread_cleanup_days"),
-                                   app_commands.Choice(name="Announcement lyrics", value="lyrics_source")])
+                                   app_commands.Choice(name="Announcement lyrics", value="lyrics_source"),
+                                   app_commands.Choice(name="Timezone", value="timezone")])
     async def clear(self, interaction: discord.Interaction, setting: app_commands.Choice[str]):
         await handlers.settings_clear(self.ctx, interaction, setting.value)
 
@@ -329,8 +333,8 @@ def register(tree, ctx):
         await handlers.rate(ctx, interaction)
 
     @tree.command(name="availability", description="Sign up: your roles, prog and the slots you can play")
-    # no autocomplete for this, since i'm not sure if it's spammable
-    @app_commands.describe(timezone="Optional, like America/Chicago (slot times already show in your local time)")
+    @app_commands.describe(timezone="Your timezone, like Europe/London: slot times show in it from now on")
+    @app_commands.autocomplete(timezone=timezone_autocomplete)    # filters a fixed list in memory: no API calls
     @app_commands.guild_only()
     async def availability(interaction: discord.Interaction, timezone: Optional[str] = None):
         await handlers.availability(ctx, interaction, timezone)

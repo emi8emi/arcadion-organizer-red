@@ -367,8 +367,12 @@ def confirm(ctx, run, day=None):
 
 
 async def pick_roles(view, interaction, roles):
-    """Do what a player does in the Roles modal: choose these roles and submit."""
-    from bot.views import RolesModal
-    modal = RolesModal(view)
-    modal.select._values = list(roles)
-    await modal.on_submit(interaction)
+    """Do what a player does on the Roles page: turn these roles on (and the others off), then go back."""
+    from bot.services import split_roles
+    from bot.views import RolesPage
+    page = RolesPage(view)
+    player = view.ctx.db.get_player(view.user_id)
+    have = set(split_roles(player["roles"])) if player else set()
+    for role in [r for r in roles if r not in have] + [r for r in have if r not in roles]:   # add first: one stays on
+        await next(b for b in page.role_buttons if b.role == role).callback(interaction)
+    await page.back.callback(interaction)
