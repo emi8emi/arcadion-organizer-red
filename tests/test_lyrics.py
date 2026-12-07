@@ -54,7 +54,7 @@ def test_the_announcement_has_a_lyric_footer(ctx, channels):
     created(ctx, announce={"channel_id": "11"})
     run_async(handlers.run_open(ctx, organizer(), "uwu week 1"))
     card = channels[11].sent[0]["embed"]
-    assert card.footer.text == "♪ we're running out of time\nso hold on\n— Artist, Title"
+    assert card.footer.text == "♪ we're running out of time\nso hold on"
 
 
 def test_a_slow_lyric_is_skipped_not_waited_for(ctx, channels):

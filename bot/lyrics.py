@@ -81,7 +81,7 @@ async def register(ctx, guild_id, source):
 
 
 async def footer(ctx, guild_id):
-    """'♪ lines\\n— Artist, Title' for the server's announcement, or None (no source, nothing found, or too slow)."""
+    """'♪ lines' (no artist or title) for the server's announcement, or None (no source, nothing found, or too slow)."""
     source = ctx.db.guild_lyrics(guild_id)
     if not source or ctx.lyrics is None:
         return None
@@ -93,7 +93,7 @@ async def footer(ctx, guild_id):
         return None
     if snip is None:
         return None
-    return f"♪ {snip.text}\n{snip.credit()}"[:2048]
+    return f"♪ {snip.text}"[:2048]
 
 
 async def register_all(ctx):

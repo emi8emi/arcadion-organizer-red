@@ -26,7 +26,7 @@ Status: approved by Emi on 2026-12-07 (answers in the session). This is a short 
 - **A lyric footer from luneby (PyPI `luneby`).**
   - **Source:** one per server, set with `/settings set lyrics:<playlist URL or artist name>` and removed with
     `/settings clear`.
-  - **Snippet:** at most 2 lines plus "— Artist, Title". It is skipped when no source is set, when nothing usable is
+  - **Snippet:** at most 2 lines, without the artist or song title (Emi). It is skipped when no source is set, when nothing usable is
     found, or when luneby takes longer than 3 s. The announcement is never blocked by it.
   - **Pools:** each server uses the pool `<guild>:<sha1(source)[:8]>`. Changing the source starts a fresh pool, so
     nothing has to be removed from luneby.
