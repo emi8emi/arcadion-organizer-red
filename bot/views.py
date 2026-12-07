@@ -276,14 +276,72 @@ class SlotSelect(discord.ui.Select):
 
 
 class RolesButton(discord.ui.Button):
-    """Opens the roles modal."""
+    """Turns the menu into the Roles page (toggle buttons, same message)."""
     def __init__(self):
         super().__init__(label="Roles", style=discord.ButtonStyle.secondary, row=4)
 
     async def callback(self, interaction):
         v = self.view
         if await v.guard(interaction):
-            await interaction.response.send_modal(RolesModal(v))
+            page = RolesPage(v)
+            await interaction.response.edit_message(content=page.text(), view=page)
+
+
+ROLES_PAGE_TEXT = ("**Roles you can play.** Click a role to turn it on (green) or off; every click is saved at once. "
+                   "Pick every role you're willing to play, then press **← Back**.")
+
+
+class RoleToggle(discord.ui.Button):
+    def __init__(self, role, on, row):
+        super().__init__(label=("✓ " if on else "") + role_label(role),
+                         style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary, row=row)
+        self.role = role
+
+    async def callback(self, interaction):
+        await self.view.toggle(interaction, self.role)
+
+
+class RolesBackButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="← Back", style=discord.ButtonStyle.primary, row=2)
+
+    async def callback(self, interaction):
+        await self.view.owner.refresh_after_edit(interaction)
+
+
+class RolesPage(discord.ui.View):
+    """The roles of /availability as toggle buttons in the menu's own message: nothing to submit, nothing that a click
+    elsewhere cancels. At least one role stays on once the player has any."""
+
+    def __init__(self, owner):
+        super().__init__(timeout=owner.timeout)
+        self.owner = owner
+        player = owner.ctx.db.get_player(owner.user_id)
+        have = set(split_roles(player["roles"])) if player else set()
+        self.role_buttons = [RoleToggle(r, r in have, row=0 if i < 4 else 1) for i, r in enumerate(ROLES)]
+        for b in self.role_buttons:
+            self.add_item(b)
+        self.back = RolesBackButton()
+        self.add_item(self.back)
+
+    def text(self, note=""):
+        return ROLES_PAGE_TEXT + (f"\n{note}" if note else "")
+
+    async def interaction_check(self, interaction):
+        return await self.owner.interaction_check(interaction)
+
+    async def toggle(self, interaction, role):
+        v = self.owner
+        if not await v.guard(interaction):
+            return
+        player = v.ctx.db.get_player(v.user_id)
+        have = set(split_roles(player["roles"])) if player else set()
+        if role in have and len(have) == 1:
+            return await interaction.response.edit_message(content=self.text("⚠ Keep at least one role on."), view=self)
+        have ^= {role}
+        v.ctx.db.upsert_player(v.user_id, v.display_name, roles=sorted(have), now=v.ctx.now())
+        page = RolesPage(v)
+        await interaction.response.edit_message(content=page.text(), view=page)
 
 
 class LimitsButton(discord.ui.Button):
@@ -329,31 +387,6 @@ class DoneButton(discord.ui.Button):
             done = "\n\nSaved. Run /availability to edit."
         await interaction.response.edit_message(content=v.render(1990 - len(done)) + done, view=None)
 
-
-class RolesModal(discord.ui.Modal):
-    """Every role the player can play (flex players pick several). At least one stays selected."""
-
-    def __init__(self, view):
-        super().__init__(title="Roles you can play")
-        self.owner = view
-        player = view.ctx.db.get_player(view.user_id)
-        have = set(split_roles(player["roles"]) if player else ROLES)
-        self.select = discord.ui.Select(
-            min_values=1, max_values=len(ROLES),
-            options=[discord.SelectOption(label=role_label(r), value=r, default=r in have) for r in ROLES])
-        self.add_item(discord.ui.Label(
-            text="Roles", component=self.select,
-            description="Please pick all the roles you're willing to play."))
-
-    async def on_submit(self, interaction):
-        v = self.owner
-        roles = {r for r in self.select.values if r in ROLES}
-        if not roles:
-            await interaction.response.send_message("Keep at least one role.", ephemeral=True)
-            return
-        if await v.guard(interaction):
-            v.ctx.db.upsert_player(v.user_id, v.display_name, roles=sorted(roles), now=v.ctx.now())
-            await v.refresh_after_edit(interaction)
 
 class LimitsModal(discord.ui.Modal):
     def __init__(self, view):
