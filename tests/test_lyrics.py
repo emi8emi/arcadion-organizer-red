@@ -107,3 +107,24 @@ def test_an_artist_name_on_a_luneby_without_artists_is_refused_clearly(monkeypat
     except lyrics.LyricsError as e:
         assert "playlist URL" in str(e)
     assert run_async(lyr.register("p", "https://www.youtube.com/playlist?list=x")) == 3
+
+
+def test_registering_prefetches_the_lyrics_in_the_background(monkeypatch):
+    lyr = lyrics.Lyrics("unused.db")
+    warmed = []
+
+    async def add_playlist(url, pool):
+        return 3
+
+    async def warm_up(pool):
+        warmed.append(pool)
+
+    async def fake():
+        return SimpleNamespace(add_playlist=add_playlist, warm_up=warm_up)
+    monkeypatch.setattr(lyr, "_luneby", fake)
+
+    async def go():
+        await lyr.register("p", "https://www.youtube.com/playlist?list=x")
+        await asyncio.sleep(0)                                           # the prefetch runs after the reply
+        return warmed
+    assert run_async(go()) == ["p"]

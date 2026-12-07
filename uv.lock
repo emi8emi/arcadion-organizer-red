@@ -505,7 +505,7 @@ wheels = [
 
 [[package]]
 name = "luneby"
-version = "0.1.0"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiosqlite" },
@@ -513,9 +513,9 @@ dependencies = [
     { name = "rapidfuzz" },
     { name = "yt-dlp" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/28/4e/a134ae4110f10786d3ee4209a463ccadd4a5c04027afb505f4ea827c5161/luneby-0.1.0.tar.gz", hash = "sha256:45e1123e9d4324c4491ef714ee0c9b1d02b9f3c5bec9a9bbf50a63f53a65e8ce", size = 23749, upload-time = "2026-12-06T22:27:28.731Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6c/13/576aa25585c630ea6388decbdbb8a66471d6881f03a993dec45e30dbc5ae/luneby-0.2.0.tar.gz", hash = "sha256:7f5c21fd8cb96d7e4e2fd3cde3d17d327d40578742c4aad2c6ca4b7277c7f73c", size = 28485, upload-time = "2026-12-07T01:42:10.52Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/da/08/0c2b81470b7b63bf6f8a733acd1b9c46945372f4e581fbc1444ecae41901/luneby-0.1.0-py3-none-any.whl", hash = "sha256:81efcbe19e017e62509f22a264c80c83e34f3c808240cdc26146a0d87790b6ab", size = 21216, upload-time = "2026-12-06T22:27:27.713Z" },
+    { url = "https://files.pythonhosted.org/packages/32/e9/edf4a77e6d41d1bc6243ae4745b1e9cafa1c3ce18a6387d0a08a18d45ceb/luneby-0.2.0-py3-none-any.whl", hash = "sha256:eaa591ee6830c6fd57a65bf9a4be9bf6124a62a84557fbedbe51505efd0b2aec", size = 24170, upload-time = "2026-12-07T01:42:09.321Z" },
 ]
 
 [[package]]
@@ -1278,7 +1278,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "discord-py", specifier = ">=2.4" },
-    { name = "luneby", specifier = ">=0.1.0" },
+    { name = "luneby", specifier = ">=0.2.0" },
     { name = "ortools", specifier = ">=9.10" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "python-dotenv", specifier = ">=1.0" },

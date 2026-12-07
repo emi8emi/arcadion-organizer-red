@@ -29,7 +29,7 @@ class Lyrics:
     """The bot's luneby, opened on first use (its SQLite cache at `path`)."""
 
     def __init__(self, path):
-        self.path, self._lun = path, None
+        self.path, self._lun, self._warming = path, None, set()
 
     @staticmethod
     def available():
@@ -55,15 +55,32 @@ class Lyrics:
             raise LyricsError("artist names need a newer luneby; use a Spotify or YouTube playlist URL for now")
         try:
             if is_url(source):
-                return await lun.add_playlist(source, pool=pool)
-            return await lun.add_artist(source, pool=pool)
+                n = await lun.add_playlist(source, pool=pool)
+            else:
+                n = await lun.add_artist(source, pool=pool)
         except Exception as e:                       # luneby's own errors, and network errors from its lookups
             raise LyricsError(f"I couldn't find {source} ({e})") from e
+        self._warm(lun, pool)
+        return n
+
+    def _warm(self, lun, pool):
+        """Fetch every song's lyrics in the background, so the first announcement has a lyric in time and luneby
+        has more than one song to pick from (it prefers songs it already has)."""
+        async def run():
+            try:
+                await lun.warm_up(pool)
+            except Exception:
+                log.warning("prefetching lyrics for pool %s failed", pool, exc_info=True)
+        task = asyncio.get_running_loop().create_task(run())
+        self._warming.add(task)                      # keep a reference until it is done
+        task.add_done_callback(self._warming.discard)
 
     async def snippet(self, pool):
         return await (await self._luneby()).snippet(pool=pool)
 
     async def close(self):
+        for task in list(self._warming):
+            task.cancel()
         if self._lun is not None:
             await self._lun.close()
             self._lun = None
