@@ -200,7 +200,8 @@ def resolve(spec, cfg, grid, db, now):
         err(f"I don't know the content '{content}'. Known: {known}." if content else "Pick the fight (content).")
 
     cutoff_tz = spec.get("cutoff_timezone") or cfg["timezone"]
-    if not isinstance(cutoff_tz, str) or cutoff_tz.strip() not in available_timezones():
+    if (not isinstance(cutoff_tz, str) or cutoff_tz.strip() not in available_timezones()
+            or not (cutoff_tz.strip() == "UTC" or "/" in cutoff_tz)):     # legacy names like EST are refused
         err(f"'{cutoff_tz}' is not a timezone name like America/Sao_Paulo.")
         cutoff_tz = cfg["timezone"]
     cutoff_tz = cutoff_tz.strip()

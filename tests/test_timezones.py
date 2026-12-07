@@ -148,3 +148,29 @@ def test_the_cutoff_form_shows_and_reads_the_organizers_timezone(ctx, make_run):
     current = run_edit.cutoff_of(view.row()).astimezone(__import__("zoneinfo").ZoneInfo("Asia/Tokyo"))
     assert modal.cutoff.default == current.strftime("%Y-%m-%d %H:%M")
     assert modal.tz.placeholder == "Asia/Tokyo"
+
+
+# ---------------------------------------------------------------- the event form
+
+def test_the_event_form_reads_times_in_the_organizers_timezone(ctx):
+    from bot import event_form
+    from conftest import organizer
+    ctx.db.upsert_player(500, "Org", tz="Europe/Berlin")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    assert view.draft.cutoff_timezone == "Europe/Berlin"                # saved in the spec as cutoff_timezone
+    assert event_form.CutoffModal(view).tz.default == "Europe/Berlin"
+    it = organizer()                                                     # a New York organizer: nothing to add
+    run_async(event_form.start(ctx, it))
+    assert it.response.sent[0]["view"].draft.cutoff_timezone == ""
+
+
+def test_an_event_spec_with_a_legacy_timezone_name_is_refused(ctx):
+    from bot import events
+    from test_events import spec
+    _, errors = events.resolve(spec(cutoff_timezone="EST"), ctx.cfg, ctx.grid, ctx.db, NOW_FIXED)
+    assert any("not a timezone" in e for e in errors)
+
+
+NOW_FIXED = datetime(2026, 10, 25, 12, 0, tzinfo=UTC)
