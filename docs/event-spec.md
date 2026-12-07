@@ -40,7 +40,9 @@ every problem at once.
   `cutoff_at`, `cutoff.time` and `open_at` are read in `cutoff_timezone` (default: the grid timezone).
 * Unknown fields are refused, so a typo does not silently do nothing.
 * `announce`: when the event opens (**Open event** in `/run edit`, or by itself at `open_at`) the bot posts the message in `channel_id`,
-  pinging `ping_role_id`, with each day's cutoff, once. An `open_at` that cannot happen (every day
+  pinging `ping_role_id`, with each day's cutoff, once. It is a card (embed): the title, `message`, one field per
+  day with its cutoff, and a lyric footer when the server has a lyrics source (`/settings set lyrics`; luneby). The
+  role ping is the message text above the card, so it still notifies. An `open_at` that cannot happen (every day
   is past its cutoff) leaves a draft and tells the reminder channel. The bot needs View Channel and Send
   Messages there, and Mention Roles to ping.
 * **For the dashboard:** write this JSON, or call the same resolver (`bot/events.py` has no Discord dependency), and

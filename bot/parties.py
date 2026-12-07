@@ -13,7 +13,7 @@ from .config import ROLES, role_label
 from .db import parse_iso, split_roles
 from . import retries
 from .services import checkpoint_label, find_channel, server_setting
-from .votes import slot_end
+from .votes import expected_end, slot_end
 
 log = logging.getLogger("raidbot")
 
@@ -23,9 +23,11 @@ REASONS = {"no_show": "Did not show up", "cant_make_it": "Can't make it", "wrong
 
 
 def minutes_played(party, now):
-    """Minutes between the slot start and `now`, never more than the slot's length."""
+    """Minutes between the real start ("We started", else the slot's start) and `now`, never more than the slot's
+    length."""
     scheduled = party["actual_minutes"] or party["minutes"]
-    elapsed = (now - parse_iso(party["start_utc"])).total_seconds() / 60
+    started = party["started_utc"] if "started_utc" in party.keys() and party["started_utc"] else party["start_utc"]
+    elapsed = (now - parse_iso(started)).total_seconds() / 60
     return max(0, min(scheduled, round(elapsed)))
 
 
@@ -161,7 +163,7 @@ async def refresh_party_message(ctx, party_id):
             content=party_message(run, party, party, ctx.db.party_members(party_id), ctx.db.checkpoints(run["fight_id"]),
                                   ctx.db.party_member_characters(party_id)),
             allowed_mentions=NO_PING,
-            view=PartyActionsView(party_id, bool(party["help_requested_utc"])))
+            view=PartyActionsView.of(party, ctx.now()))
     except Exception as e:
         log.exception("could not edit the message of party %s", party_id)
         text = f"I could not update the party message ({e})."
@@ -202,17 +204,42 @@ async def post_party_rating_prompt(ctx, party_id):
 
 
 async def auto_end_parties(ctx):
-    """Minute loop: every confirmed party whose slot has run out becomes done (ended at the slot's end)."""
+    """Minute loop: every confirmed party whose time has run out becomes done, ended at its automatic end (its
+    "We started" time plus the slot's length, else the slot's end). The thread is told it can still record when the
+    party really finished."""
     ended = []
     for row in ctx.db.parties_to_auto_end():
-        end = slot_end(row)
-        if end <= ctx.now() and ctx.db.end_party(row["id"], end, "auto", row["actual_minutes"] or row["minutes"]):
+        end = expected_end(row)
+        if end <= ctx.now() and ctx.db.end_party(row["id"], end, "auto", row["actual_minutes"] or row["minutes"],
+                                                 scheduled_end=slot_end(row)):
             ended.append(row["id"])
     from .prog_queue import enqueue_party_end
     for party_id in ended:
         enqueue_party_end(ctx, party_id)
         await refresh_party_message(ctx, party_id)
+        from .party_views import finish_open
+        if finish_open(ctx.db.party(party_id), ctx.now()):     # not when the bot was down past the hour
+            await say_in_thread(ctx, party_id, TIME_UP)
     return ended
+
+
+TIME_UP = ("⏰ The party's time is up, so I marked it as ended. Still in there? Press **🏁 We actually finished** "
+           "when you're done (within an hour), so we know how long you really played and can find the right logs "
+           "for your prog.")
+
+
+async def say_in_thread(ctx, party_id, text, mentions=None):
+    """Post a line in the party's thread. Best effort: a missing thread or permission is logged, never raised."""
+    party = ctx.db.party(party_id)
+    thread = await thread_of(ctx, party) if party else None
+    if thread is None:
+        return False
+    try:
+        await thread.send(text, allowed_mentions=mentions or discord.AllowedMentions.none())
+        return True
+    except Exception:
+        log.warning("could not post in the thread of party %s", party_id, exc_info=True)
+        return False
 
 
 async def apply_swap(ctx, guild_id, party_id, out_id, in_id, in_role, actor_id, *, reason_code, reason_text,

@@ -10,7 +10,7 @@ from .config import ROLES, role_label
 from .db import parse_iso
 from . import retries
 from .services import checkpoint_label, day_label, find_channel, server_setting
-from .votes import cleanup_days, slot_end, window_closes
+from .votes import cleanup_days, expected_end, party_end, slot_end, window_closes
 from .views import RatePromptView
 from .party_views import PartyActionsView
 
@@ -19,6 +19,11 @@ log = logging.getLogger("raidbot")
 NO_PING = discord.AllowedMentions(users=True, roles=False, everyone=False)
 RATE_PROMPT = ("This {what} has ended. Please share your feedback on the party's quality so we can continue creating "
                "strong parties for prog.")
+
+
+def _with_slot(slot, party):
+    """The party's columns over its slot's (start_utc, minutes), for expected_end on a bare parties row."""
+    return {**{k: slot[k] for k in slot.keys()}, **{k: party[k] for k in party.keys()}}
 
 
 def party_message(run, slot, party, members, checkpoints, characters=None):
@@ -36,12 +41,17 @@ def party_message(run, slot, party, members, checkpoints, characters=None):
     if party["help_requested_utc"] and not party["ended_utc"]:
         note = f": {party['help_note']}" if party["help_note"] else ""
         lines.append(f"🚩 **Help requested** by <@{party['help_by']}>{note}")
+    if party["started_utc"] and not party["ended_utc"]:
+        lines.append(f"🎮 Started {discord.utils.format_dt(parse_iso(party['started_utc']), 't')} · ends automatically "
+                     f"{discord.utils.format_dt(expected_end(_with_slot(slot, party)), 't')}")
     if party["ended_utc"]:
         lines.extend([
             "---",
             f"✅ Ended {discord.utils.format_dt(parse_iso(party['ended_utc']), 't')}"
+            + (f" · 🏁 really finished {discord.utils.format_dt(parse_iso(party['finished_utc']), 't')}"
+               if party["finished_utc"] else "")
         ])
-        
+
     return "\n".join(lines)
 
 
@@ -84,7 +94,7 @@ async def post_day_parties(ctx, run, day, channel, skip_ended=False):
             try:
                 msg = await thread.send(party_message(run, slot, party, members, checkpoints,
                                                       ctx.db.party_member_characters(party["id"])),
-                                        allowed_mentions=NO_PING, view=PartyActionsView(party["id"], bool(party["help_requested_utc"])))
+                                        allowed_mentions=NO_PING, view=PartyActionsView.of(party))
             except Exception as e:
                 log.exception("could not post %s", where)
                 errors.append(f"{where}: {e}")
@@ -166,7 +176,7 @@ async def post_rating_prompts(ctx):
     for p in ctx.db.parties_awaiting_rating():
         if p["guild_id"] not in days_of:
             days_of[p["guild_id"]] = cleanup_days(ctx.db, ctx.cfg, p["guild_id"])
-        if slot_end(p) > now:
+        if party_end(p) > now:                             # its automatic end ("We started" moves it)
             continue
         if now > window_closes(p, ctx.cfg, days_of[p["guild_id"]]):   # missed (bot down): stop loading it
             ctx.db.mark_party_rating_posted(p["id"], now)

@@ -11,6 +11,7 @@ dependencies = [
     # ("America/New_York") needs this package there.
     "tzdata>=2024.1",
     "psycopg[binary]>=3.2",
+    "luneby>=0.2.0",
 ]
 
 [dependency-groups]

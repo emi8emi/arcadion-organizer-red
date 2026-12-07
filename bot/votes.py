@@ -41,11 +41,24 @@ def slot_end(row):
     return parse_iso(row["start_utc"]) + timedelta(minutes=minutes)
 
 
+def _col(row, name):
+    return row[name] if name in row.keys() else None
+
+
+def expected_end(row):
+    """When the party ends by itself: its "We started" time plus the slot's length when it was pressed (even past
+    the slot's end), else the slot's end."""
+    started = _col(row, "started_utc")
+    if not started:
+        return slot_end(row)
+    return parse_iso(started) + timedelta(minutes=row["actual_minutes"] or row["minutes"])
+
+
 def party_end(row):
-    """When ratings open: the moment the party was marked ended if it was (never later than the slot's end),
-    else the slot's end. Rows without an `ended_utc` column count as not ended."""
-    ended = row["ended_utc"] if "ended_utc" in row.keys() else None
-    return min(parse_iso(ended), slot_end(row)) if ended else slot_end(row)
+    """When ratings open: the moment the party was marked ended if it was (never later than its automatic end),
+    else its automatic end. Rows without an `ended_utc` column count as not ended."""
+    ended = _col(row, "ended_utc")
+    return min(parse_iso(ended), expected_end(row)) if ended else expected_end(row)
 
 
 def cleanup_days(db, cfg, guild_id):

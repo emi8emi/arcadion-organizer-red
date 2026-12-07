@@ -339,3 +339,288 @@ def test_feedback_prog_warns_while_a_check_is_queued(ctx, scans, clock):
     assert "queued" not in text()
     ctx.db.enqueue_prog_job(char_named(ctx, "Ann Tank")["id"], "party_end", ctx.now(), ctx.now(), fight_id=fight["id"])
     assert "(party that ended" in text()
+
+
+def test_a_late_real_end_searches_every_member_again_up_to_it(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    inside = ms(parse_iso(ctx.db.party(pa)["start_utc"]) + timedelta(minutes=20))
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(inside, UP_TO(5))]
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    clock["now"] = clock["now"] + timedelta(minutes=16)
+    ctx.now = lambda: clock["now"]
+    run_async(prog_queue.run_jobs(ctx))                                  # every lookup ran with the old window
+    assert ctx.db.conn.execute("SELECT COUNT(*) FROM prog_jobs WHERE status = 'queued'").fetchone()[0] == 0
+    ctx.db.conn.execute("UPDATE prog_jobs SET status = 'queued' WHERE id = (SELECT MIN(id) FROM prog_jobs)")
+    ctx.db.conn.commit()                                                 # ...except one, still waiting for a retry
+    ctx.db.set_party_finished(pa, clock["now"], 150)
+    prog_queue.party_finished(ctx, pa)
+    queued = ctx.db.conn.execute("SELECT character_id, window_end_utc FROM prog_jobs WHERE status = 'queued' "
+                                 "AND party_id = ?", (pa,)).fetchall()
+    want = iso(clock["now"] + timedelta(minutes=ctx.cfg.get("prog_window_margin_minutes", 30)))
+    assert len(queued) == 8 and {r["window_end_utc"] for r in queued} == {want}
+    assert len({r["character_id"] for r in queued}) == 8                # one per member, none twice
+
+
+def ran_once(ctx, clock, pulls, pa, reached):
+    """The party ended automatically; every member's lookup ran and found pulls up to `reached` 20 min in."""
+    inside = ms(parse_iso(ctx.db.party(pa)["start_utc"]) + timedelta(minutes=20))
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(inside, UP_TO(reached))]
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    later(ctx, clock, 16)
+    run_async(prog_queue.run_jobs(ctx))
+    assert ctx.db.party_fflogs(pa)["reached_idx"] == reached
+
+
+def later(ctx, clock, minutes):
+    clock["now"] = clock["now"] + timedelta(minutes=minutes)
+    ctx.now = lambda: clock["now"]
+
+
+def test_the_search_after_a_real_end_finishes_even_when_its_lookups_run_in_different_minutes(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ran_once(ctx, clock, pulls, pa, 3)
+    late = ms(clock["now"] - timedelta(minutes=5))                    # they kept going after the automatic end
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = pulls[f"Char {i}"] + [(late, UP_TO(6))]
+    ctx.db.set_party_finished(pa, clock["now"], 150)
+    prog_queue.party_finished(ctx, pa)
+    later(ctx, clock, 16)
+    jobs = ctx.db.due_prog_jobs("party_end", ctx.now(), 8)
+    assert len(jobs) == 8
+    run_async(prog_queue.run_job(ctx, jobs[0]))                       # one minute runs only the first lookup
+    assert len(ctx.db.queued_prog_jobs_of_party(pa)) == 7             # the others are not given up on
+    run_async(prog_queue.run_jobs(ctx))
+    assert ctx.db.party_fflogs(pa)["reached_idx"] == 6
+
+
+def test_a_lookup_given_up_on_is_not_run(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    job = ctx.db.due_prog_jobs("party_end", ctx.now() + timedelta(hours=1), 1)[0]
+    ctx.db.finish_prog_job(job["id"], "no_logs", ctx.now())
+    calls = ctx.fflogs.calls
+    run_async(prog_queue.run_job(ctx, job))                           # a stale row from the same minute
+    assert ctx.fflogs.calls == calls and ctx.db.prog_job(job["id"])["status"] == "no_logs"
+
+
+def test_a_quick_real_end_delays_the_waiting_lookups(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)                             # due 15 minutes after the automatic end
+    later(ctx, clock, 14)
+    ctx.db.set_party_finished(pa, clock["now"], 150)
+    prog_queue.party_finished(ctx, pa)
+    want = iso(clock["now"] + timedelta(minutes=ctx.cfg.get("prog_party_delay_minutes", 15)))
+    assert {j["due_utc"] for j in ctx.db.conn.execute("SELECT due_utc FROM prog_jobs WHERE party_id = ?", (pa,))} == {want}
+
+
+def test_a_late_we_started_still_searches_from_the_slot_start(ctx, make_run, clock):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    slot_start = parse_iso(ctx.db.party(pa)["start_utc"])
+    ctx.db.set_party_started(pa, slot_start + timedelta(minutes=60))  # pressed an hour in
+    lo, _ = prog_queue.party_window(ctx, ctx.db.party(pa))
+    assert lo == slot_start - timedelta(minutes=ctx.cfg.get("prog_window_margin_minutes", 30))
+
+
+def test_back_to_back_parties_with_a_shared_player_do_not_share_their_margins(ctx, make_run, clock):
+    run, pa, pb = setup_party(ctx, make_run, clock)                  # pa at 17:00 Eastern, pb at 20:00
+    ctx.db.conn.execute("UPDATE party_members SET discord_id = '1' WHERE party_id = ? AND discord_id = '9'", (pb,))
+    ctx.db.conn.commit()
+    sa, sb = (parse_iso(ctx.db.party(p)["start_utc"]) for p in (pa, pb))
+    ctx.db.set_party_started(pa, sa + timedelta(minutes=100))        # ends automatically at sb + 10
+    ctx.db.set_party_started(pb, sb + timedelta(minutes=20))
+    a_end = sb + timedelta(minutes=10)
+    assert ctx.db.end_party(pa, a_end, "auto", 90)
+    assert prog_queue.party_window(ctx, ctx.db.party(pa))[1] == sb + timedelta(minutes=20)   # up to B's start
+    assert prog_queue.party_window(ctx, ctx.db.party(pb))[0] == a_end                       # from A's end
+
+
+def test_undo_drops_the_partys_lookups_and_result(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ran_once(ctx, clock, pulls, pa, 3)
+    ctx.db.conn.execute("UPDATE prog_jobs SET status = 'queued' WHERE id = (SELECT MIN(id) FROM prog_jobs)")
+    ctx.db.conn.commit()                                              # one still waiting for a retry
+    assert ctx.db.undo_end_party(pa, ctx.now(), 500)
+    assert ctx.db.queued_prog_jobs_of_party(pa) == [] and ctx.db.party_fflogs(pa) is None
+
+
+class Notices:
+    """The organizers' channel: records what the bot posts there."""
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, content=None, **kw):
+        self.sent.append({"content": content, **kw})
+        return type("Msg", (), {"id": 9100 + len(self.sent)})()
+
+
+@pytest.fixture
+def notices(ctx):
+    chan = Notices()
+    ctx.cfg["reminder_channel_id"] = 77
+    ctx.cfg["home_guild_id"] = 100
+
+    async def get_channel(cid):
+        return chan
+    ctx.get_channel = get_channel
+    return chan
+
+
+def notice_buttons(post):
+    return [c.item.custom_id for c in post["view"].children]
+
+
+def test_organizers_get_the_logs_and_the_thread_without_a_ping(ctx, make_run, clock, pulls, notices):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ctx.db.conn.execute("UPDATE parties SET thread_id = '4242' WHERE id = ?", (pa,))
+    ctx.db.conn.commit()
+    ran_once(ctx, clock, pulls, pa, 3)
+    run_async(prog_queue.run_jobs(ctx))                                   # the next minute posts it
+    run_async(prog_queue.run_jobs(ctx))
+    assert len(notices.sent) == 1
+    post = notices.sent[0]
+    assert "<https://www.fflogs.com/reports/R>" in post["content"]       # the fake's report code
+    assert "<#4242>" in post["content"] and run["name"] in post["content"]
+    assert post["allowed_mentions"].roles is False and post["allowed_mentions"].users is False
+    assert notice_buttons(post) == [f"ffok:{pa}", f"ffbad:{pa}", f"fflink:{pa}"]
+
+
+def test_organizers_confirm_or_reject_what_fflogs_found(ctx, make_run, clock, pulls, notices):
+    from bot import fflogs_views
+    from conftest import organizer, player
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ran_once(ctx, clock, pulls, pa, 3)
+    it = player(3)
+    run_async(fflogs_views.set_verdict(ctx, it, pa, "correct"))
+    assert "organizers" in it.text and ctx.db.party_fflogs(pa)["verdict"] is None
+    it = organizer(user_id=500)
+    run_async(fflogs_views.set_verdict(ctx, it, pa, "correct"))
+    row = ctx.db.party_fflogs(pa)
+    assert (row["verdict"], row["verdict_by"]) == ("correct", "500") and row["verdict_utc"]
+    assert "✅ Confirmed by <@500>" in it.response.edits[0]["content"]
+    run_async(fflogs_views.set_verdict(ctx, organizer(user_id=501), pa, "wrong"))      # a change of mind is kept
+    assert ctx.db.party_fflogs(pa)["verdict"] == "wrong"
+
+
+def test_a_new_search_needs_a_new_check(ctx, make_run, clock, pulls, notices):
+    from bot import fflogs_views
+    from conftest import organizer
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ran_once(ctx, clock, pulls, pa, 3)
+    run_async(fflogs_views.set_verdict(ctx, organizer(user_id=500), pa, "correct"))
+    ctx.db.set_party_finished(pa, clock["now"], 150)
+    prog_queue.party_finished(ctx, pa)
+    later(ctx, clock, 16)
+    run_async(prog_queue.run_jobs(ctx))
+    assert ctx.db.party_fflogs(pa)["verdict"] is None
+
+
+def test_nothing_found_is_reported_and_a_log_can_be_added_by_hand(ctx, make_run, clock, notices):
+    from bot import fflogs_views
+    from conftest import organizer
+    from test_votes import two_parties as parties_without_characters
+    synced(ctx)
+    run, pa, _ = parties_without_characters(ctx, make_run)
+    at(clock, ENDED)
+    ctx.fflogs = ReportLogs(clock["now"], ctx)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)                                 # nobody has a character: nothing to look up
+    run_async(prog_queue.run_jobs(ctx))
+    post = notices.sent[0]
+    assert "found no logs" in post["content"] and notice_buttons(post) == [f"fflink:{pa}"]
+    it = organizer(user_id=500)
+    run_async(fflogs_views.add_link(ctx, it, pa, "not a link"))
+    assert "fflogs.com/reports" in it.text and ctx.db.party_fflogs(pa)["manual_link"] is None
+    it = organizer(user_id=500)
+    ctx.fflogs.report = linked_report(ctx, pa, ["Some Player"])
+    run_async(fflogs_views.add_link(ctx, it, pa, " https://www.fflogs.com/reports/AbC123#fight=5 "))
+    row = ctx.db.party_fflogs(pa)
+    assert (row["manual_link"], row["manual_by"]) == ("https://www.fflogs.com/reports/AbC123#fight=5", "500")
+    assert "added by hand by <@500>" in it.response.edits[0]["content"]
+
+
+class ReportLogs(Logs):
+    """Logs that can also open one report (the link an organizer gave): `report` is its reportData, or None
+    when FFLogs refuses it."""
+    report = None
+
+    async def query(self, q, v):
+        if "reportData" in q:
+            self.calls += 1
+            if self.report is None:
+                raise FFLogsError("You do not have permission to view this report.")
+            return {"reportData": {"report": self.report}}
+        return await super().query(q, v)
+
+
+def linked_report(ctx, pa, names, minutes_in=20, encounter=None):
+    """A report with one pull of the run's fight `minutes_in` after the slot's start, with these players in it."""
+    from bot import prog_scorer as ps
+    party = ctx.db.party(pa)
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fight(ctx.db.run(party["run_id"])["fight_id"]))
+    start = ms(parse_iso(party["start_utc"]))
+    return {"startTime": start, "fights": [{"id": 1, "name": "x", "startTime": minutes_in * 60000, "endTime": 0,
+                                            "kill": False, "encounterID": encounter or ps.resolve_encounter(doc, None),
+                                            "friendlyPlayers": list(range(1, len(names) + 1))}],
+            "masterData": {"actors": [{"id": i, "name": n, "type": "Player", "subType": "Paladin"}
+                                      for i, n in enumerate(names, 1)], "abilities": []}}
+
+
+def nothing_found(ctx, make_run, clock):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ctx.fflogs = ReportLogs(clock["now"], ctx)
+    end(ctx, pa)
+    ctx.db.set_party_fflogs(pa, "no_logs", None, 0, 8, ctx.now())
+    return pa
+
+
+def link(ctx, pa, url="https://www.fflogs.com/reports/AbC123"):
+    from bot import fflogs_views
+    from conftest import organizer
+    it = organizer(user_id=500)
+    run_async(fflogs_views.add_link(ctx, it, pa, url))
+    return it
+
+
+def test_a_hand_given_log_is_read_for_the_members_in_it_and_updates_the_result(ctx, make_run, clock, pulls, notices):
+    pa = nothing_found(ctx, make_run, clock)
+    ctx.fflogs.report = linked_report(ctx, pa, ["Char 1", "Char 2", "Someone Else"])
+    inside = ms(parse_iso(ctx.db.party(pa)["start_utc"]) + timedelta(minutes=20))
+    pulls["Char 1"] = pulls["Char 2"] = [(inside, UP_TO(4))]
+    it = link(ctx, pa)
+    row = ctx.db.party_fflogs(pa)
+    assert row["manual_link"] and row["manual_check"] == "checking"
+    jobs = ctx.db.conn.execute("SELECT character_id, report_code FROM prog_jobs WHERE status = 'queued'").fetchall()
+    assert {j["report_code"] for j in jobs} == {"AbC123"} and len(jobs) == 2
+    assert "2 of the party's linked characters" in it.text
+    run_async(prog_queue.run_jobs(ctx))
+    row = ctx.db.party_fflogs(pa)
+    assert (row["status"], row["reached_idx"], row["manual_check"]) == ("checked", 4, "ok")
+    assert row["manual_link"] == "https://www.fflogs.com/reports/AbC123"           # still on record as given by hand
+    run_async(prog_queue.run_jobs(ctx))
+    assert "reached" in notices.sent[-1]["content"] and "added by hand" in notices.sent[-1]["content"]
+
+
+def test_a_hand_given_log_of_another_fight_or_time_or_unreadable_is_refused(ctx, make_run, clock, pulls):
+    pa = nothing_found(ctx, make_run, clock)
+    ctx.fflogs.report = linked_report(ctx, pa, ["Char 1"], encounter=99999)
+    assert "no pulls of" in link(ctx, pa).text
+    ctx.fflogs.report = linked_report(ctx, pa, ["Char 1"], minutes_in=60 * 9)
+    assert "not during this party" in link(ctx, pa).text
+    ctx.fflogs.report = None
+    assert "couldn't open" in link(ctx, pa).text
+    assert ctx.db.party_fflogs(pa)["manual_link"] is None
+
+
+def test_a_hand_given_log_without_linked_characters_is_kept_as_unconfirmed(ctx, make_run, clock, pulls):
+    pa = nothing_found(ctx, make_run, clock)
+    ctx.fflogs.report = linked_report(ctx, pa, ["Nobody We Know"])
+    it = link(ctx, pa)
+    row = ctx.db.party_fflogs(pa)
+    assert row["manual_link"] and row["manual_check"] == "unconfirmed" and "none of the party" in it.text
+    assert ctx.db.conn.execute("SELECT COUNT(*) FROM prog_jobs WHERE status = 'queued'").fetchone()[0] == 0

@@ -19,7 +19,7 @@ COPY dashboard/server/app/migrate.py ./dashboard/server/app/migrate.py
 COPY dashboard/server/app/migrations ./dashboard/server/app/migrations
 
 ENV PATH="/opt/venv/bin:$PATH"
-RUN useradd --system --no-create-home raid && mkdir -p /app/exports && chown -R raid /app
+RUN useradd --system --no-create-home raid && mkdir -p /app/exports /app/data && chown -R raid /app
 USER raid
 
 CMD ["python", "-m", "bot"]
