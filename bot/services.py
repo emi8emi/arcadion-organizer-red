@@ -258,6 +258,20 @@ def user_tz(ctx, user_id, guild_id):
     return server or ctx.cfg["timezone"]
 
 
+def slot_time_label(start, ny_day, tz_name):
+    """A slot as a person reads it where Discord timestamps don't render (dropdowns, labels): '22:00 GMT', or
+    'Tue 09:00 AEDT' when it falls on another calendar day than its New York day. New York times read 'ET'."""
+    local = start.astimezone(ZoneInfo(tz_name))
+    day = local.strftime("%a ") if local.date().isoformat() != ny_day else ""
+    return f"{day}{local:%H:%M} {tz_label(tz_name, start)}"
+
+
+def slot_ts(start_utc, style="t"):
+    """A slot's start as a Discord timestamp: each viewer sees it in their own timezone (message text only)."""
+    start = parse_iso(start_utc) if isinstance(start_utc, str) else start_utc
+    return f"<t:{int(start.timestamp())}:{style}>"
+
+
 def shared_tz(ctx):
     """The timezone of labels everyone sees (thread names, public buttons): the grid's, shown as "ET"."""
     return ctx.grid.tz

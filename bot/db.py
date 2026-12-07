@@ -1441,7 +1441,7 @@ class DB:
     def holdback_rows(self, as_of, since=None, include_dismissed=False):
         """Reports created in (since, as_of] with the slot and party number, oldest first."""
         rows = self.conn.execute(
-            """SELECT h.*, s.slot_key, p.party_index, r.fight_id FROM party_holdbacks h
+            """SELECT h.*, s.slot_key, s.start_utc, p.party_index, r.fight_id FROM party_holdbacks h
                JOIN slots s ON s.id = h.slot_id JOIN runs r ON r.id = h.run_id LEFT JOIN parties p ON p.id = h.party_id
                WHERE h.created_utc <= ? ORDER BY h.created_utc, h.id""", (iso(as_of),)).fetchall()
         return [r for r in rows if (since is None or r["created_utc"] >= iso(since))

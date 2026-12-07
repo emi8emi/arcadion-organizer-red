@@ -174,3 +174,31 @@ def test_an_event_spec_with_a_legacy_timezone_name_is_refused(ctx):
 
 
 NOW_FIXED = datetime(2026, 10, 25, 12, 0, tzinfo=UTC)
+
+
+# ---------------------------------------------------------------- organizer panels
+
+def slot_row(start="2026-11-02T22:00:00+00:00", key="2026-11-02T17:00"):
+    return {"slot": {"slot_key": key, "start_utc": start, "id": 1}, "ticks": [1, 2], "approved": 0, "draft": 0}
+
+
+def test_hub_slot_labels_use_the_organizers_clock_and_text_uses_timestamps():
+    from bot import hub
+    row = slot_row()
+    assert hub.row_label(row, "Europe/London").startswith("22:00 GMT · 2 ticked")
+    assert hub.row_label(row, "America/New_York").startswith("17:00 ET · ")
+    assert hub.row_label(row).startswith("<t:1793656800:t> · ")                 # in message text: each viewer's time
+
+
+def test_dashboard_party_labels_use_the_organizers_clock():
+    from bot import dashboard
+    row = {"party": {"party_index": 0}, "slot": slot_row()["slot"]}
+    assert dashboard.row_label(row, "Australia/Sydney") == "Tue 09:00 AEDT · Party 1"
+    assert dashboard.row_label(row) == "<t:1793656800:t> · Party 1"
+
+
+def test_holdback_reports_show_the_slot_as_a_timestamp(ctx):
+    from bot import holdbacks
+    r = {"reporter_id": "1", "target_id": "2", "slot_key": "2026-11-02T17:00", "start_utc": "2026-11-02T22:00:00+00:00",
+         "party_index": 0, "reason": next(iter(holdbacks.HOLDBACK_REASONS)), "note": None, "dismissed_utc": None}
+    assert "Mon 02 Nov <t:1793656800:t> party 1" in holdbacks.report_line(ctx, r)

@@ -205,7 +205,7 @@ def test_availability_rejects_unknown_timezone(ctx, make_run):
     make_run()
     assert "not a timezone name" in do(ctx, handlers.availability, player(5), "Mars/Base").text
     it = do(ctx, handlers.availability, player(5), "America/Chicago")
-    assert ctx.db.get_player(5)["timezone"] == "America/Chicago" and it.response.sent[0]["view"]
+    assert ctx.db.get_player(5)["tz"] == "America/Chicago" and it.response.sent[0]["view"]
 
 
 def test_menu_saves_every_click(ctx, make_run):
@@ -240,7 +240,7 @@ def test_menu_saves_every_click(ctx, make_run):
         view.day_select._values = ["2026-11-02"]
         await view.day_select.callback(player(5))
         assert view.day == "2026-11-02"
-        assert [o.label for o in view.slot_select.options][6] == "17:00 EST"
+        assert [o.label for o in view.slot_select.options][6] == "17:00 ET"
         assert all(o.value.startswith("2026-11-02") for o in view.slot_select.options)
 
         it2 = player(5)

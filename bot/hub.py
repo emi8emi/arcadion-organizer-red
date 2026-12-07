@@ -15,7 +15,7 @@ from .config import ROLES, ROLE_SHORT, role_label
 from .db import split_roles
 from .heatmap import estimate_parties
 from .services import (checkpoint_label, checkpoint_name, clip_message, day_label, day_state, day_summary_lines,
-                       fflogs_mark, role_icons, split_for_embeds)
+                       fflogs_mark, parse_iso, role_icons, slot_time_label, slot_ts, split_for_embeds, user_tz)
 
 log = logging.getLogger("raidbot")
 
@@ -44,13 +44,17 @@ def slot_rows(ctx, run, day):
     return out
 
 
-def row_label(row):
+def row_label(row, tz=None):
+    """'17:00 ET · 3 ticked': in the viewer's `tz` for a dropdown, else a Discord timestamp (message text)."""
     bits = [f"{len(row['ticks'])} ticked"]
     if row["approved"]:
         bits.append(f"{row['approved']} approved")
     if row["draft"]:
         bits.append(f"{row['draft']} draft")
-    return f"{row['slot']['slot_key'][11:16]} · " + ", ".join(bits)
+    slot = row["slot"]
+    when = (slot_time_label(parse_iso(slot["start_utc"]), slot["slot_key"][:10], tz) if tz
+            else slot_ts(slot["start_utc"]))
+    return f"{when} · " + ", ".join(bits)
 
 
 def next_step(ctx, run, day, rows):
@@ -121,7 +125,7 @@ def overview_text(ctx, run, day, rows, slot_id=None):
     for r in rows:
         for p in ctx.db.parties_of_slot(r["slot"]["id"]):
             if p["help_requested_utc"]:
-                lines.append(f"🚩 {r['slot']['slot_key'][11:16]} Party {p['party_index'] + 1}: help requested by "
+                lines.append(f"🚩 {slot_ts(r['slot']['start_utc'])} Party {p['party_index'] + 1}: help requested by "
                              f"<@{p['help_by']}>" + (f" ({p['help_note']})" if p["help_note"] else ""))
     lines += support_suggestion_lines(ctx, run)
     lines += demotion_lines(ctx, run)
@@ -147,7 +151,7 @@ def signup_pages(ctx, run, row, role=None, room=SIGNUP_ROOM):
     slot = row["slot"]
     ticks = sorted(row["ticks"], key=lambda r: (-(r["prog_index"] if r["prog_index"] is not None else -1),
                                                 r["display_name"].lower()))
-    head = f"**{run['name']}** · {slot['slot_key'].replace('T', ' ')} · {len(ticks)} ticked"
+    head = f"**{run['name']}** · {day_label(slot['slot_key'][:10])} {slot_ts(slot['start_utc'])} · {len(ticks)} ticked"
     shown = [r for r in ticks if role is None or role in split_roles(r["roles"])]
     if role is not None:
         head += f" · {len(shown)} can play {role_label(role)}"
@@ -233,7 +237,7 @@ class HubView(discord.ui.View):
         self.clear_items()
         self.add_item(DaySelect(days, self.day))
         if self.rows:
-            self.add_item(SlotSelect(self.rows, self.slot_id))
+            self.add_item(SlotSelect(self.rows, self.slot_id, user_tz(self.ctx, self.user_id, self.guild_id)))
         for b in (PageButton(self.page), EditPartiesButton(), DashboardButton(), HelpersButton(), EditEventButton(),
                   RefreshButton()):
             self.add_item(b)
@@ -285,9 +289,9 @@ class DaySelect(discord.ui.Select):
 
 
 class SlotSelect(discord.ui.Select):
-    def __init__(self, rows, slot_id):
-        super().__init__(placeholder="Slot", row=1, options=[
-            discord.SelectOption(label=row_label(r)[:100], value=str(r["slot"]["id"]),
+    def __init__(self, rows, slot_id, tz):
+        super().__init__(placeholder=f"Slot (times in {tz})"[:150], row=1, options=[
+            discord.SelectOption(label=row_label(r, tz)[:100], value=str(r["slot"]["id"]),
                                  default=r["slot"]["id"] == slot_id) for r in rows[:25]])
 
     async def callback(self, interaction):

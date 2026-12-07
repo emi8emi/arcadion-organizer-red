@@ -23,7 +23,7 @@ def test_the_overview_lists_slots_roles_and_the_next_step(ctx, make_run, clock):
     add_player(ctx, run, 2, ["regen", "shield"], 5, [S2])
     it, view = open_hub(ctx)
     text = it.response.sent[0]["content"]
-    assert run["name"] in text and "17:00 · 2 ticked" in text and "MT1" in text and "RG1" in text and "short" in text
+    assert run["name"] in text and "<t:1793656800:t> · 2 ticked" in text and "MT1" in text and "RG1" in text and "short" in text
     assert "➡" in text and view.slot_id is not None
 
 

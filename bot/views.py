@@ -9,7 +9,8 @@ from .db import parse_iso, split_roles
 from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, submit_holdbacks, submit_nobody,
                     time_reason, run_cleanup_days)
 from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
-                       profile_text, signup_open, snapshot_note, tick_lines, tz_label, user_tz, validate_limits)
+                       profile_text, signup_open, snapshot_note, tick_lines, slot_time_label, tz_label, user_tz,
+                       validate_limits)
 
 
 NO_ROLES_WARNING = ("⚠ **No roles selected yet.** Press **Roles** and pick every role you can play. "
@@ -19,13 +20,7 @@ NO_ROLES_WARNING = ("⚠ **No roles selected yet.** Press **Roles** and pick eve
 log = logging.getLogger("raidbot")
 
 
-def slot_option_label(start, ny_day, tz_name):
-    """A slot as a person reads it in a dropdown (no Discord timestamps there): '22:00 GMT', or 'Tue 09:00 AEDT'
-    when it falls on another calendar day than its New York day. New York times read 'ET'."""
-    from zoneinfo import ZoneInfo
-    local = start.astimezone(ZoneInfo(tz_name))
-    day = local.strftime("%a ") if local.date().isoformat() != ny_day else ""
-    return f"{day}{local:%H:%M} {tz_label(tz_name, start)}"
+slot_option_label = slot_time_label                       # the picker's name for it
 
 
 class AvailabilityView(discord.ui.View):
