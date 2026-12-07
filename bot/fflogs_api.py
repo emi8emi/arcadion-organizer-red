@@ -27,9 +27,11 @@ query ($code: String!) {
 }"""
 
 EVENTS_QUERY = """
-query ($code: String!, $start: Float!, $end: Float!, $fights: [Int], $dt: EventDataType, $host: HostilityType) {
+query ($code: String!, $start: Float!, $end: Float!, $fights: [Int], $dt: EventDataType, $host: HostilityType,
+       $res: Boolean) {
   reportData { report(code: $code) {
-    events(startTime: $start, endTime: $end, fightIDs: $fights, dataType: $dt, hostilityType: $host, limit: 10000) {
+    events(startTime: $start, endTime: $end, fightIDs: $fights, dataType: $dt, hostilityType: $host, limit: 10000,
+           includeResources: $res) {
       data nextPageTimestamp
     }
   } }
@@ -82,25 +84,28 @@ def parse_report_ref(text):
     return m.group(1), (f.group(1) if f else None)
 
 
-def fetch_events(client, code, fight, data_type, hostility):
-    """All events of one type for one fight, following pagination."""
+def fetch_events(client, code, fight, data_type, hostility, resources=False):
+    """All events of one type for one fight, following pagination. `resources` adds the target's HP etc. to each
+    event (FFLogs leaves it out otherwise)."""
     out, start = [], fight["startTime"]
     while start is not None:
         page = client.query(EVENTS_QUERY, {"code": code, "start": start, "end": fight["endTime"],
-                                           "fights": [fight["id"]], "dt": data_type, "host": hostility})
+                                           "fights": [fight["id"]], "dt": data_type, "host": hostility,
+                                           "res": resources})
         ev = page["reportData"]["report"]["events"]
         out += ev["data"]
         start = ev.get("nextPageTimestamp")
     return out
 
 
-def fetch_windows(client, code, fight, data_type, hostility, windows=None):
+def fetch_windows(client, code, fight, data_type, hostility, windows=None, resources=False):
     """fetch_events, optionally limited to absolute-ms [start, end] windows inside the fight."""
     if not windows:
-        return fetch_events(client, code, fight, data_type, hostility)
+        return fetch_events(client, code, fight, data_type, hostility, resources)
     out = []
     for start, end in windows:
-        out += fetch_events(client, code, {"id": fight["id"], "startTime": start, "endTime": end}, data_type, hostility)
+        out += fetch_events(client, code, {"id": fight["id"], "startTime": start, "endTime": end}, data_type,
+                            hostility, resources)
     return out
 
 
@@ -132,10 +137,15 @@ def fetch_meta(client, code):
     return client.query(META_QUERY, {"code": code})["reportData"]["report"]
 
 
+AURA_KINDS = {"applybuff": "apply", "applydebuff": "apply", "removebuff": "remove", "removedebuff": "remove"}
+PLAYER_TYPES = {"Player", "Pet"}
+
+
 def build_fight(client, code, meta, fight, keep_autos=False, all_enemies=False, need_casts=True, need_hp=True,
-                windows=None):
-    """Fetch one fight's enemy casts and enemy HP series. `meta` comes from fetch_meta.
-    `windows` ([(start_ms, end_ms)]) limits the event download; times stay relative to the pull start."""
+                windows=None, need_auras=False, need_deaths=False):
+    """Fetch one fight's enemy casts and enemy HP series (plus, when asked, enemy auras and party deaths).
+    `meta` comes from fetch_meta. `windows` ([(start_ms, end_ms)]) limits the event download; times stay relative
+    to the pull start. With `all_enemies`, small enemies are kept too and flagged `add`."""
     actors = {a["id"]: a for a in meta["masterData"]["actors"]}
     abilities = {a["gameID"]: a["name"] for a in meta["masterData"]["abilities"]}
     t0 = fight["startTime"]
@@ -158,7 +168,8 @@ def build_fight(client, code, meta, fight, keep_autos=False, all_enemies=False, 
 
     # Enemy HP: every player hit on an enemy carries the target's HP; keep the last sample per second.
     series, max_hp = {}, {}
-    for ev in (fetch_windows(client, code, fight, "DamageDone", "Friendlies", windows) if need_hp else []):
+    for ev in (fetch_windows(client, code, fight, "DamageDone", "Friendlies", windows, resources=True)
+               if need_hp else []):
         tid = ev.get("targetID")
         hp, mx = _hp(ev)
         if tid not in actors or not hp and hp != 0 or not mx:
@@ -170,13 +181,32 @@ def build_fight(client, code, meta, fight, keep_autos=False, all_enemies=False, 
     biggest = max(max_hp.values(), default=0)
     hp_series = []
     for tid, pts in series.items():
-        if not all_enemies and max_hp[tid] < biggest * 0.05:      # skip small adds
+        add = max_hp[tid] < biggest * 0.05
+        if add and not all_enemies:                                 # skip small adds
             continue
-        hp_series.append({"name": name(tid), "id": tid, "max": max_hp[tid],
+        hp_series.append({"name": name(tid), "id": tid, "max": max_hp[tid], "add": add,
                           "points": [pts[k] for k in sorted(pts)]})
     hp_series.sort(key=lambda s: s["points"][0][0])
 
-    return {"code": code, "fight": fight["id"], "title": fight["name"], "kill": bool(fight.get("kill")),
+    extra = {}
+    if need_auras:   # buffs/debuffs on enemies, except the ones players put there (DoTs, raid debuffs, mitigation)
+        auras = []
+        for dt in ("Buffs", "Debuffs"):
+            for ev in fetch_windows(client, code, fight, dt, "Enemies", windows):
+                kind = AURA_KINDS.get(ev.get("type"))
+                if kind is None or actors.get(ev.get("sourceID"), {}).get("type") in PLAYER_TYPES:
+                    continue
+                aid = ev.get("abilityGameID")
+                auras.append({"t": round((ev["timestamp"] - t0) / 1000, 2),
+                              "aura": abilities.get(aid) or f"Unknown {aid}", "aid": aid,
+                              "target": name(ev.get("targetID")), "kind": kind})
+        extra["auras"] = sorted(auras, key=lambda a: a["t"])
+    if need_deaths:
+        extra["deaths"] = [{"t": round((ev["timestamp"] - t0) / 1000, 2), "name": name(ev.get("targetID"))}
+                           for ev in fetch_windows(client, code, fight, "Deaths", "Friendlies", windows)
+                           if ev.get("type") == "death"]
+
+    return {**extra, "code": code, "fight": fight["id"], "title": fight["name"], "kill": bool(fight.get("kill")),
             "bossPercentage": fight.get("bossPercentage"), "duration": (fight["endTime"] - t0) / 1000,
             "encounterID": fight.get("encounterID"), "reportStart": meta.get("startTime"),
             "casts": casts, "hp": hp_series}
