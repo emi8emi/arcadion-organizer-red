@@ -527,7 +527,7 @@ def test_nothing_found_is_reported_and_a_log_can_be_added_by_hand(ctx, make_run,
     synced(ctx)
     run, pa, _ = parties_without_characters(ctx, make_run)
     at(clock, ENDED)
-    ctx.fflogs = Logs(clock["now"], ctx)
+    ctx.fflogs = ReportLogs(clock["now"], ctx)
     end(ctx, pa)
     prog_queue.enqueue_party_end(ctx, pa)                                 # nobody has a character: nothing to look up
     run_async(prog_queue.run_jobs(ctx))
@@ -537,7 +537,90 @@ def test_nothing_found_is_reported_and_a_log_can_be_added_by_hand(ctx, make_run,
     run_async(fflogs_views.add_link(ctx, it, pa, "not a link"))
     assert "fflogs.com/reports" in it.text and ctx.db.party_fflogs(pa)["manual_link"] is None
     it = organizer(user_id=500)
+    ctx.fflogs.report = linked_report(ctx, pa, ["Some Player"])
     run_async(fflogs_views.add_link(ctx, it, pa, " https://www.fflogs.com/reports/AbC123#fight=5 "))
     row = ctx.db.party_fflogs(pa)
     assert (row["manual_link"], row["manual_by"]) == ("https://www.fflogs.com/reports/AbC123#fight=5", "500")
     assert "added by hand by <@500>" in it.response.edits[0]["content"]
+
+
+class ReportLogs(Logs):
+    """Logs that can also open one report (the link an organizer gave): `report` is its reportData, or None
+    when FFLogs refuses it."""
+    report = None
+
+    async def query(self, q, v):
+        if "reportData" in q:
+            self.calls += 1
+            if self.report is None:
+                raise FFLogsError("You do not have permission to view this report.")
+            return {"reportData": {"report": self.report}}
+        return await super().query(q, v)
+
+
+def linked_report(ctx, pa, names, minutes_in=20, encounter=None):
+    """A report with one pull of the run's fight `minutes_in` after the slot's start, with these players in it."""
+    from bot import prog_scorer as ps
+    party = ctx.db.party(pa)
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fight(ctx.db.run(party["run_id"])["fight_id"]))
+    start = ms(parse_iso(party["start_utc"]))
+    return {"startTime": start, "fights": [{"id": 1, "name": "x", "startTime": minutes_in * 60000, "endTime": 0,
+                                            "kill": False, "encounterID": encounter or ps.resolve_encounter(doc, None),
+                                            "friendlyPlayers": list(range(1, len(names) + 1))}],
+            "masterData": {"actors": [{"id": i, "name": n, "type": "Player", "subType": "Paladin"}
+                                      for i, n in enumerate(names, 1)], "abilities": []}}
+
+
+def nothing_found(ctx, make_run, clock):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ctx.fflogs = ReportLogs(clock["now"], ctx)
+    end(ctx, pa)
+    ctx.db.set_party_fflogs(pa, "no_logs", None, 0, 8, ctx.now())
+    return pa
+
+
+def link(ctx, pa, url="https://www.fflogs.com/reports/AbC123"):
+    from bot import fflogs_views
+    from conftest import organizer
+    it = organizer(user_id=500)
+    run_async(fflogs_views.add_link(ctx, it, pa, url))
+    return it
+
+
+def test_a_hand_given_log_is_read_for_the_members_in_it_and_updates_the_result(ctx, make_run, clock, pulls, notices):
+    pa = nothing_found(ctx, make_run, clock)
+    ctx.fflogs.report = linked_report(ctx, pa, ["Char 1", "Char 2", "Someone Else"])
+    inside = ms(parse_iso(ctx.db.party(pa)["start_utc"]) + timedelta(minutes=20))
+    pulls["Char 1"] = pulls["Char 2"] = [(inside, UP_TO(4))]
+    it = link(ctx, pa)
+    row = ctx.db.party_fflogs(pa)
+    assert row["manual_link"] and row["manual_check"] == "checking"
+    jobs = ctx.db.conn.execute("SELECT character_id, report_code FROM prog_jobs WHERE status = 'queued'").fetchall()
+    assert {j["report_code"] for j in jobs} == {"AbC123"} and len(jobs) == 2
+    assert "2 of the party's linked characters" in it.text
+    run_async(prog_queue.run_jobs(ctx))
+    row = ctx.db.party_fflogs(pa)
+    assert (row["status"], row["reached_idx"], row["manual_check"]) == ("checked", 4, "ok")
+    assert row["manual_link"] == "https://www.fflogs.com/reports/AbC123"           # still on record as given by hand
+    run_async(prog_queue.run_jobs(ctx))
+    assert "reached" in notices.sent[-1]["content"] and "added by hand" in notices.sent[-1]["content"]
+
+
+def test_a_hand_given_log_of_another_fight_or_time_or_unreadable_is_refused(ctx, make_run, clock, pulls):
+    pa = nothing_found(ctx, make_run, clock)
+    ctx.fflogs.report = linked_report(ctx, pa, ["Char 1"], encounter=99999)
+    assert "no pulls of" in link(ctx, pa).text
+    ctx.fflogs.report = linked_report(ctx, pa, ["Char 1"], minutes_in=60 * 9)
+    assert "not during this party" in link(ctx, pa).text
+    ctx.fflogs.report = None
+    assert "couldn't open" in link(ctx, pa).text
+    assert ctx.db.party_fflogs(pa)["manual_link"] is None
+
+
+def test_a_hand_given_log_without_linked_characters_is_kept_as_unconfirmed(ctx, make_run, clock, pulls):
+    pa = nothing_found(ctx, make_run, clock)
+    ctx.fflogs.report = linked_report(ctx, pa, ["Nobody We Know"])
+    it = link(ctx, pa)
+    row = ctx.db.party_fflogs(pa)
+    assert row["manual_link"] and row["manual_check"] == "unconfirmed" and "none of the party" in it.text
+    assert ctx.db.conn.execute("SELECT COUNT(*) FROM prog_jobs WHERE status = 'queued'").fetchone()[0] == 0

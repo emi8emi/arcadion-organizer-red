@@ -6,6 +6,7 @@ of the party's slot window and, once every member is done, work out how far the 
 job queued and delays it; the reached prog only ever goes up. The reached prog is stored apart from the prog a
 player selected, which is never changed here.
 """
+import asyncio
 import logging
 from datetime import timedelta
 
@@ -231,8 +232,11 @@ async def _party_end(ctx, job, char):
         ctx.db.finish_prog_job(job["id"], "failed", ctx.now(), "checkpoints do not match the prog point file")
         return
     start, end = parse_iso(job["window_start_utc"]), parse_iso(job["window_end_utc"])
-    hours = max(1, int((ctx.now() - start).total_seconds() // 3600) + 1)
-    state, _ = await progscore.score_character(ctx, char, doc, count=10, hours=hours)
+    if job["report_code"]:                             # a log an organizer gave by hand: read only that report
+        state, _ = await progscore.score_character(ctx, char, doc, codes=[job["report_code"]])
+    else:
+        hours = max(1, int((ctx.now() - start).total_seconds() // 3600) + 1)
+        state, _ = await progscore.score_character(ctx, char, doc, count=10, hours=hours)
     row, _ = progscore.store_reached(ctx, char, doc, state)
     if row is not None and row["confirmed_idx"] is not None:              # keep the prog map in step
         ctx.db.upsert_progress(char["lodestone_id"], fight["id"], {"checkpoint_idx": row["confirmed_idx"]}, ctx.now())
@@ -240,7 +244,7 @@ async def _party_end(ctx, job, char):
         ctx.db.finish_prog_job(job["id"], "done", ctx.now())
         return
     waits = ctx.cfg.get("prog_party_retry_minutes", [120, 720])          # logs not uploaded (yet), or they are private
-    if job["attempts"] < len(waits):
+    if job["attempts"] < len(waits) and not job["report_code"]:
         ctx.db.retry_prog_job(job["id"], ctx.now() + timedelta(minutes=waits[job["attempts"]]), "no pulls in the slot yet")
     else:
         ctx.db.finish_prog_job(job["id"], "no_logs", ctx.now())
@@ -276,7 +280,54 @@ def finalize_party(ctx, party_id):
     need = min(2, len(best))
     idx = max((i for i in set(best) if sum(1 for b in best if b >= i) >= need), default=None)
     ctx.db.set_party_fflogs(party_id, "checked" if best else "no_logs", idx, len(best), len(members), ctx.now())
-    return ctx.db.party_fflogs(party_id)
+    row = ctx.db.party_fflogs(party_id)
+    if row["manual_check"] == "checking":              # a hand-given log was read: did it give the party a result?
+        ctx.db.set_party_fflogs_manual_check(party_id, "ok" if best else "unconfirmed")
+        row = ctx.db.party_fflogs(party_id)
+    return row
+
+
+async def check_report(ctx, party_id, code):
+    """Check a log an organizer gave for a party (one FFLogs call): it opens, has pulls of the run's fight during the
+    party's window. Returns (problem text or None, the members' characters that are in those pulls)."""
+    from .prog_scorer import PLAYER_META_QUERY, resolve_encounter
+    party = ctx.db.party(party_id)
+    fight = ctx.db.fight(ctx.db.run(party["run_id"])["fight_id"])
+    try:
+        doc = progscore.load_doc(ctx.cfg, fight)
+        meta = (await asyncio.wait_for(ctx.fflogs.query(PLAYER_META_QUERY % "", {"code": code}), 10))
+        meta = meta["reportData"]["report"]
+    except progscore.ProgPointError:
+        return f"I can't read logs of {fight['name']} (its prog point file has no FFLogs data).", []
+    except Exception as e:
+        log.info("could not open report %s: %s", code, e)
+        meta = None
+    if not meta:
+        return "I couldn't open that report: it is private, deleted, or the link is wrong.", []
+    enc = resolve_encounter(doc, None)
+    fights = [f for f in meta.get("fights") or [] if f.get("encounterID") == enc]
+    if not fights:
+        return f"That report has no pulls of {fight['name']}.", []
+    lo, hi = party_window(ctx, party)
+    at = lambda f: (meta.get("startTime") or 0) + (f.get("startTime") or 0)            # noqa: E731
+    inside = [f for f in fights if lo.timestamp() * 1000 <= at(f) <= hi.timestamp() * 1000]
+    if not inside:
+        return (f"Its pulls of {fight['name']} are not during this party (between <t:{int(lo.timestamp())}:f> and "
+                f"<t:{int(hi.timestamp())}:t>)."), []
+    ids = {i for f in inside for i in f.get("friendlyPlayers") or []}
+    names = {a["name"].lower() for a in meta["masterData"]["actors"] if a.get("type") == "Player" and a["id"] in ids}
+    present = [c for c in ctx.db.party_member_characters(party_id).values() if c and c["name"].lower() in names]
+    return None, present
+
+
+def queue_report(ctx, party_id, code, chars):
+    """Read a hand-given report for these members now. Returns how many lookups were queued."""
+    party = ctx.db.party(party_id)
+    fight_id = ctx.db.run(party["run_id"])["fight_id"]
+    window = party_window(ctx, party)
+    return sum(1 for c in chars if ctx.db.enqueue_prog_job(c["id"], "party_end", ctx.now(), ctx.now(),
+                                                             fight_id=fight_id, party_id=party_id, window=window,
+                                                             report_code=code))
 
 
 # ---------------------------------------------------------------- telling the organizers
@@ -323,7 +374,10 @@ def notice_text(ctx, party_id):
         mark = "✅ Confirmed" if row["verdict"] == "correct" else "❌ Marked wrong"
         lines.append(f"{mark} by <@{row['verdict_by']}>")
     if row["manual_link"]:
-        lines.append(f"📎 Log added by hand by <@{row['manual_by']}>: <{row['manual_link']}>")
+        state = {"checking": " (being read now)", "ok": " (read; the result above includes it)",
+                 "unconfirmed": " (unconfirmed: none of the party's linked characters are in it)"}
+        lines.append(f"📎 Log added by hand by <@{row['manual_by']}>: <{row['manual_link']}>"
+                     f"{state.get(row['manual_check'], '')}")
     return "\n".join(lines)[:1990]
 
 

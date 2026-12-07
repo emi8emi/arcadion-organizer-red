@@ -8,9 +8,9 @@ import re
 
 import discord
 
-from .prog_queue import notice_text
+from .prog_queue import check_report, notice_text, queue_report
 
-LINK = re.compile(r"^https?://(?:[a-z]{2,3}\.)?fflogs\.com/reports/[A-Za-z0-9]+\S*$")
+LINK = re.compile(r"^https?://(?:[a-z]{2,3}\.)?fflogs\.com/reports/([A-Za-z0-9]+)\S*$")
 
 
 def notice_view(row):
@@ -47,16 +47,39 @@ async def set_verdict(ctx, interaction, party_id, verdict):
 
 
 async def add_link(ctx, interaction, party_id, url):
+    """Check a log link against FFLogs before it is kept: refused when the report can't be opened or has no pulls of
+    the fight during the party. The linked characters in it are then read from that report (the party's result is
+    recomputed and posted again); with none of them in it, the link is kept as unconfirmed."""
     if not _is_organizer(ctx, interaction.user):
         return await _refused(interaction)
     url = (url or "").strip()
-    if not LINK.match(url):
+    match = LINK.match(url)
+    if not match:
         return await interaction.response.send_message(
             "That doesn't look like a log link. It should look like https://www.fflogs.com/reports/AbC123.",
             ephemeral=True)
-    if not ctx.db.set_party_fflogs_link(party_id, url[:300], interaction.user.id, ctx.now()):
+    if ctx.db.party_fflogs(party_id) is None:
         return await interaction.response.send_message("That result is gone (the party was reopened).", ephemeral=True)
-    await _show(ctx, interaction, party_id)
+    await interaction.response.defer()                              # FFLogs can take longer than Discord waits
+    if ctx.fflogs is None:
+        problem, present, note = None, [], "FFLogs isn't set up on this bot, so I couldn't check it; kept as unconfirmed."
+    else:
+        problem, present = await check_report(ctx, party_id, match.group(1))
+        note = None
+    if problem:
+        return await interaction.followup.send(f"Not saved. {problem}", ephemeral=True)
+    queued = queue_report(ctx, party_id, match.group(1), present) if present else 0
+    ctx.db.set_party_fflogs_link(party_id, url[:300], interaction.user.id, ctx.now(),
+                                 "checking" if queued else "unconfirmed")
+    await interaction.edit_original_response(content=notice_text(ctx, party_id),
+                                             view=notice_view(ctx.db.party_fflogs(party_id)),
+                                             allowed_mentions=discord.AllowedMentions.none())
+    if note is None:
+        note = (f"Saved. {len(present)} of the party's linked characters are in it: I'm reading their pulls now and "
+                "will post the new result here." if queued else
+                "Saved as unconfirmed: none of the party's linked characters are in that report, so I can't read it "
+                "for them.")
+    await interaction.followup.send(note, ephemeral=True)
 
 
 class LinkModal(discord.ui.Modal, title="Add an FFLogs link"):

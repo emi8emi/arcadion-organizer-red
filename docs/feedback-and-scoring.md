@@ -94,8 +94,11 @@ the database for pair-compatibility work later, but nobody is asked for them and
   * **Organizers' channel** (no pings; posted by the FFLogs minute loop, once per stored result): how far the party got,
     how many members had logs, up to 5 report links and the party's thread, with **✅ Correct** / **❌ Wrong** (the latest
     press is stored with who and when, `party_fflogs.verdict`). When nothing was found it says so, and **📎 Add log
-    link** stores a link an organizer found by hand (`manual_link`, `manual_by`, `manual_utc`; also offered on a found
-    result). A new result (after 🏁) is posted again and needs a new check; a hand-added link is kept. Organizers only;
+    link** takes a link an organizer found by hand (also offered on a found result). It is checked first with one
+    FFLogs call: refused when the report can't be opened, or has no pulls of the run's fight during the party's window.
+    The party's linked characters in those pulls are then read from that report only (`prog_jobs.report_code`, no
+    retries) and the result is recomputed and posted again; with none of them in it the link is kept as
+    **unconfirmed**. Stored: `manual_link`, `manual_by`, `manual_utc`, `manual_check` (checking / ok / unconfirmed). A new result (after 🏁) is posted again and needs a new check; a hand-added link is kept. Organizers only;
     the buttons survive restarts. Results stored before migration 0023 are not posted.
   * **Undo** of an ended party drops its waiting lookups and its result; the next end looks everyone up again. An
     automatic end can't be undone (it would end again at once): 🏁 is the way to record a later end. It is shown on the dashboard party page next to the players' answers, with

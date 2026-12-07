@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 23
+REQUIRED_SCHEMA_VERSION = 24
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -1091,20 +1091,23 @@ class DB:
 
     # ------------------------------------------------------------ FFLogs jobs
 
-    def enqueue_prog_job(self, character_id, reason, due, now, fight_id=None, party_id=None, window=None):
-        """Queue one lookup unless an identical one is already waiting. Returns the job id or None."""
+    def enqueue_prog_job(self, character_id, reason, due, now, fight_id=None, party_id=None, window=None,
+                         report_code=None):
+        """Queue one lookup unless an identical one is already waiting. Returns the job id or None. With
+        `report_code` the lookup reads only that report (a log an organizer gave by hand)."""
         dup = self.conn.execute(
             "SELECT id FROM prog_jobs WHERE status = 'queued' AND character_id = ? AND reason = ? "
-            "AND fight_id IS NOT DISTINCT FROM ? AND party_id IS NOT DISTINCT FROM ?",
-            (character_id, reason, fight_id, party_id)).fetchone()
+            "AND fight_id IS NOT DISTINCT FROM ? AND party_id IS NOT DISTINCT FROM ? "
+            "AND report_code IS NOT DISTINCT FROM ?",
+            (character_id, reason, fight_id, party_id, report_code)).fetchone()
         if dup:
             return None
         with self.conn:
             return self.conn.execute(
                 "INSERT INTO prog_jobs (character_id, fight_id, reason, party_id, window_start_utc, window_end_utc, "
-                "due_utc, created_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                "due_utc, created_utc, report_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                 (character_id, fight_id, reason, party_id, iso(window[0]) if window else None,
-                 iso(window[1]) if window else None, iso(due), iso(now))).fetchone()["id"]
+                 iso(window[1]) if window else None, iso(due), iso(now), report_code)).fetchone()["id"]
 
     def due_prog_jobs(self, reason, now, limit):
         return self.conn.execute(
@@ -1192,10 +1195,15 @@ class DB:
             return self.conn.execute("UPDATE party_fflogs SET verdict = ?, verdict_by = ?, verdict_utc = ? "
                                      "WHERE party_id = ?", (verdict, str(by), iso(now), party_id)).rowcount == 1
 
-    def set_party_fflogs_link(self, party_id, link, by, now):
+    def set_party_fflogs_link(self, party_id, link, by, now, check):
         with self.conn:
-            return self.conn.execute("UPDATE party_fflogs SET manual_link = ?, manual_by = ?, manual_utc = ? "
-                                     "WHERE party_id = ?", (link, str(by), iso(now), party_id)).rowcount == 1
+            return self.conn.execute("UPDATE party_fflogs SET manual_link = ?, manual_by = ?, manual_utc = ?, "
+                                     "manual_check = ? WHERE party_id = ?",
+                                     (link, str(by), iso(now), check, party_id)).rowcount == 1
+
+    def set_party_fflogs_manual_check(self, party_id, check):
+        with self.conn:
+            self.conn.execute("UPDATE party_fflogs SET manual_check = ? WHERE party_id = ?", (check, party_id))
 
     # ------------------------------------------------------------ FFLogs prog map (keyed by Lodestone id)
 
