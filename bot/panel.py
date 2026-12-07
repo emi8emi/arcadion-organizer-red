@@ -9,9 +9,8 @@ import logging
 
 import discord
 
-from . import character_handlers as chh
-from . import characters as ch
 from . import handlers, retries
+from .character_menu import open_menu as open_character_menu
 
 log = logging.getLogger("raidbot")
 
@@ -65,50 +64,6 @@ class PanelView(discord.ui.View):
         super().__init__(timeout=None)
         for action in BUTTONS:
             self.add_item(PanelButton(action))
-
-
-class AddCharacterModal(discord.ui.Modal):
-    def __init__(self, ctx):
-        super().__init__(title="Add a character")
-        self.ctx = ctx
-        self.name = discord.ui.TextInput(label="Character name", placeholder="Y'shtola Rhul", max_length=40)
-        self.world = discord.ui.TextInput(label="World", placeholder="Exodus", max_length=20)
-        self.add_item(self.name)
-        self.add_item(self.world)
-
-    async def on_submit(self, interaction):
-        await chh.character_add(self.ctx, interaction, self.name.value, self.world.value)
-
-
-class CharactersView(discord.ui.View):
-    """Ephemeral, from the panel's Characters button: the player's characters with Add / Verify / Remove."""
-
-    def __init__(self, ctx):
-        super().__init__(timeout=600)
-        self.ctx = ctx
-        for label, action, style in (("➕ Add", "add", discord.ButtonStyle.primary),
-                                     ("✅ Verify", "verify", discord.ButtonStyle.success),
-                                     ("🗑 Remove", "remove", discord.ButtonStyle.danger)):
-            button = discord.ui.Button(label=label, style=style)
-            button.callback = (lambda a: lambda interaction: press(self.ctx, interaction, a))(action)
-            self.add_item(button)
-
-
-class RemoveCharacterView(discord.ui.View):
-    """Ephemeral: the player's own characters in a select; choosing one removes it."""
-
-    def __init__(self, ctx, rows):
-        super().__init__(timeout=180)
-        self.ctx = ctx
-        self.select = discord.ui.Select(placeholder="Character to remove",
-                                        options=[discord.SelectOption(label=label[:100], value=str(cid))
-                                                 for label, cid in rows[:25]])
-        self.select.callback = self.chosen
-        self.add_item(self.select)
-
-    async def chosen(self, interaction):
-        await interaction.response.edit_message(content="Removing...", view=None)
-        await chh.character_remove(self.ctx, interaction, int(self.select.values[0]))
 
 
 def timezone_text(ctx, interaction):
@@ -190,26 +145,13 @@ async def press(ctx, interaction, action):
     """What each panel button does."""
     if action == "avail":
         return await handlers.availability(ctx, interaction)
-    if action == "chars":
-        return await interaction.response.send_message(ch.characters_line(ctx.db, interaction.user.id),
-                                                       view=CharactersView(ctx), ephemeral=True)
+    if action in ("chars", "add", "verify", "remove", "list"):     # the last four: buttons of older panels
+        return await open_character_menu(ctx, interaction)
     if action == "sched":
         return await handlers.myschedule(ctx, interaction)
-    if action == "add":
-        return await interaction.response.send_modal(AddCharacterModal(ctx))
-    if action == "verify":
-        return await chh.character_verify(ctx, interaction)
-    if action == "list":
-        return await chh.character_list(ctx, interaction)
     if action == "tz":
         return await interaction.response.send_message(timezone_text(ctx, interaction), ephemeral=True,
                                                        view=TimezoneView(ctx, interaction.user.id, interaction.guild_id))
-    if action == "remove":
-        rows = chh.character_choices(ctx, interaction.user.id)
-        if not rows:
-            return await handlers.say(interaction, "You have no verified characters to remove.")
-        return await interaction.response.send_message("Which character should I remove?",
-                                                       view=RemoveCharacterView(ctx, rows), ephemeral=True)
     await handlers.say(interaction, "That button is not in use any more.")
 
 

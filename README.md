@@ -157,7 +157,7 @@ the bot can use it, so keep the bot private in the Discord developer portal if y
 
 **User panel.** `/settings set user_panel_channel:#channel` makes the bot post a message there and pin it. It is a card
 with four buttons, private to whoever presses them and working after a restart: 📅 Availability (`/availability`),
-🧙 Characters (a private message with the player's characters and ➕ Add / ✅ Verify / 🗑 Remove, as `/character`),
+🧙 Characters (one private message that updates in place: the list, a pending code with its steps, ➕ Add, ✅ Verify, remove),
 🗓 My schedule (`/myschedule`) and 🕒 Timezone (common timezones with their time right now, the server's default, or
 Other… to type one). The bot updates its posted panels at start-up, so changes appear without setting the channel
 again; buttons of older panels keep working until then.

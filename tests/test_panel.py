@@ -4,7 +4,6 @@ from types import SimpleNamespace
 import discord
 import pytest
 
-from bot import characters as ch
 from bot import handlers as h
 from bot import panel
 from conftest import FakeInteraction, organizer, player, run_async
@@ -157,41 +156,9 @@ def test_each_server_has_its_own_panel(ctx, channels):
 
 # ---------------------------------------------------------------- the buttons
 
-def test_list_button(ctx, clock):
-    assert "none" in press(ctx, "list", player(7)).text
+def test_characters_button_lists_them(ctx, clock):
     verified(ctx, clock, 7)
-    assert "Ann Tank" in press(ctx, "list", player(7)).text
-
-
-def test_add_button_opens_modal_that_starts_a_claim(ctx):
-    it = press(ctx, "add", player(3))
-    [modal] = it.response.modals
-    modal.name._value, modal.world._value = "Ann Tank", "Exodus"
-    sub = player(3)
-    run_async(modal.on_submit(sub))
-    assert ch.get_claim(ctx.db, 3)["name"] == "Ann Tank"
-    assert "Lodestone" in sub.text
-
-
-def test_verify_button_without_claim(ctx):
-    assert "Nothing to verify" in press(ctx, "verify", player(4)).text
-
-
-def test_remove_button_without_characters(ctx):
-    it = press(ctx, "remove", player(9))
-    assert "no verified characters" in it.text and not it.response.sent[0].get("view")
-
-
-def test_remove_button_then_choose(ctx, clock):
-    verified(ctx, clock, 1)
-    [c] = ch.list_characters(ctx.db, 1)
-    it = press(ctx, "remove", player(1))
-    view = it.response.sent[0]["view"]
-    assert [o.value for o in view.select.options] == [str(c["id"])]
-    choose = player(1)
-    view.select._values = [str(c["id"])]
-    run_async(view.chosen(choose))
-    assert ch.list_characters(ctx.db, 1) == [] and "Removed" in choose.text
+    assert "✅ Ann Tank @ Exodus" in press(ctx, "chars", player(7)).text      # the menu itself: test_character_menu.py
 
 
 def test_availability_button_without_open_run(ctx):
@@ -282,29 +249,11 @@ def test_the_card_explains_each_button(ctx):
         assert word in text
 
 
-def test_characters_opens_its_own_message_with_the_list_and_actions(ctx, clock):
-    verified(ctx, clock, 1)
-    it = press(ctx, "chars", player(1))
-    sent = it.response.sent[0]
-    assert sent["ephemeral"] and "Ann Tank" in sent["content"]
-    view = sent["view"]
-    assert [b.label for b in view.children] == ["➕ Add", "✅ Verify", "🗑 Remove"]
-    add = player(1)
-    run_async(view.children[0].callback(add))
-    assert add.response.modals                                            # the add form
-    verify = player(1)
-    run_async(view.children[1].callback(verify))
-    assert "Nothing to verify" in verify.text
-    remove = player(1)
-    run_async(view.children[2].callback(remove))
-    assert "Which character" in remove.text
-
-
 def test_my_schedule_button(ctx, make_run):
     make_run()
     assert press(ctx, "sched", player(1)).text
 
 
 def test_buttons_of_an_old_panel_still_work(ctx):
-    assert "Nothing to verify" in press(ctx, "verify", player(4)).text
+    assert "Your characters" in press(ctx, "verify", player(4)).text
     assert panel.PanelButton.__discord_ui_compiled_template__.fullmatch("panel:list")
