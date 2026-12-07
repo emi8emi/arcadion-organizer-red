@@ -36,8 +36,8 @@ inputs: Change cutoff and the event form expect New York time unless they type a
 4. Each server gets a default timezone, set with `/settings set timezone` and stored in `guild_settings`.
    Resolution order: the player's own timezone, then the server default, then New York. Unlike channels, the server
    default may apply to every guild.
-5. Storage is a new nullable column in migration 0023, where NULL means never set.
-   `REQUIRED_SCHEMA_VERSION = 23`.
+5. Storage is a new nullable column in migration 0025, where NULL means never set.
+   `REQUIRED_SCHEMA_VERSION = 25`.
 
 ## Approaches considered
 
@@ -49,9 +49,9 @@ inputs: Change cutoff and the event form expect New York time unless they type a
 - **C. Per-run grid timezone.** This is the largest change: the grid, cutoffs and heatmap would all follow the
   run's timezone. It's only worth doing once a server outside New York runs events, and it can be built on B.
 
-## Schema (migration `0023_user_timezones.sql`)
+## Schema (migration `0025_user_timezones.sql`)
 
-0022 is already used by `announce-and-party-times` (`0022_party_times_and_lyrics.sql`), so this change takes 0023.
+0022–0024 are used by `announce-and-party-times` (PR #25), so this change takes 0025 and is stacked on that branch.
 If that branch doesn't merge first, renumber before merging.
 
 ```sql
@@ -127,4 +127,4 @@ Already fine and unchanged: confirmation DMs, party posts, announcements and `/m
 - How organizer panels look after the change (which lines become `<t:..>` and which stay labels).
 - Updating `README.md` (schema, Settings table), `docs/running-events.md` (typed times are in your timezone) and
   `docs/event-spec.md` (`cutoff_timezone` default) in the same change.
-- Migration number: confirm 0023 is still free when merging.
+- Migration number: confirm 0025 is still free when merging.

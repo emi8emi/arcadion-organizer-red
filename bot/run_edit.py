@@ -63,7 +63,7 @@ def move_cutoff(ctx, run, row, new_cutoff, timezone=None):
     """Move one day's cutoff (this also reopens a day that already closed, and a closed event)."""
     tz = timezone.strip() if timezone and timezone.strip() in available_timezones() else ctx.cfg["timezone"]
     try:
-        cutoff = parse_local_datetime(new_cutoff, tz)
+        cutoff = parse_local_datetime(new_cutoff, tz, ctx.now())
     except ValueError:
         return (f"The new cutoff looks like 2026-11-01 23:59 (time in {tz}). "
                 "You can also use today and tomorrow with a time.")

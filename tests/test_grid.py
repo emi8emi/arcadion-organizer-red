@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from bot.grid import (GridConfig, day_slots, parse_hm, parse_local_datetime, run_slots, short_label)
+from conftest import NOW
 
 G = GridConfig()
 NY = ZoneInfo("America/New_York")
@@ -88,8 +89,8 @@ def test_run_slots_spans_days_in_order():
 
 
 def test_parse_local_datetime_follows_the_zone_rules():
-    assert parse_local_datetime("2026-10-30 18:00", "America/New_York").hour == 22   # EDT, UTC-4
-    assert parse_local_datetime("2026-11-02 18:00", "America/New_York").hour == 23   # EST, UTC-5
+    assert parse_local_datetime("2026-10-30 18:00", "America/New_York", NOW).hour == 22   # EDT, UTC-4
+    assert parse_local_datetime("2026-11-02 18:00", "America/New_York", NOW).hour == 23   # EST, UTC-5
 
 
 @pytest.mark.parametrize("bad", ["", "17", "25:00", "17:60", "ab:cd"])

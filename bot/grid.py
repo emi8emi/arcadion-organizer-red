@@ -69,7 +69,7 @@ def parse_date(text):
 
 
 
-def parse_local_datetime(text: str, tz_name: str) -> datetime:
+def parse_local_datetime(text: str, tz_name: str, now: datetime) -> datetime:
     """Parses absolute or relative local times into an aware UTC datetime.
     
     Examples:
@@ -88,7 +88,7 @@ def parse_local_datetime(text: str, tz_name: str) -> datetime:
         time_str = parts[1] if len(parts) > 1 else "00:00"
         
         # Get the current local date in the target timezone
-        local_today = datetime.now(local_tz).date()
+        local_today = now.astimezone(local_tz).date()
         
         if keyword == "today":
             target_date = local_today
@@ -108,7 +108,10 @@ def parse_local_datetime(text: str, tz_name: str) -> datetime:
     # 3. Attach timezone securely and convert to UTC
     # fold=0 ensures standard handling of ambiguous DST fallback hours
     aware_local = naive_dt.replace(tzinfo=local_tz, fold=0)
-    return aware_local.astimezone(UTC)
+    utc = aware_local.astimezone(UTC)
+    if utc.astimezone(local_tz).replace(tzinfo=None) != naive_dt:    # skipped by the clocks (spring forward)
+        raise ValueError(f"{naive_dt:%Y-%m-%d %H:%M} doesn't exist in {tz_name}: the clocks skip that hour")
+    return utc
 
 
 

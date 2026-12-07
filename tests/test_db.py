@@ -62,9 +62,9 @@ def test_get_run_by_name_and_newest(ctx, make_run):
 
 def test_upsert_player_updates_only_given_fields(ctx):
     ctx.db.upsert_player(5, "Ann", roles=["melee", "main_tank"], prog_index=3, now=NOW)
-    p = ctx.db.upsert_player(5, "Ann the Tank", timezone="America/Chicago", now=NOW)
+    p = ctx.db.upsert_player(5, "Ann the Tank", tz="America/Chicago", now=NOW)
     assert p["display_name"] == "Ann the Tank" and p["roles"] == "main_tank,melee"       # fixed role order
-    assert p["prog_index"] == 3 and p["timezone"] == "America/Chicago"
+    assert p["prog_index"] == 3 and p["tz"] == "America/Chicago"
     assert ctx.db.upsert_player(5, "Ann the Tank", prog_index=0)["prog_index"] == 0   # 0 is a real value
 
 

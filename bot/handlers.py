@@ -278,7 +278,7 @@ async def availability(ctx, interaction, timezone=None):
         ok, why = signup_open(ctx, run)
         if not ok:
             return await say(it, why)
-        ctx.db.upsert_player(it.user.id, it.user.display_name, timezone=timezone, now=ctx.now())
+        ctx.db.upsert_player(it.user.id, it.user.display_name, tz=timezone, now=ctx.now())
         view = AvailabilityView(ctx, run, it.user.id, it.user.display_name)
         await it.response.send_message(view.render(), view=view, ephemeral=True)
     await choose_run(ctx, interaction, proceed)

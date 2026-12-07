@@ -19,11 +19,11 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 24
+REQUIRED_SCHEMA_VERSION = 25
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
-                      "user_panel_channel_id", "user_panel_message_id")
+                      "user_panel_channel_id", "user_panel_message_id", "timezone")
 
 
 class SchemaNotReady(RuntimeError):
@@ -328,7 +328,7 @@ class DB:
         return self.conn.execute(
             "SELECT * FROM players WHERE discord_id = ?", (str(discord_id),)).fetchone()
 
-    def upsert_player(self, discord_id, display_name, *, roles=None, prog_index=None, timezone=None, now=None):
+    def upsert_player(self, discord_id, display_name, *, roles=None, prog_index=None, tz=None, now=None):
         """Create the player if new; update only the fields that are given."""
         did = str(discord_id)
         stamp = iso(now) if now else None
@@ -341,8 +341,8 @@ class DB:
                 self.conn.execute("UPDATE players SET roles = ? WHERE discord_id = ?", (join_roles(roles), did))
             if prog_index is not None:
                 self.conn.execute("UPDATE players SET prog_index = ? WHERE discord_id = ?", (prog_index, did))
-            if timezone is not None:
-                self.conn.execute("UPDATE players SET timezone = ? WHERE discord_id = ?", (timezone, did))
+            if tz is not None:                         # players.tz (migration 0025); players.timezone is unused
+                self.conn.execute("UPDATE players SET tz = ? WHERE discord_id = ?", (tz, did))
         return self.get_player(did)
 
     # ------------------------------------------------------------ availability
