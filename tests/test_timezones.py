@@ -202,3 +202,37 @@ def test_holdback_reports_show_the_slot_as_a_timestamp(ctx):
     r = {"reporter_id": "1", "target_id": "2", "slot_key": "2026-11-02T17:00", "start_utc": "2026-11-02T22:00:00+00:00",
          "party_index": 0, "reason": next(iter(holdbacks.HOLDBACK_REASONS)), "note": None, "dismissed_utc": None}
     assert "Mon 02 Nov <t:1793656800:t> party 1" in holdbacks.report_line(ctx, r)
+
+
+# ---------------------------------------------------------------- review fixes: skipped hours and old specs
+
+@pytest.mark.parametrize("field", ["cutoff_at", "open_at"])
+def test_an_event_spec_refuses_a_time_the_clocks_skip(ctx, field):
+    from bot import events
+    from test_events import spec
+    later = datetime(2027, 3, 1, 12, 0, tzinfo=UTC)
+    if field == "cutoff_at":
+        s = spec(cutoff_timezone="Europe/London", days=[{"date": "2027-03-29", "cutoff_at": "2027-03-28 01:30"}])
+    else:
+        s = spec(cutoff_timezone="Europe/London", days=["2027-03-30"], announce={"open_at": "2027-03-28 01:30"})
+    _, errors = events.resolve(s, ctx.cfg, ctx.grid, ctx.db, later)
+    assert any("doesn't exist in Europe/London" in e for e in errors), errors
+
+
+def test_a_cutoff_time_the_clocks_skip_is_refused(ctx):
+    from bot import events
+    from test_events import spec
+    later = datetime(2027, 3, 1, 12, 0, tzinfo=UTC)
+    s = spec(days=["2027-03-15"], cutoff={"time": "02:30", "days_before": 1})      # NY skips 02:00-03:00 on 14 Mar
+    _, errors = events.resolve(s, ctx.cfg, ctx.grid, ctx.db, later)
+    assert any("doesn't exist in America/New_York" in e for e in errors), errors
+
+
+def test_an_event_saved_with_an_old_timezone_name_can_still_get_days(ctx):
+    from bot import run_edit
+    from test_availability_events import make
+    from test_run_edit import panel, submit_days
+    run = make(ctx)
+    ctx.db.set_spec(run["id"], {**ctx.db.run(run["id"])["spec"], "cutoff_timezone": "EST"})
+    _, view, _ = panel(ctx)
+    assert "added 1 day(s)" in submit_days(view, "2026-11-20")

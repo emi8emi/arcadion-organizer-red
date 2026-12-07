@@ -155,7 +155,7 @@ def change_days(ctx, run, add_text, remove):
                     if k in ("first_start", "last_start", "slot_minutes")}
         new_spec = {k: v for k, v in spec.items() if k not in ("days", "announce")}
         new_spec.update(template, days=[{"date": d} for d in added])
-        plan, errors = events.resolve(new_spec, ctx.cfg, ctx.grid, ctx.db, ctx.now())
+        plan, errors = events.resolve(new_spec, ctx.cfg, ctx.grid, ctx.db, ctx.now(), stored=True)
         if errors:
             return False, "Could not add those days:\n" + "\n".join(f"• {e}" for e in errors[:6])
     dropped = ctx.db.remove_days(run["id"], remove) if remove else 0

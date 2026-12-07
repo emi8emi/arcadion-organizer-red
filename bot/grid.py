@@ -107,8 +107,14 @@ def parse_local_datetime(text: str, tz_name: str, now: datetime) -> datetime:
 
     # 3. Attach timezone securely and convert to UTC
     # fold=0 ensures standard handling of ambiguous DST fallback hours
-    aware_local = naive_dt.replace(tzinfo=local_tz, fold=0)
-    utc = aware_local.astimezone(UTC)
+    return local_to_utc(naive_dt, tz_name)
+
+
+def local_to_utc(naive_dt, tz_name):
+    """A wall-clock time in `tz_name` -> aware UTC. The first of a repeated autumn hour (fold=0); a time the clocks
+    skip in spring raises ValueError instead of being quietly moved."""
+    local_tz = ZoneInfo(tz_name)
+    utc = naive_dt.replace(tzinfo=local_tz, fold=0).astimezone(UTC)
     if utc.astimezone(local_tz).replace(tzinfo=None) != naive_dt:    # skipped by the clocks (spring forward)
         raise ValueError(f"{naive_dt:%Y-%m-%d %H:%M} doesn't exist in {tz_name}: the clocks skip that hour")
     return utc
@@ -122,8 +128,7 @@ def day_cutoff(day, cutoff_hm, days_before, tz_name):
     between the cutoff and the day shifts the UTC value but never the wall-clock time players see.
     """
     local_day = day - timedelta(days=days_before)
-    local = datetime.combine(local_day, cutoff_hm, tzinfo=ZoneInfo(tz_name))   # fold=0 for ambiguous hours
-    return local.astimezone(UTC)
+    return local_to_utc(datetime.combine(local_day, cutoff_hm), tz_name)      # raises for a skipped hour
 
 
 def day_slots(day, g):

@@ -37,10 +37,10 @@ Slot starts of a day are first_start, first_start + slot_minutes, ... up to and 
 field except name, content and days is optional (defaults come from config.json).
 """
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, available_timezones
 
-from .grid import GridConfig, day_cutoff, day_slots, parse_hm
+from .grid import GridConfig, day_cutoff, day_slots, local_to_utc, parse_hm
 
 SPEC_VERSION = 1
 MODES = ("roles", "availability")
@@ -90,7 +90,7 @@ def parse_local(text, tz_name):
     if not isinstance(text, str):
         raise ValueError("not a text")
     naive = datetime.strptime(text.strip().replace("T", " "), "%Y-%m-%d %H:%M")
-    return naive.replace(tzinfo=ZoneInfo(tz_name)).astimezone(UTC)
+    return local_to_utc(naive, tz_name)            # a skipped hour raises with its own message
 
 
 def _hm(value, what, err):
@@ -157,7 +157,7 @@ def expand_days(raw, max_days, err):
     return out
 
 
-def resolve(spec, cfg, grid, db, now):
+def resolve(spec, cfg, grid, db, now, stored=False):
     """Check a spec. Returns (Plan, []) when it is fine, else (None, [every problem found])."""
     errors = []
     err = errors.append
@@ -201,7 +201,8 @@ def resolve(spec, cfg, grid, db, now):
 
     cutoff_tz = spec.get("cutoff_timezone") or cfg["timezone"]
     if (not isinstance(cutoff_tz, str) or cutoff_tz.strip() not in available_timezones()
-            or not (cutoff_tz.strip() == "UTC" or "/" in cutoff_tz)):     # legacy names like EST are refused
+            or not (stored or cutoff_tz.strip() == "UTC" or "/" in cutoff_tz)):
+        # new specs: legacy names like EST are refused; `stored`: an event saved before that keeps its name
         err(f"'{cutoff_tz}' is not a timezone name like America/Sao_Paulo.")
         cutoff_tz = cfg["timezone"]
     cutoff_tz = cutoff_tz.strip()
@@ -251,11 +252,16 @@ def resolve(spec, cfg, grid, db, now):
         if "cutoff_at" in item:
             try:
                 closes = parse_local(item["cutoff_at"], cutoff_tz)
-            except ValueError:
-                err(f"{label}: cutoff_at must look like 2026-11-01 23:59.")
+            except ValueError as e:
+                err(f"{label}: cutoff_at {e}." if "doesn't exist" in str(e) else
+                    f"{label}: cutoff_at must look like 2026-11-01 23:59.")
                 continue
         elif cutoff_hm is not None and days_before is not None:
-            closes = day_cutoff(day, cutoff_hm, days_before, cutoff_tz)
+            try:
+                closes = day_cutoff(day, cutoff_hm, days_before, cutoff_tz)
+            except ValueError as e:
+                err(f"{label}: the cutoff {e}; pick another time.")
+                continue
         else:
             continue
         if closes >= slots[0].start_utc:
@@ -281,8 +287,9 @@ def resolve(spec, cfg, grid, db, now):
     if announce.get("open_at") is not None:
         try:
             open_at = parse_local(announce["open_at"], cutoff_tz)
-        except ValueError:
-            err("announce.open_at must look like 2026-11-01 12:00.")
+        except ValueError as e:
+            err(f"announce.open_at {e}." if "doesn't exist" in str(e) else
+                "announce.open_at must look like 2026-11-01 12:00.")
         else:
             if open_at <= now:
                 err("announce.open_at is already in the past; leave it out to open the event yourself.")
