@@ -308,8 +308,9 @@ async def _full_checkpoint(meter, ctx, char, target, code, f):
     return max(his) if his else None
 
 
-def _mirror(ctx, char, target, idx, code, f, start):
-    """Keep prog_scores (verified_prog, /feedback prog, demotion) in step with the map."""
+def _mirror(ctx, char, target, idx, code, f, start, replace=False):
+    """Keep prog_scores (verified_prog, /feedback prog, demotion) in step with the map. `replace`: the map row was
+    just rescored with new prog points (a full read), so prog_scores takes `idx` even when it is lower."""
     doc = target.doc
     state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"])
     try:
@@ -323,7 +324,7 @@ def _mirror(ctx, char, target, idx, code, f, start):
                             {"highest": hi, "reached": [{"idx": i} for i in range(idx + 1)]},
                             ((start or 0) + ((f or {}).get("startTime") or 0)))
     progscore.save_state(ctx.db, char["id"], doc["encounter_id"], copy.deepcopy(state), ctx.now())
-    progscore.store_reached(ctx, char, doc, state)
+    progscore.store_reached(ctx, char, doc, state, replace=replace)
 
 
 async def scan_character(ctx, char, *, persist=True, incremental=False):
@@ -405,10 +406,11 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
         now = ctx.now()
         for t in targets:
             row = rows[t.fight_id]
-            ctx.db.upsert_progress(char["lodestone_id"], t.fight_id, row, now, rank=stored_rank(t))
+            replaced = ctx.db.upsert_progress(char["lodestone_id"], t.fight_id, row, now, rank=stored_rank(t),
+                                              points_hash=progpoints.fingerprint(t.doc), full=not incremental)
             if row.get("checkpoint_idx") is not None and char.get("id"):
                 code, f, start = best.get(t.fight_id, (None, None, None))
-                _mirror(ctx, char, t, row["checkpoint_idx"], code, f, start)
+                _mirror(ctx, char, t, row["checkpoint_idx"], code, f, start, replace=replaced)
         ctx.db.save_scan(char["lodestone_id"], fflogs_id, newest, now)
     return result
 

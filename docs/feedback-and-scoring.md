@@ -60,7 +60,11 @@ the database for pair-compatibility work later, but nobody is asked for them and
        progger (500 reports listed, 129 read, two fights fully scored).
     * **Storage:** `character_progress` (per Lodestone id and fight: kills, cleared, the best pull, the checkpoint) and
       `character_scans`. Everything only goes up, and is mirrored into `prog_scores`, so `verified_prog`,
-      `/feedback prog` and the demotion rule work as before. A player's reach is read only through the characters they
+      `/feedback prog` and the demotion rule work as before. The one exception: each row remembers which prog points
+      its checkpoint was scored with (`points_hash`), and a **full** read (registration, or the one `/feedback prog`
+      queues) made with changed points replaces the checkpoint, in the map and in `prog_scores`, even when it is
+      lower, so a reach inflated by older points can drop. A weekly (incremental) refresh only sees new reports, so it
+      keeps the max and leaves the row due a full read. A player's reach is read only through the characters they
       have linked **now**: removing a character takes its progress away from the player at once. The rows stay cached
       for `prog_cache_days` (30); linking the character again within that time (by anyone) costs no FFLogs points; its
       `prog_scores` are rebuilt from the cache. A character FFLogs does not know (or hides) is asked again only at the

@@ -119,3 +119,29 @@ def test_trust_override_set_clear(ctx):
     assert ctx.db.trust_overrides(["7", "8"]) == {("7", FIGHT): "high"}
     assert ctx.db.clear_trust_override("7", FIGHT) and ctx.db.trust_overrides(["7"]) == {}
     assert not ctx.db.clear_trust_override("7", FIGHT)
+
+
+def test_a_full_read_with_new_prog_points_replaces_the_checkpoint_instead_of_keeping_the_max(ctx):
+    db = ctx.db
+    db.upsert_progress("L1", FIGHT, row(checkpoint_idx=7, kills=1), NOW, points_hash="old", full=True)
+    assert db.progress_of("L1")[FIGHT]["points_hash"] == "old"
+    assert db.upsert_progress("L1", FIGHT, row(checkpoint_idx=6), NOW, points_hash="new", full=True) is True
+    r = db.progress_of("L1")[FIGHT]
+    assert (r["checkpoint_idx"], r["points_hash"], r["kills"]) == (6, "new", 1)     # kills are not prog points
+    assert db.upsert_progress("L1", FIGHT, row(checkpoint_idx=4), NOW, points_hash="new", full=True) is False
+    assert db.progress_of("L1")[FIGHT]["checkpoint_idx"] == 6                       # same points: only goes up
+
+
+def test_an_incremental_read_with_new_points_keeps_the_max_and_the_old_mark(ctx):
+    db = ctx.db
+    db.upsert_progress("L1", FIGHT, row(checkpoint_idx=7), NOW, points_hash="old", full=True)
+    assert db.upsert_progress("L1", FIGHT, row(checkpoint_idx=3), NOW, points_hash="new") is False
+    r = db.progress_of("L1")[FIGHT]
+    assert (r["checkpoint_idx"], r["points_hash"]) == (7, "old")                   # still due a full read
+
+
+def test_rows_from_before_the_mark_are_replaced_by_the_next_full_read(ctx):
+    ctx.db.upsert_progress("L1", FIGHT, row(checkpoint_idx=7), NOW)
+    assert ctx.db.progress_of("L1")[FIGHT]["points_hash"] is None
+    assert ctx.db.upsert_progress("L1", FIGHT, row(checkpoint_idx=5), NOW, points_hash="new", full=True) is True
+    assert ctx.db.progress_of("L1")[FIGHT]["checkpoint_idx"] == 5
