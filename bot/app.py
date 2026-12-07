@@ -14,7 +14,7 @@ from .grid import GridConfig
 from .posting import post_rating_prompts
 from .openings import open_scheduled
 from .reminders import send_due_reminders, watch_fflogs
-from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs
+from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs, watch_prog_points
 from .snapshots import take_due_snapshots
 from .panel import PanelButton
 from .views import RatePartyButton
@@ -176,6 +176,7 @@ class RaidBot(discord.Client):
             log.exception("FFLogs watch failed")
         try:
             queue_refreshes(self.ctx)                                            # weekly FFLogs prog map refresh
+            watch_prog_points(self.ctx)                                          # prog points edited: recheck signed-up players
             purge_cache(self.ctx)                                                # characters unlinked for 30 days
         except Exception:
             log.exception("prog map upkeep failed")

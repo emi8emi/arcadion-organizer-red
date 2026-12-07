@@ -4,6 +4,7 @@ Kept free of discord.app_commands decorators so tests can call them with mock in
 """
 import io
 import json
+import logging
 import re
 from datetime import timedelta
 from pathlib import Path
@@ -286,6 +287,12 @@ async def availability(ctx, interaction, timezone=None):
         ctx.db.upsert_player(it.user.id, it.user.display_name, tz=timezone, now=ctx.now())
         view = AvailabilityView(ctx, run, it.user.id, it.user.display_name)
         await it.response.send_message(view.render(), view=view, ephemeral=True)
+        if run["mode"] != "availability":                    # their FFLogs prog is used: stale data gets looked at again
+            try:
+                from .prog_check import queue_rechecks
+                queue_rechecks(ctx, it.user.id, ctx.db.fight(run["fight_id"]), source="signup")
+            except Exception:                                # never in the way of signing up
+                logging.getLogger("raidbot").exception("queueing an FFLogs recheck at signup failed")
         player = ctx.db.get_player(str(it.user.id))
         tz = user_tz(ctx, it.user.id, it.guild_id)
         if timezone:
@@ -1068,6 +1075,45 @@ async def _debug_fight(ctx, interaction, content):
 def _prog_text(cps, idx):
     from .services import checkpoint_label
     return f"**{checkpoint_label(cps, idx)}** (#{idx})"
+
+
+async def debug_recheck(ctx, interaction, member=None, content=None):
+    """Testing aid for the stale-prog rechecks. With a member: run the recheck /feedback prog and the signup do, and say
+    for each of their characters whether a lookup was queued and why. Without: recheck everyone
+    signed up to an open run now. The lookups themselves run through the normal queue (/feedback prog shows them)."""
+    if not await require_organizer(ctx, interaction):
+        return
+    from . import prog_queue
+    from .holdbacks import _name
+    from .prog_check import REASON_WORDS, queue_rechecks, recheck_plan
+    if not prog_queue.enabled(ctx):
+        return await say(interaction, "FFLogs lookups are off (no FFLogs client, or prog_jobs_enabled is false).")
+    if member is None:
+        queued = prog_queue.queue_signup_rechecks(ctx, source="debug")
+        lines = [f"Looked at {getattr(ctx, 'signup_recheck_players', 0)} signed-up player(s) in open runs: "
+                 f"queued {len(queued)}."]
+        lines += [f"• {_name(ctx, did)}: {name} ({REASON_WORDS[r]})" for did, name, r in queued]
+        if not queued:
+            lines.append("Nothing stale, or the lookups are already waiting. /debug recheck member says why per character.")
+    else:
+        fight = await _debug_fight(ctx, interaction, content)
+        if fight is None:
+            return
+        plan = recheck_plan(ctx, member.id, fight)
+        queued = queue_rechecks(ctx, member.id, fight, source="debug", plan=plan)
+        lines = [f"Recheck for **{member.display_name}** · {fight['short_name'] or fight['name']}:"]
+        if not plan:
+            lines.append("No verified character, or the fight's prog point file is not usable.")
+        for c, reason, why in plan:
+            did = c["name"] in queued
+            lines.append(f"• {c['name']} @ {c['world']}: " + (f"queued a {REASON_WORDS[reason]} ({why})" if did else
+                         f"not queued ({why})" if not reason else f"not queued ({why}; an identical lookup is waiting)"))
+        if queued:
+            lines.append("The lookups run within a few minutes; /feedback prog shows where they are in the queue.")
+    first, *rest = _chunks(lines)
+    await say(interaction, first)
+    for msg in rest:
+        await interaction.followup.send(msg, ephemeral=True)
 
 
 async def debug_setprog(ctx, interaction, member, checkpoint, content=None):

@@ -206,6 +206,13 @@ class DebugGroup(app_commands.Group):
                     hours: Optional[int] = None):
         await handlers.debug_score(self.ctx, interaction, member, mode.value, count, character, reset, content, hours)
 
+    @app_commands.command(name="recheck", description="Testing: queue FFLogs rechecks of stale prog, and say why or why not")
+    @app_commands.describe(member="One player (leave empty: everyone signed up to an open run)",
+                           content="The fight (optional while there is only one)")
+    async def recheck(self, interaction: discord.Interaction, member: Optional[discord.Member] = None,
+                      content: Optional[str] = None):
+        await handlers.debug_recheck(self.ctx, interaction, member, content)
+
     @app_commands.command(name="apicost", description="Testing: what registering this character costs in FFLogs API points")
     @app_commands.describe(name="Character name", world="Their world (server)")
     async def apicost(self, interaction: discord.Interaction, name: str, world: str):

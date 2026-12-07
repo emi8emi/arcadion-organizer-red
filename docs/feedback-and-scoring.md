@@ -33,7 +33,12 @@ the database for pair-compatibility work later, but nobody is asked for them and
   dashboard party page ("#4×2, #7×1"). `/feedback prog` marks FFLogs data older than `fflogs_stale_days` (3), or scored
   with older prog points (the file changed since), as stale and then says the selection is unverified. It also queues a
   lookup for that character (prog points changed: a full read; only old: the incremental refresh), unless one is
-  already waiting; the "⏳ FFLogs check queued" line shows it, and running the command again later shows the result. FFLogs calls are recorded in `service_status`; when it keeps failing for
+  already waiting; the "⏳ FFLogs check queued" line shows it, and running the command again later shows the result.
+  Since the export's `verified_prog` comes from these numbers, the same recheck runs when a player opens the signup
+  menu (`/availability`, except availability-only runs), and for everyone signed up to an open run when the bot starts
+  and whenever a fight's prog point file changes (the minute loop watches the files; an edit to conditions takes
+  effect without a restart). A refresh is not queued again while the last full read or refresh is younger than
+  `fflogs_stale_days`, so someone with no new logs is not asked about again and again. FFLogs calls are recorded in `service_status`; when it keeps failing for
   `fflogs_alert_minutes` (60) the bot posts once in the **reminder channel** ("FFLogs has not been answering since…"),
   retries every `fflogs_probe_minutes` (10) and posts again when it answers. Only FFLogs-derived prog is ever
   marked as verified; a player's answer never overwrites it.
@@ -81,6 +86,13 @@ the database for pair-compatibility work later, but nobody is asked for them and
       checkpoint with its boss %, date and report link, or no logs. While a lookup for one of the player's characters is still waiting
       (registration, weekly refresh, or a party-end lookup of that fight) a ⏳ line says so, with how many scans run
       first and whether it is retrying after an FFLogs error.
+  * **`/debug recheck [member] [content]`** (organizers): the stale-prog recheck by hand. With a member it queues what
+    `/feedback prog` would and says for each of their characters whether a lookup was queued and why (scored with
+    older prog points, last checked N days ago, up to date, a lookup already waiting, looked at recently and nothing
+    new…). Without one it rechecks everyone signed up to an open run now, as a prog point change does. Every queued
+    recheck is logged (`FFLogs recheck queued for <character> … [feedback prog | signup | bot start | prog points
+    changed | debug]`), a changed file logs `prog points of <fight> changed`, and each pass over the signed-up
+    players logs a summary line.
   * **`/debug apicost <name> <world>`** (organizers, FFLogs configured): runs the prog map scan for any FFLogs character
     (registered with the bot or not) from scratch and reports the points spent per request kind (FFLogs' own
     per-request figure, so other users of the client do not count), reports listed and read, the result per fight, and

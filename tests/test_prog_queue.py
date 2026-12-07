@@ -680,3 +680,121 @@ def test_a_full_read_that_found_nothing_new_is_not_queued_again_every_look(ctx, 
     job = ctx.db.queued_prog_jobs_of_player(7)[0]
     ctx.db.finish_prog_job(job["id"], "done", NOW - timedelta(hours=1))        # it ran, the old scores stayed
     assert queue_rechecks(ctx, 7, fight) == {}
+
+
+def test_opening_the_signup_queues_a_recheck_of_stale_fflogs_data(ctx, scans, clock, make_run):
+    """Signing up uses FFLogs prog (the export's verified_prog), so stale data gets looked at again then too."""
+    from bot import handlers
+    from conftest import player
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    run = make_run()
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    ann = char_named(ctx, "Ann Tank")
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fight(run["fight_id"]))
+    old = {**make_state(doc, [[0, 1]]), "points_hash": "made-with-older-points"}
+    progscore.save_state(ctx.db, ann["id"], doc["encounter_id"], old, NOW - timedelta(hours=2))
+    it = player(7, "Ann")
+    run_async(handlers.availability(ctx, it))
+    assert it.response.sent and it.response.sent[0]["view"] is not None             # the menu opened as usual
+    assert [j["reason"] for j in ctx.db.queued_prog_jobs_of_player(7)] == ["register"]
+
+
+def test_a_failing_recheck_never_blocks_the_signup(ctx, make_run, monkeypatch):
+    from bot import handlers, prog_check
+    from conftest import player
+    make_run()
+    monkeypatch.setattr(prog_check, "queue_rechecks", lambda *a: 1 / 0)
+    it = player(7, "Ann")
+    run_async(handlers.availability(ctx, it))
+    assert it.response.sent and it.response.sent[0]["view"] is not None
+
+
+def test_old_data_is_not_refreshed_again_while_the_last_refresh_is_recent(ctx, scans, clock):
+    """A refresh that found no new pulls leaves the scores' dates alone; it still counts as a recent look."""
+    from bot.prog_check import queue_rechecks
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    ann = char_named(ctx, "Ann Tank")
+    fight = ctx.db.fights()[0]
+    doc = progscore.load_doc(ctx.cfg, fight)
+    progscore.save_state(ctx.db, ann["id"], doc["encounter_id"], make_state(doc, [[0, 1]]), NOW - timedelta(days=10))
+    assert queue_rechecks(ctx, 7, fight) == {"Ann Tank": "refresh"}
+    ctx.db.finish_prog_job(ctx.db.queued_prog_jobs_of_player(7)[0]["id"], "done", NOW - timedelta(hours=1))
+    assert queue_rechecks(ctx, 7, fight) == {}
+
+
+def test_signed_up_players_are_rechecked_at_start_and_when_the_prog_points_change(ctx, scans, clock, make_run,
+                                                                                  tmp_path):
+    import json, shutil
+    from pathlib import Path
+    ROOT = Path(__file__).resolve().parent.parent
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    shutil.copy(ROOT / "prog_points" / "UWU.json", tmp_path / "UWU.json")
+    ctx.cfg["prog_points_dir"] = str(tmp_path)
+    run = make_run()
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fight(run["fight_id"]))
+    for uid, name in ((7, "Ann Tank"), (8, "Bo Heal")):
+        add_char(ctx, uid=uid, name=name, fflogs_id=900 + uid)
+        old = {**make_state(doc, [[0, 1]]), "points_hash": "made-with-older-points"}
+        progscore.save_state(ctx.db, char_named(ctx, name)["id"], doc["encounter_id"], old, NOW - timedelta(hours=2))
+    key = ctx.db.run_slots(run["id"])[0]["slot_key"]
+    ctx.db.set_day_availability(run["id"], 7, key[:10], [key])                    # Ann signed up, Bo did not
+    assert [n for _, n, _ in prog_queue.watch_prog_points(ctx)] == ["Ann Tank"]   # first pass: the bot just started
+    assert ctx.db.queued_prog_jobs_of_player(8) == []
+    ctx.db.conn.execute("UPDATE prog_jobs SET status = 'failed'")
+    ctx.db.conn.commit()
+    assert prog_queue.watch_prog_points(ctx) == []                                 # file unchanged: nothing
+    raw = json.loads((tmp_path / "UWU.json").read_text())
+    raw["points"][1]["conditions"][0]["nth"] = 9                                   # an edit to a condition
+    (tmp_path / "UWU.json").write_text(json.dumps(raw))
+    assert [n for _, n, _ in prog_queue.watch_prog_points(ctx)] == ["Ann Tank"]
+    assert prog_queue.watch_prog_points(ctx) == []
+
+
+def test_rechecks_are_logged_and_debug_recheck_explains_each_character(ctx, scans, clock, make_run, caplog):
+    import logging
+    from bot import handlers
+    from conftest import organizer
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    run = make_run()
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fight(run["fight_id"]))
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    add_char(ctx, uid=7, name="Ann Alt", fflogs_id=901)
+    old = {**make_state(doc, [[0, 1]]), "points_hash": "made-with-older-points"}
+    progscore.save_state(ctx.db, char_named(ctx, "Ann Tank")["id"], doc["encounter_id"], old, NOW - timedelta(hours=2))
+    progscore.save_state(ctx.db, char_named(ctx, "Ann Alt")["id"], doc["encounter_id"], make_state(doc, [[0]]),
+                         NOW - timedelta(hours=2))
+    member = type("M", (), {"id": 7, "display_name": "Ann"})()
+    with caplog.at_level(logging.INFO, logger="raidbot"):
+        it = organizer()
+        run_async(handlers.debug_recheck(ctx, it, member, None))
+    assert "Ann Tank" in it.text and "full read" in it.text and "older prog points" in it.text
+    assert "Ann Alt" in it.text and "not queued" in it.text and "up to date" in it.text
+    assert any("FFLogs recheck queued for Ann Tank" in r.message and "debug" in r.message for r in caplog.records)
+    it = organizer()
+    run_async(handlers.debug_recheck(ctx, it, member, None))
+    assert "a lookup is already waiting" in it.text
+
+    key = ctx.db.run_slots(run["id"])[0]["slot_key"]
+    ctx.db.set_day_availability(run["id"], 7, key[:10], [key])
+    ctx.db.conn.execute("UPDATE prog_jobs SET status = 'failed'")
+    ctx.db.conn.commit()
+    with caplog.at_level(logging.INFO, logger="raidbot"):
+        it = organizer()
+        run_async(handlers.debug_recheck(ctx, it, None, None))                     # no member: the pass, now
+    assert "1 signed-up player" in it.text and "queued 1" in it.text and "Ann Tank" in it.text
+    assert any("signup recheck" in r.message for r in caplog.records)
+
+
+def test_debug_recheck_is_for_organizers_only(ctx, make_run):
+    from bot import handlers
+    from conftest import player
+    make_run()
+    ctx.fflogs = Logs(NOW, ctx)
+    it = player(5)
+    run_async(handlers.debug_recheck(ctx, it, None, None))
+    assert "Only organizers" in it.text and ctx.db.conn.execute("SELECT count(*) AS n FROM prog_jobs").fetchone()["n"] == 0
