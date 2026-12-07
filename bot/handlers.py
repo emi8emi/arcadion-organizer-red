@@ -219,7 +219,8 @@ async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None
     row = await find_day(ctx, interaction, run, day)
     if row is None:
         return
-    await say(interaction, run_edit.move_cutoff(ctx, run, row, new_cutoff, timezone))
+    await say(interaction, run_edit.move_cutoff(ctx, run, row, new_cutoff, timezone,
+                                                user_tz(ctx, interaction.user.id, interaction.guild_id)))
 
 
 async def run_status(ctx, interaction, name=None, day=None):
@@ -675,6 +676,9 @@ def settings_lines(ctx, guild_id):
     lines.append(cleanup_line(ctx, guild_id))
     source = ctx.db.guild_lyrics(guild_id)
     lines.append(f"**Announcement lyrics:** {source}" if source else "**Announcement lyrics:** not set")
+    tz = ctx.db.guild_setting(guild_id, "timezone")
+    lines.append(f"**Timezone:** {tz} (for players who haven't set their own)" if tz
+                 else f"**Timezone:** {ctx.cfg['timezone']} (bot default)")
     waiting = len(ctx.db.retries_of(guild_id))
     if waiting:
         lines.append(f"**Waiting on a permission:** {waiting} action{'s' if waiting != 1 else ''}; I retry every "
@@ -793,9 +797,15 @@ async def settings_retry(ctx, interaction):
 
 
 async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=None, parties_channel=None,
-                       user_panel_channel=None, thread_cleanup_days=None, lyrics=None):
+                       user_panel_channel=None, thread_cleanup_days=None, lyrics=None, timezone=None):
     if not await require_manage_server(interaction):
         return
+    if timezone is not None:
+        timezone = timezone.strip()
+        if not valid_timezone(timezone):
+            return await say(interaction, f"'{timezone}' is not a timezone name. Pick one from the list, like "
+                                          "Europe/London. Nothing was saved.")
+        ctx.db.set_guild_setting(interaction.guild_id, "timezone", timezone)
     given = {"organizer_role_id": organizer_role, "reminder_channel_id": reminder_channel,
              "parties_channel_id": parties_channel, "user_panel_channel_id": user_panel_channel}
     given = {k: v for k, v in given.items() if v is not None}
@@ -806,7 +816,7 @@ async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=N
         notes += await _set_lyrics(ctx, interaction, lyrics.strip())
     if lyrics is not None and not lyrics.strip():
         notes.append("⚠ Announcement lyrics not saved: give a playlist URL (or use /settings clear to remove them).")
-    if not given and (thread_cleanup_days is not None or lyrics is not None):
+    if not given and (thread_cleanup_days is not None or lyrics is not None or timezone is not None):
         return await say(interaction, "\n".join(["Saved.", *settings_lines(ctx, interaction.guild_id), *notes])[:1990])
     if not given:
         return await say(interaction, "Pick at least one option to set.\n"
@@ -847,6 +857,9 @@ async def _set_lyrics(ctx, interaction, source):
 async def settings_clear(ctx, interaction, setting):
     if not await require_manage_server(interaction):
         return
+    if setting == "timezone":
+        ctx.db.set_guild_setting(interaction.guild_id, "timezone", None)
+        return await say(interaction, "\n".join(["Cleared **Timezone**.", *settings_lines(ctx, interaction.guild_id)]))
     if setting == "lyrics_source":
         ctx.db.set_guild_lyrics(interaction.guild_id, None)
         return await say(interaction, "\n".join(["Cleared **Announcement lyrics**.",

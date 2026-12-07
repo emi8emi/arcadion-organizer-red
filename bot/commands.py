@@ -239,15 +239,18 @@ class SettingsGroup(app_commands.Group):
                            parties_channel="Channel where I create the party threads after /draft approve",
                            user_panel_channel="Channel where I post and pin the player panel (availability, characters)",
                            thread_cleanup_days="Delete a party's thread this many days after the party ends (0 = never)",
-                           lyrics="Lyric lines for event announcements: a Spotify/YouTube playlist URL or an artist name")
+                           lyrics="Lyric lines for event announcements: a Spotify/YouTube playlist URL or an artist name",
+                           timezone="Times for players who haven't set their own, like Europe/London (default New York)")
+    @app_commands.autocomplete(timezone=timezone_autocomplete)
     async def set(self, interaction: discord.Interaction, organizer_role: Optional[discord.Role] = None,
                   reminder_channel: Optional[discord.TextChannel] = None,
                   parties_channel: Optional[discord.TextChannel] = None,
                   user_panel_channel: Optional[discord.TextChannel] = None,
                   thread_cleanup_days: Optional[app_commands.Range[int, 0, 60]] = None,
-                  lyrics: Optional[app_commands.Range[str, 1, 300]] = None):
+                  lyrics: Optional[app_commands.Range[str, 1, 300]] = None,
+                  timezone: Optional[str] = None):
         await handlers.settings_set(self.ctx, interaction, organizer_role, reminder_channel, parties_channel,
-                                    user_panel_channel, thread_cleanup_days, lyrics)
+                                    user_panel_channel, thread_cleanup_days, lyrics, timezone)
 
     @app_commands.command(name="retry", description="Try again now what failed because I was missing a permission")
     async def retry(self, interaction: discord.Interaction):
@@ -259,7 +262,8 @@ class SettingsGroup(app_commands.Group):
                                    app_commands.Choice(name="Parties channel", value="parties_channel_id"),
                                    app_commands.Choice(name="User panel channel", value="user_panel_channel_id"),
                                    app_commands.Choice(name="Thread cleanup days", value="thread_cleanup_days"),
-                                   app_commands.Choice(name="Announcement lyrics", value="lyrics_source")])
+                                   app_commands.Choice(name="Announcement lyrics", value="lyrics_source"),
+                                   app_commands.Choice(name="Timezone", value="timezone")])
     async def clear(self, interaction: discord.Interaction, setting: app_commands.Choice[str]):
         await handlers.settings_clear(self.ctx, interaction, setting.value)
 

@@ -94,3 +94,57 @@ def test_availability_tells_a_player_without_a_timezone_how_to_set_one(ctx, make
     it = player(1)
     run_async(handlers.availability(ctx, it))
     assert "timezone:" in it.text and "America/New_York" in it.text
+
+
+# ---------------------------------------------------------------- /settings timezone
+
+def test_a_server_sets_and_clears_its_default_timezone(ctx):
+    from types import SimpleNamespace
+    from conftest import organizer
+    it = organizer()
+    it.guild = SimpleNamespace(me=None)
+    run_async(handlers.settings_set(ctx, it, timezone="Europe/Paris"))
+    assert ctx.db.guild_setting(100, "timezone") == "Europe/Paris"
+    assert "Timezone:** Europe/Paris" in it.text
+    it = organizer()
+    it.guild = SimpleNamespace(me=None)
+    run_async(handlers.settings_set(ctx, it, timezone="CET"))
+    assert "not a timezone" in it.text and ctx.db.guild_setting(100, "timezone") == "Europe/Paris"
+    it = organizer()
+    run_async(handlers.settings_clear(ctx, it, "timezone"))
+    assert ctx.db.guild_setting(100, "timezone") is None and "America/New_York (bot default)" in it.text
+
+
+# ---------------------------------------------------------------- Change cutoff (typed times)
+
+def test_a_typed_cutoff_is_read_in_the_organizers_own_timezone(ctx, make_run, clock):
+    from conftest import at, organizer
+    run = make_run(per_day=True)
+    at(clock, "2026-11-01T04:30")
+    ctx.db.upsert_player(500, "Org", tz="Europe/London")
+    it = organizer(user_id=500)
+    run_async(handlers.run_extend(ctx, it, "2026-11-01", "2026-11-01 07:00"))
+    assert ctx.db.run_day(run["id"], "2026-11-01")["cutoff_utc"] == "2026-11-01T07:00:00+00:00"   # 07:00 GMT
+
+
+def test_a_typed_timezone_that_is_not_real_is_refused_not_replaced(ctx, make_run, clock):
+    from conftest import at, organizer
+    run = make_run(per_day=True)
+    at(clock, "2026-11-01T04:30")
+    before = ctx.db.run_day(run["id"], "2026-11-01")["cutoff_utc"]
+    it = organizer()
+    run_async(handlers.run_extend(ctx, it, "2026-11-01", "2026-11-01 07:00", timezone="Eastern"))
+    assert "not a timezone" in it.text and ctx.db.run_day(run["id"], "2026-11-01")["cutoff_utc"] == before
+
+
+def test_the_cutoff_form_shows_and_reads_the_organizers_timezone(ctx, make_run):
+    from bot import run_edit
+    from test_run_edit import panel
+    make_run("Event A")
+    ctx.db.upsert_player(500, "Org", tz="Asia/Tokyo")
+    _, view, _ = panel(ctx)
+    view.user_id = 500
+    modal = run_edit.CutoffModal(view)
+    current = run_edit.cutoff_of(view.row()).astimezone(__import__("zoneinfo").ZoneInfo("Asia/Tokyo"))
+    assert modal.cutoff.default == current.strftime("%Y-%m-%d %H:%M")
+    assert modal.tz.placeholder == "Asia/Tokyo"
