@@ -11,7 +11,7 @@ import logging
 from datetime import timedelta
 
 from . import characters as ch
-from . import prog_map, progscore
+from . import prog_map, progpoints, progscore
 from .db import parse_iso
 from .fflogs_api import FFLogsError
 from .votes import party_end
@@ -59,6 +59,50 @@ def queue_refreshes(ctx):
     cutoff = ctx.now() - timedelta(days=ctx.cfg.get("prog_refresh_days", 7))
     return sum(1 for c in ctx.db.characters_due_refresh(cutoff)
                if ctx.db.enqueue_prog_job(c["id"], "refresh", ctx.now(), ctx.now()))
+
+
+def queue_signup_rechecks(ctx, fight_ids=None, source="debug"):
+    """Queue an FFLogs recheck for everyone signed up to an open run (of `fight_ids`, default every fight) whose stored
+    prog is stale: old, or scored with older prog points. Returns [(discord id, character name, reason)] queued.
+    prog_check.recheck_plan's guards keep a player who was just looked at from being asked about again."""
+    from .prog_check import queue_rechecks
+    if not enabled(ctx):
+        return []
+    fights, queued = {}, []
+    rows = [r for r in ctx.db.signed_up_players() if fight_ids is None or r["fight_id"] in fight_ids]
+    for row in rows:
+        fight = fights.get(row["fight_id"]) or fights.setdefault(row["fight_id"], ctx.db.fight(row["fight_id"]))
+        queued += [(row["discord_id"], name, reason)
+                   for name, reason in queue_rechecks(ctx, row["discord_id"], fight, source=source).items()]
+    ctx.signup_recheck_players = len({r["discord_id"] for r in rows})
+    log.info("signup recheck (%s): %d signed-up player(s) looked at, %d character(s) queued",
+             source, ctx.signup_recheck_players, len(queued))
+    return queued
+
+
+def watch_prog_points(ctx):
+    """Called every minute. The bot reads prog point files from disk whenever it scores, so an edit takes effect
+    without a restart: when a fight's file changes (its fingerprint), recheck everyone signed up to an open run of
+    it. The first call (the bot just started, and files usually change while it is down) rechecks every fight.
+    Returns what queue_signup_rechecks queued."""
+    seen = getattr(ctx, "prog_points_seen", None)
+    now = {}
+    for fight in ctx.db.fights():
+        try:
+            path = progscore.points_path(ctx.cfg, fight)
+            stamp = path.stat().st_mtime_ns
+            old = (seen or {}).get(fight["id"])
+            now[fight["id"]] = old if old and old[0] == stamp else (stamp, progpoints.fingerprint(progscore.load_doc(ctx.cfg, fight)))
+        except (OSError, progscore.ProgPointError):
+            continue                                       # no file, or a broken one (the sync logs that)
+    ctx.prog_points_seen = now
+    if seen is None:
+        return queue_signup_rechecks(ctx, source="bot start") if ctx.db.signed_up_players() else []
+    changed = {fid for fid, (_, fp) in now.items() if fid in seen and seen[fid][1] != fp}
+    for fid in changed:
+        f = ctx.db.fight(fid)
+        log.info("prog points of %s changed", f["short_name"] or f["name"])
+    return queue_signup_rechecks(ctx, changed, source="prog points changed") if changed else []
 
 
 def purge_cache(ctx):

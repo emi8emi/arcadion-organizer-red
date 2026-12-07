@@ -1,6 +1,7 @@
 """Prog check: for one player and fight, what they selected, what FFLogs shows they reached, and what the solver
 will expect of them. Organizers use it to see why someone is placed where they are. The report itself is read-only;
 `queue_rechecks` (run first by /feedback prog) queues an FFLogs lookup when what is stored is stale."""
+import logging
 from datetime import timedelta
 
 from . import characters as ch
@@ -10,6 +11,8 @@ from .services import checkpoint_label
 from .db import parse_iso
 from .progpoints import fingerprint
 from .votes import demoted_players, holdback_counts, party_furthest, party_validation
+
+log = logging.getLogger("raidbot")
 
 
 def _encounter(ctx, fight):
@@ -129,30 +132,59 @@ def is_stale(ctx, row):
     return old is not None and old > ctx.cfg.get("fflogs_stale_days", 3), old, checked
 
 
-def queue_rechecks(ctx, player_id, fight):
-    """Queue an FFLogs lookup for each of the player's characters whose stored data for this fight is stale:
-    a full read when it was scored with older prog points, the usual incremental refresh when it is only old.
-    Characters with a lookup already waiting are left alone. Returns {character name: reason queued}."""
+REASON_WORDS = {"register": "full read", "refresh": "refresh"}
+
+
+def recheck_plan(ctx, player_id, fight):
+    """For each of the player's characters: (character, job reason or None, why). A stale character gets a full read
+    when it was scored with older prog points, the usual incremental refresh when it is only old. Guards: nothing while
+    a lookup is already waiting, no second full read once one ran since the scores were stored, and no refresh again
+    within fflogs_stale_days of the last full read or refresh (it found nothing new). [] when FFLogs is off or the
+    fight has no usable prog point file."""
     from . import prog_queue
     if not prog_queue.enabled(ctx):
-        return {}
+        return []
     doc = _doc(ctx, fight)
     if doc is None:
-        return {}
+        return []
+    days = ctx.cfg.get("fflogs_stale_days", 3)
     waiting = {j["character_id"] for j in ctx.db.queued_prog_jobs_of_player(player_id) if j["reason"] != "party_end"}
-    queued = {}
+    plan = []
     for c in ch.list_characters(ctx.db, player_id):
         if c["id"] in waiting:
+            plan.append((c, None, "a lookup is already waiting"))
             continue
         row = progscore.get_scores(ctx.db, c["id"], doc["encounter_id"])
-        reason = ("register" if older_points(ctx, c, doc) else
-                  "refresh" if row is not None and is_stale(ctx, row)[0] else None)
-        if reason == "register":                  # a full read since the scores were stored found nothing newer: done
+        stale, old, checked = is_stale(ctx, row) if row is not None else (False, None, None)
+        if older_points(ctx, c, doc):
+            reason, why = "register", "scored with older prog points"
             ran = ctx.db.last_finished_prog_job(c["id"], "register")
             if ran and row is not None and row["updated_utc"] and parse_iso(ran) > parse_iso(row["updated_utc"]):
-                reason = "refresh" if is_stale(ctx, row)[0] else None
+                reason, why = (("refresh", f"last checked {old:.0f} days ago") if stale else
+                               (None, "scored with older prog points, but a full read since found nothing newer"))
+        elif stale:
+            reason, why = "refresh", f"last checked {old:.0f} days ago"
+        else:
+            reason, why = None, ("no stored FFLogs prog for this fight yet" if row is None else
+                                 f"up to date (checked {checked[:10]})" if checked else "up to date")
+        if reason == "refresh":
+            ran = max(filter(None, (ctx.db.last_finished_prog_job(c["id"], r) for r in ("register", "refresh"))),
+                      default=None)
+            if ran and age_days(ctx, ran) <= days:
+                reason, why = None, f"{why}, but looked at {age_days(ctx, ran):.1f} days ago and nothing new"
+        plan.append((c, reason, why))
+    return plan
+
+
+def queue_rechecks(ctx, player_id, fight, source="feedback prog", plan=None):
+    """Queue the lookups recheck_plan asks for (logging each). `source` says what asked, for the log.
+    Returns {character name: reason queued}."""
+    queued = {}
+    for c, reason, why in recheck_plan(ctx, player_id, fight) if plan is None else plan:
         if reason and ctx.db.enqueue_prog_job(c["id"], reason, ctx.now(), ctx.now()):
             queued[c["name"]] = reason
+            log.info("FFLogs recheck queued for %s @ %s (%s): %s, %s [%s]", c["name"], c["world"],
+                     fight["short_name"] or fight["name"], REASON_WORDS[reason], why, source)
     return queued
 
 

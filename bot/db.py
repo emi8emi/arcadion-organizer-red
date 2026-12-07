@@ -1168,6 +1168,12 @@ class DB:
             f"AND (j.reason IN ('register', 'refresh') OR j.fight_id = ?) GROUP BY c.discord_id",
             (*[str(d) for d in discord_ids], fight_id)).fetchall()}
 
+    def signed_up_players(self):
+        """(discord_id, fight_id) of everyone with a slot ticked in an open run that uses prog (not availability-only)."""
+        return self.conn.execute(
+            "SELECT DISTINCT a.discord_id, r.fight_id FROM availability a JOIN runs r ON r.id = a.run_id "
+            "WHERE r.status = 'open' AND r.mode <> 'availability' ORDER BY a.discord_id, r.fight_id").fetchall()
+
     def last_finished_prog_job(self, character_id, reason):
         """When the character's latest finished job of this reason ended (finished_utc), or None."""
         row = self.conn.execute("SELECT MAX(finished_utc) AS at FROM prog_jobs WHERE character_id = ? AND reason = ? "
