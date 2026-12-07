@@ -51,20 +51,11 @@
       "conditions": [
         {
           "type": "cast",
-          "ability": "Friction",
-          "aid": 11080,
-          "source": null,
+          "ability": "Aerial Blast",
+          "aid": 11093,
+          "source": "Garuda",
           "kind": "begincast",
           "nth": 1,
-          "phase": 1
-        },
-        {
-          "type": "cast",
-          "ability": "Friction",
-          "aid": 11080,
-          "source": null,
-          "kind": "cast",
-          "nth": 2,
           "phase": 1
         }
       ],
@@ -80,7 +71,7 @@
           "type": "cast",
           "ability": "Eye of the Storm",
           "aid": 11090,
-          "source": null,
+          "source": "Garuda",
           "kind": "begincast",
           "nth": 1,
           "phase": 1
@@ -96,10 +87,10 @@
       "conditions": [
         {
           "type": "cast",
-          "ability": "Eye of the Storm",
-          "aid": 11090,
+          "ability": "Mesohigh",
+          "aid": 11081,
           "source": null,
-          "kind": "begincast",
+          "kind": "cast",
           "nth": 2,
           "phase": 1
         }
@@ -116,7 +107,7 @@
           "type": "cast",
           "ability": "Hellfire",
           "aid": 11102,
-          "source": null,
+          "source": "Ifrit",
           "kind": "begincast",
           "nth": 1,
           "phase": 2
@@ -132,11 +123,11 @@
       "conditions": [
         {
           "type": "cast",
-          "ability": "イフリート：炎獄の楔召喚",
-          "aid": 461,
-          "source": null,
+          "ability": "Infernal Surge",
+          "aid": 11096,
+          "source": "Infernal Nail",
           "kind": "cast",
-          "nth": 1,
+          "nth": 4,
           "phase": 2
         }
       ],
@@ -170,12 +161,17 @@
       "conditions": [
         {
           "type": "cast",
-          "ability": "Incinerate",
-          "aid": 11094,
-          "source": null,
+          "ability": "Flaming Crush",
+          "aid": 11101,
+          "source": "Ifrit",
           "kind": "cast",
-          "nth": 4,
+          "nth": 2,
           "phase": 2
+        },
+        {
+          "type": "hp",
+          "enemy": "Ifrit",
+          "lte": 10.0
         }
       ],
       "tags": [],
@@ -205,11 +201,11 @@
       "mode": "all",
       "conditions": [
         {
-          "type": "cast",
-          "ability": "Rock Throw",
-          "aid": 11115,
-          "source": null,
-          "kind": "cast",
+          "type": "buff",
+          "aura": "Woken",
+          "aid": 1001529,
+          "target": "Titan",
+          "kind": "apply",
           "nth": 1,
           "phase": 3
         }
@@ -244,11 +240,11 @@
       "conditions": [
         {
           "type": "cast",
-          "ability": "Tumult",
-          "aid": 11288,
-          "source": null,
+          "ability": "Mountain Buster",
+          "aid": 11107,
+          "source": "Titan",
           "kind": "cast",
-          "nth": 9,
+          "nth": 2,
           "phase": 3
         }
       ],
@@ -262,12 +258,17 @@
       "conditions": [
         {
           "type": "cast",
-          "ability": "unknown_2b68",
-          "aid": 11112,
-          "source": null,
+          "ability": "Tumult",
+          "aid": 11288,
+          "source": "Titan",
           "kind": "cast",
-          "nth": 2,
+          "nth": 22,
           "phase": 3
+        },
+        {
+          "type": "hp",
+          "enemy": "Titan",
+          "lte": 10.0
         }
       ],
       "tags": [],
