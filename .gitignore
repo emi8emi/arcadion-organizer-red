@@ -26,3 +26,6 @@ dist/
 .idea/
 .DS_Store
 data/
+
+# local caches (prog point editor)
+.cache/
