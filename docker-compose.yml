@@ -12,10 +12,18 @@
 # the line  ENV_FILE=.env.test  inside .env.test (the main copy needs nothing: it defaults to .env).
 name: arcadion
 
+# Logs go to the system journal, so they survive `docker compose down`, rebuilds and reboots (a container's own log
+# is deleted with it). Read them with  docker compose logs -f bot  while it runs, or later with
+#   journalctl CONTAINER_NAME=arcadion-bot-1 --since "2 hours ago"     (-b -1: the boot before this one)
+# On a machine without journald (Docker Desktop, some servers) put  LOG_DRIVER=json-file  in .env.
+x-logging: &logging
+  driver: ${LOG_DRIVER:-journald}
+
 services:
   db:
     image: postgres:16
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -38,11 +46,13 @@ services:
       db:
         condition: service_healthy
     restart: "no"
+    logging: *logging
 
   bot:
     build: .
     image: arcadion-bot
     restart: unless-stopped
+    logging: *logging
     env_file: ${ENV_FILE:-.env}
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/raidbot
