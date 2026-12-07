@@ -15,21 +15,27 @@ from . import handlers, retries
 
 log = logging.getLogger("raidbot")
 
-PANEL_TEXT = ("**Raid signup panel**\n"
-              "Use the buttons below. Everything you press is private to you.\n"
-              "- **Availability**: pick your days, times and roles for the open run.\n"
-              "- **Add character**: start adding a character; you get a code to put in your Lodestone profile.\n"
-              "- **Verify character**: after saving the code, press this to finish adding it.\n"
-              "- **Remove character** and **My characters**: manage your list.\n"
-              "- **Timezone**: the times you see show in your timezone.")
+PANEL_COLOR = 0x8E6CEF
 
-# action -> (label, style); the order is the button order
-BUTTONS = {"avail": ("Availability", discord.ButtonStyle.primary),
-           "add": ("Add character", discord.ButtonStyle.secondary),
-           "verify": ("Verify character", discord.ButtonStyle.secondary),
-           "remove": ("Remove character", discord.ButtonStyle.secondary),
-           "list": ("My characters", discord.ButtonStyle.secondary),
-           "tz": ("🕒 Timezone", discord.ButtonStyle.secondary)}
+
+def panel_card():
+    """The pinned panel: what each button does, one line each."""
+    card = discord.Embed(title="Raid signup", color=PANEL_COLOR,
+                         description="Everything you press here is private to you.")
+    card.add_field(name="📅 Availability", value="Your roles, prog and the slots you can play in the open event.",
+                   inline=False)
+    card.add_field(name="🧙 Characters", value="Add, verify or remove the characters you play.", inline=False)
+    card.add_field(name="🗓 My schedule", value="Your parties and the slots you ticked.", inline=False)
+    card.add_field(name="🕒 Timezone", value="Times you see show in your own timezone.", inline=False)
+    return card
+
+
+# action -> (label, style, row); the order is the button order
+BUTTONS = {"avail": ("📅 Availability", discord.ButtonStyle.primary, 0),
+           "chars": ("🧙 Characters", discord.ButtonStyle.secondary, 0),
+           "sched": ("🗓 My schedule", discord.ButtonStyle.secondary, 1),
+           "tz": ("🕒 Timezone", discord.ButtonStyle.secondary, 1)}
+OLD_ACTIONS = ("add", "verify", "remove", "list")      # buttons of panels posted before the rework
 
 # Common timezones for the Timezone button (a dropdown holds 25); anything else is typed in with "Other…".
 COMMON_TZ = ["Pacific/Honolulu", "America/Anchorage", "America/Los_Angeles", "America/Denver", "America/Chicago",
@@ -40,10 +46,10 @@ COMMON_TZ = ["Pacific/Honolulu", "America/Anchorage", "America/Los_Angeles", "Am
 
 
 class PanelButton(discord.ui.DynamicItem[discord.ui.Button],
-                  template=r"panel:(?P<action>avail|add|verify|remove|list|tz)"):
+                  template=r"panel:(?P<action>avail|chars|sched|tz|add|verify|remove|list)"):
     def __init__(self, action):
-        label, style = BUTTONS[action]
-        super().__init__(discord.ui.Button(label=label, style=style, custom_id=f"panel:{action}"))
+        label, style, row = BUTTONS.get(action, (action, discord.ButtonStyle.secondary, 0))
+        super().__init__(discord.ui.Button(label=label, style=style, custom_id=f"panel:{action}", row=row))
         self.action = action
 
     @classmethod
@@ -72,6 +78,20 @@ class AddCharacterModal(discord.ui.Modal):
 
     async def on_submit(self, interaction):
         await chh.character_add(self.ctx, interaction, self.name.value, self.world.value)
+
+
+class CharactersView(discord.ui.View):
+    """Ephemeral, from the panel's Characters button: the player's characters with Add / Verify / Remove."""
+
+    def __init__(self, ctx):
+        super().__init__(timeout=600)
+        self.ctx = ctx
+        for label, action, style in (("➕ Add", "add", discord.ButtonStyle.primary),
+                                     ("✅ Verify", "verify", discord.ButtonStyle.success),
+                                     ("🗑 Remove", "remove", discord.ButtonStyle.danger)):
+            button = discord.ui.Button(label=label, style=style)
+            button.callback = (lambda a: lambda interaction: press(self.ctx, interaction, a))(action)
+            self.add_item(button)
 
 
 class RemoveCharacterView(discord.ui.View):
@@ -155,14 +175,14 @@ async def refresh_panels(ctx):
     """At start-up: give every posted panel the current text and buttons (a new button doesn't appear on an old
     message by itself). Returns how many were updated; a missing message or channel is skipped."""
     done = 0
-    for row in ctx.db.conn.execute("SELECT guild_id FROM guild_settings WHERE user_panel_message_id IS NOT NULL"):
+    for guild_id in ctx.db.panel_guilds():
         try:
-            message = await _old_message(ctx, row["guild_id"])
+            message = await _old_message(ctx, guild_id)
             if message is not None:
-                await message.edit(content=PANEL_TEXT, view=PanelView())
+                await message.edit(content=None, embed=panel_card(), view=PanelView())
                 done += 1
         except Exception:
-            log.warning("could not update the panel of server %s", row["guild_id"], exc_info=True)
+            log.warning("could not update the panel of server %s", guild_id, exc_info=True)
     return done
 
 
@@ -170,6 +190,11 @@ async def press(ctx, interaction, action):
     """What each panel button does."""
     if action == "avail":
         return await handlers.availability(ctx, interaction)
+    if action == "chars":
+        return await interaction.response.send_message(ch.characters_line(ctx.db, interaction.user.id),
+                                                       view=CharactersView(ctx), ephemeral=True)
+    if action == "sched":
+        return await handlers.myschedule(ctx, interaction)
     if action == "add":
         return await interaction.response.send_modal(AddCharacterModal(ctx))
     if action == "verify":
@@ -218,15 +243,15 @@ async def install_panel(ctx, guild_id, channel):
     await remove_panel(ctx, guild_id)
     ctx.db.set_guild_setting(guild_id, "user_panel_channel_id", channel.id)
     try:
-        message = await channel.send(PANEL_TEXT, view=PanelView())
+        message = await channel.send(embed=panel_card(), view=PanelView())
     except discord.HTTPException as e:
         if await retries.add_if_forbidden(ctx, e, "panel", guild_id, guild_id=guild_id, channel_id=channel.id,
                                           payload={"guild_id": str(guild_id), "channel_id": str(channel.id)},
-                                          what="post and pin the player panel (I need View Channel, Send Messages "
+                                          what="post and pin the player panel (I need View Channel, Send Messages, Embed Links "
                                                "and Pin Messages)"):
-            return [f"⚠ I could not post the panel in {channel.mention}. I need View Channel and Send Messages "
+            return [f"⚠ I could not post the panel in {channel.mention}. I need View Channel, Send Messages and Embed Links "
                     "there; I'll post it by myself once I have them."]
-        return [f"⚠ I could not post the panel in {channel.mention}. I need View Channel and Send Messages there; "
+        return [f"⚠ I could not post the panel in {channel.mention}. I need View Channel, Send Messages and Embed Links there; "
                 "run /settings set user_panel_channel again once that is fixed."]
     ctx.db.set_guild_setting(guild_id, "user_panel_message_id", message.id)
     try:
@@ -245,7 +270,7 @@ async def _retry_panel(ctx, payload):
             or ctx.db.guild_setting(guild_id, "user_panel_message_id")):
         return None
     channel = await ctx.get_channel(int(channel_id))
-    message = await channel.send(PANEL_TEXT, view=PanelView())
+    message = await channel.send(embed=panel_card(), view=PanelView())
     ctx.db.set_guild_setting(guild_id, "user_panel_message_id", message.id)
     try:
         await message.pin()
