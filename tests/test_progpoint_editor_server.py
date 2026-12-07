@@ -167,3 +167,9 @@ def test_requests_from_other_sites_are_refused(app):
     assert e.value.code == 403
     req = urllib.request.Request(app.base + "/api/state", headers={"Host": "localhost:" + port})
     assert urllib.request.urlopen(req, timeout=5).status == 200
+
+
+def test_locate_says_when_one_condition_fires_in_each_pull(app):
+    st, body = call(app, "/api/locate", {"cond": {"type": "cast", "aid": 11121, "source": "Titan"}})
+    assert st == 200 and body == {"times": {"A#1": 20.0}}
+    assert call(app, "/api/locate", {"cond": {"type": "nope"}})[0] == 400

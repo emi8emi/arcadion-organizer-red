@@ -96,6 +96,19 @@ class App:
         table = analysis.aura_table if body.get("kind") == "auras" else analysis.cast_table
         return {"rows": table(pulls, grps, body.get("text") or ""), "groups": grps}
 
+    def locate(self, q, body):
+        """When one condition (e.g. the one waiting in the page's builder) fires in each pull: {key: t}."""
+        try:
+            cond = pp.normalize_condition(body.get("cond") or {})
+        except (pp.ProgPointError, ValueError, TypeError, KeyError) as e:
+            raise ApiError(400, str(e))
+        times = {}
+        for p in self.ordered():
+            t = pp.condition_time(cond, p)
+            if t is not None:
+                times[p["key"]] = t
+        return {"times": times}
+
     def pull(self, q, body):
         key = (q.get("key") or [""])[0]
         if key not in self.pulls:
@@ -186,7 +199,7 @@ class App:
         return {"ok": True, "path": str(self.points_path), "points": len(doc["points"])}
 
 
-ROUTES = {"state": ("GET", App.state), "evaluate": ("POST", App.evaluate), "casts": ("POST", App.casts),
+ROUTES = {"state": ("GET", App.state), "evaluate": ("POST", App.evaluate), "casts": ("POST", App.casts), "locate": ("POST", App.locate),
           "pull": ("GET", App.pull), "find": ("POST", App.find), "download": ("POST", App.download),
           "progress": ("GET", App.progress), "cancel": ("POST", App.cancel_job), "drop": ("POST", App.drop),
           "save": ("POST", App.save)}

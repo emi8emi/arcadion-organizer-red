@@ -5,6 +5,8 @@
 *{box-sizing:border-box}
 body{margin:0;font:13px system-ui,sans-serif;background:#15171c;color:#e6e6e6;display:flex;flex-direction:column;height:100vh}
 input,select,button,textarea{font:inherit;color:inherit;background:#1f222a;border:1px solid #444;border-radius:4px;padding:3px 6px}
+#tl-pull option.hit,#tl-pull.hit{color:#81c784}
+#tl-pull option.miss,#tl-pull.miss{color:#777}
 button{cursor:pointer}button:hover:not(:disabled){background:#2a2f3a}button:disabled{opacity:.4;cursor:default}
 button.primary{border-color:#4fc3f7}
 input[type=number]{width:70px}
@@ -14,6 +16,7 @@ a{color:#4fc3f7}
 #restore{background:#22324a;padding:6px 12px;display:none}
 #wrap{flex:1;display:flex;min-height:0}
 #side{flex:none;width:440px;border-right:1px solid #333;overflow-y:auto;padding:10px}
+#newcond{position:sticky;top:-10px;z-index:2;background:#15171c;margin:-10px -10px 0;padding:2px 10px 8px;border-bottom:1px solid #333;box-shadow:0 6px 8px -6px #000}
 #main{flex:1;display:flex;flex-direction:column;min-width:0}
 #tabs{display:flex;gap:2px;padding:6px 10px 0;border-bottom:1px solid #333}
 #tabs button{border-radius:6px 6px 0 0;border-bottom:none}
@@ -42,7 +45,7 @@ tr.click:hover td{background:#1f2430;cursor:pointer}
 .bar i{display:block;height:5px;background:#4fc3f7;border-radius:3px}.bar.g1 i{background:#ffb74d}
 .cell{font:11px ui-monospace,monospace;cursor:pointer}.cell.hit{color:#81c784}.cell.miss{color:#444}
 #tlhead{padding:6px 10px;border-bottom:1px solid #333;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-#readout{padding:4px 10px;font:12px ui-monospace,monospace;white-space:pre;min-height:3.2em;border-bottom:1px solid #333}
+#readout{padding:4px 10px;font:12px/16px ui-monospace,monospace;white-space:pre;height:57px;overflow:hidden;flex:none;border-bottom:1px solid #333}
 #tlscroll{flex:1;overflow:auto;position:relative}
 #tlinner{position:relative}
 #cv,#ov{position:absolute;top:0;left:0}
@@ -61,9 +64,11 @@ tr.click:hover td{background:#1f2430;cursor:pointer}
 <div id="restore">This fight has unsaved changes from an earlier session. <button id="dorestore">Restore them</button> <button id="norestore">Discard</button></div>
 <div id="wrap">
   <div id="side">
+    <div id="newcond">
     <h3>New condition</h3>
     <div id="builder" class="card muted">Pick a cast or aura in the Casts / Auras tabs, or click the timeline (a cast, an enemy's HP line, the time axis or a phase line).</div>
     <div class="row"><button id="addkill">＋ kill condition</button></div>
+    </div>
     <h3>Prog points <span id="count" class="muted"></span></h3>
     <div class="row"><label>HP of</label><select id="enemy"></select><label>groups</label><select id="by"></select></div>
     <div id="plist"></div>
@@ -94,7 +99,7 @@ tr.click:hover td{background:#1f2430;cursor:pointer}
     <div id="t-auras" class="tab"><div class="row"><select id="a-phase" class="phasesel"></select><input id="a-text" type="text" size="24" placeholder="filter aura / target"><span class="muted">buffs and debuffs on enemies (not the ones players put there)</span></div><div id="auras"></div></div>
     <div id="t-grid" class="tab"><div id="grid"></div></div>
     <div id="t-timeline" class="tab">
-      <div id="tlhead"><label>pull <select id="tl-pull"></select></label><label>zoom <input id="zoom" type="range" min="2" max="80" value="14"></label>
+      <div id="tlhead"><label>pull <input id="tl-pfilter" type="text" size="12" placeholder="filter pulls" title="words must all match, e.g. wipe p2; ✓ / ✗ match pulls that reach / miss the selected point"> <select id="tl-pull"></select></label><button id="tl-prev" title="previous pull in the list">◀</button><button id="tl-next" title="next pull in the list">▶</button><label title="only pulls the selected point (or the waiting condition) fires in"><input id="tl-only" type="checkbox"> only ✓</label><span id="tl-hits" class="muted"></span><label>zoom <input id="zoom" type="range" min="2" max="80" value="14"></label>
         <label>filter <input id="tl-filter" type="text" size="16" placeholder="ability / enemy"></label><a id="tl-link" target="_blank">FFLogs</a></div>
       <div id="readout"></div>
       <div id="tlscroll"><div id="tlinner"><canvas id="cv"></canvas><canvas id="ov"></canvas></div></div>
@@ -127,7 +132,7 @@ function debounce(f,ms){let t;return(...a)=>{clearTimeout(t);t=setTimeout(()=>f(
 
 // ------------------------------------------------------------------ state
 const S={short:"",doc:null,pulls:[],enemies:[],sel:-1,pending:null,res:null,dirty:false,by:"",enemy:"",tab:"logs",
-         pullCache:new Map(),tl:{key:null,pull:null,zoom:14,filter:""},found:[],phases:{}};
+         pullCache:new Map(),tl:{key:null,pull:null,zoom:14,filter:"",pfilter:"",only:false},found:[],phases:{}};
 const LS=()=>"progpoint-editor:"+S.short;
 function editedDoc(){
   const d=S.doc,rules={};
@@ -178,14 +183,41 @@ function condEditor(c,onchange){
 }
 
 // ------------------------------------------------------------------ builder
-function setPending(cond,t){S.pending={cond,t};renderBuilder();drawOverlay();}
+function setPending(cond,t){S.pending={cond,t};renderBuilder();drawOverlay();renderPullSelect();locatePending();}
+// Ask the server (the bot's own scorer) when the waiting condition fires in each pull.
+const locatePending=debounce(async()=>{
+  const p=S.pending;if(!p||!["cast","buff","hp","phase","time","kill"].includes(p.cond.type))return;
+  try{const r=await api("locate",{cond:p.cond});if(S.pending!==p)return;p.times=r.times;}
+  catch(e){if(S.pending!==p)return;p.times=null;}
+  if(p.t==null&&S.tl.key&&p.times)p.t=p.times[S.tl.key]??null;
+  renderBuilder();renderPullSelect();drawOverlay();
+  if(S.jumpWhenLocated){S.jumpWhenLocated=false;showPendingOnTimeline();}
+},150);
+// Open the timeline where the waiting condition fires: in the open pull if it fires there, else the first pull it does.
+async function showPendingOnTimeline(){
+  const p=S.pending;if(!p||!p.times)return;
+  const keys=shownPulls().map(x=>x.p.key).concat(S.pulls.map(x=>x.key));
+  const key=p.times[S.tl.key]!=null?S.tl.key:keys.find(k=>p.times[k]!=null);if(!key)return;
+  if(p.cond.type==="cast"){S.tl.filter="";$("tl-filter").value="";}
+  showTab("timeline");await openPull(key);
+  const t=p.times[key];p.t=t;scrollToTime(t);
+  if(p.cond.type==="cast"&&geo){        // bring its row into view too
+    const r=geo.rows.findIndex(r=>r.marks.some(m=>Math.abs(m.t-t)<0.01&&(p.cond.aid==null||m.aid===p.cond.aid)));
+    if(r>=0){const s=$("tlscroll");s.scrollTop=Math.max(0,geo.top.rows+r*ROW-s.clientHeight/2);}
+  }
+  renderBuilder();drawOverlay();
+}
 function renderBuilder(){
   const b=$("builder"),p=S.pending;b.className="card "+(p?"pend":"muted");b.textContent="";
   if(!p){b.append("Pick a cast or aura in the Casts / Auras tabs, or click the timeline (a cast, an enemy's HP line, the time axis or a phase line).");return;}
-  b.append(h("div",{},h("b",{},describe(p.cond)),p.t!=null?"  @ "+fmt(p.t)+" in the open pull":""),condEditor(p.cond,renderBuilder),
+  const nHit=p.times?Object.keys(p.times).length:null;
+  b.append(h("div",{},h("b",{},describe(p.cond)),p.t!=null?"  @ "+fmt(p.t)+" in the open pull":""),
+    nHit!=null?h("div",{class:"muted"},"fires in "+nHit+"/"+S.pulls.length+" pulls"):null,
+    condEditor(p.cond,()=>{p.times=null;p.t=null;renderBuilder();locatePending();}),
     h("div",{class:"row"},h("button",{on:{click:()=>addPoint(true)}},"＋ New prog point"),
       h("button",{disabled:S.sel<0,on:{click:()=>addPoint(false)}},"＋ Add to selected point"),
-      h("button",{on:{click:()=>{S.pending=null;renderBuilder();drawOverlay();}}},"✕")));
+      h("button",{disabled:!nHit,title:"open the timeline where this fires",on:{click:showPendingOnTimeline}},"⇢ Timeline"),
+      h("button",{on:{click:()=>{S.pending=null;renderBuilder();drawOverlay();renderPullSelect();}}},"✕")));
 }
 function addPoint(isNew){
   const p=S.pending;if(!p)return;const c=JSON.parse(JSON.stringify(p.cond));
@@ -198,7 +230,7 @@ function addPoint(isNew){
     if(p.t!=null&&sc)for(let i=0;i<pts.length;i++){const t=sc[i];if(t!=null&&t>p.t){at=i;break;}}
     pts.splice(at,0,pt);S.sel=at;
   }else if(S.sel>=0)S.doc.points[S.sel].conditions.push(c);
-  S.pending=null;renderBuilder();changed();
+  S.pending=null;renderBuilder();changed();renderPullSelect();
 }
 
 // ------------------------------------------------------------------ point list
@@ -222,7 +254,43 @@ function covLine(i){
   return h("div",{class:"cov"},...spans.flatMap((x,k)=>k?[" · ",x]:[x]),s.min!=null?" · "+fmt(s.min)+" – "+fmt(s.max):"",
     sel!=null?" · open pull "+fmt(sel):"",s.early?h("span",{class:"warn"}," · ⚠ before #"+(i-1)+" in "+s.early):"");
 }
+// The timeline's pull picker: with a point selected, pulls that reach it get a ✓ and its time, the rest are dimmed.
+// What the marks follow: the condition waiting in the builder if it has been located, else the selected point.
+function pullMarks(){
+  if(S.pending&&S.pending.times)return {times:S.pending.times,what:"the waiting condition"};
+  const i=S.sel,sc=S.res&&S.res.scores;
+  if(i<0||!sc||S.res.error)return null;
+  const times={};for(const k in sc)if(sc[k][i]!=null)times[k]=sc[k][i];
+  return {times,what:"#"+i};
+}
+function shownPulls(){
+  const m=pullMarks(),words=norm(S.tl.pfilter).split(" ").filter(Boolean);
+  return S.pulls.map(p=>{
+    const t=m?m.times[p.key]:null,hit=t!=null;
+    return {p,t,hit,label:(m?(hit?"✓ "+fmt(t)+" · ":"✗ · "):"")+(p.kill?"clear":"wipe P"+(p.lastPhase??"?"))+" · "+fmt(p.duration)+" · "+p.label};
+  }).filter(x=>(!S.tl.only||!m||x.hit)&&words.every(w=>norm(x.label).includes(w)));
+}
+function renderPullSelect(){
+  const ps=$("tl-pull"),m=pullMarks(),list=shownPulls();ps.textContent="";
+  const cur=S.pulls.find(p=>p.key===S.tl.key);
+  if(cur&&!list.some(x=>x.p.key===cur.key)){        // keep the open pull visible even when the filter hides it
+    const t=m?m.times[cur.key]:null;
+    ps.append(h("option",{value:cur.key,selected:true,class:"miss"},"(filtered out) "+cur.label));
+  }
+  list.forEach(x=>ps.append(h("option",{value:x.p.key,selected:x.p.key===S.tl.key,class:m?(x.hit?"hit":"miss"):null},x.label)));
+  const hit=!!(m&&S.tl.key&&m.times[S.tl.key]!=null);
+  ps.classList.toggle("hit",!!m&&hit);ps.classList.toggle("miss",!!m&&!!S.tl.key&&!hit);
+  const n=m?Object.keys(m.times).filter(k=>S.pulls.some(p=>p.key===k)).length:0;
+  $("tl-hits").textContent=(m?n+"/"+S.pulls.length+" pulls reach "+m.what:"")+(list.length<S.pulls.length?"  ·  showing "+list.length:"");
+}
+function stepPull(d){
+  const list=shownPulls();if(!list.length)return;
+  const i=list.findIndex(x=>x.p.key===S.tl.key);
+  const j=i<0?(d>0?0:list.length-1):(i+d+list.length)%list.length;
+  const x=list[j];openPull(x.p.key).then(()=>{if(x.t!=null)scrollToTime(x.t);});
+}
 function renderList(){
+  renderPullSelect();
   const L=$("plist"),pts=S.doc.points;L.textContent="";$("count").textContent="("+pts.length+")";
   if(S.res&&S.res.error)L.append(h("div",{class:"card bad"},"⚠ "+S.res.error));
   let last=null;
@@ -350,8 +418,8 @@ function renderTable(box,rows,groups){
     ...shown.map(r=>h("tr",{},h("td",{},r.who||"–"),h("td",{},r.name,h("span",{class:"muted"}," "+(r.aid??""))),h("td",{},r.kind),
       h("td",{},h("div",{class:"bars"},...groups.map((g,gi)=>{const [n,of]=r.in[g];return h("div",{class:"bar g"+gi,title:g},h("span",{class:"cov"},g+" "+n+"/"+of),h("i",{style:"width:"+(of?100*n/of:0)+"%"}));}))),
       h("td",{},r.max_per_pull),
-      h("td",{style:"white-space:normal"},...r.occ.slice(0,40).map(o=>h("span",{class:"occ",title:"click: use this as a condition",
-        on:{click:()=>setPending(condFor(r,o),null)}},(o.phase!=null?"P"+o.phase+" ":"")+"#"+o.nth+" +"+o.median+"s"+(o.spread?" ±"+o.spread:"")+" ("+o.n+")")),
+      h("td",{style:"white-space:normal"},...r.occ.slice(0,40).map(o=>h("span",{class:"occ",title:"click: use this as a condition · double-click: show it on the timeline",
+        on:{click:()=>setPending(condFor(r,o),null),dblclick:()=>{setPending(condFor(r,o),null);S.jumpWhenLocated=true;}}},(o.phase!=null?"P"+o.phase+" ":"")+"#"+o.nth+" +"+o.median+"s"+(o.spread?" ±"+o.spread:"")+" ("+o.n+")")),
         r.occ.length>40?h("span",{class:"muted"}," …"+(r.occ.length-40)+" more"):null)))));
   if(rows.length>300)box.append(h("div",{class:"muted"},(rows.length-300)+" more rows: use the filter"));
 }
@@ -385,7 +453,10 @@ async function openPull(key){
   S.tl.key=key;$("tl-pull").value=key;
   let p=S.pullCache.get(key);
   if(!p){try{p=await api("pull?key="+encodeURIComponent(key));S.pullCache.set(key,p);}catch(e){say(e.message);return;}}
-  S.tl.pull=p;$("tl-link").href=p.url||"#";layout();drawTimeline();renderList();
+  if(S.tl.key!==key)return;                          // another pull was opened while this one loaded
+  S.tl.pull=p;
+  const pe=S.pending;if(pe&&pe.times){pe.t=pe.times[key]??null;renderBuilder();}   // its marker follows the open pull
+  $("tl-link").href=p.url||"#";layout();drawTimeline();renderList();
 }
 function layout(){
   const p=S.tl.pull;if(!p){geo=null;return;}
@@ -498,7 +569,6 @@ async function loadState(first){
   }
   const es=$("enemy"),keep=S.enemy;es.textContent="";es.append(h("option",{value:""},"(none)"));
   S.enemies.forEach(n=>es.append(h("option",{value:n,selected:n===keep},n)));
-  const ps=$("tl-pull");ps.textContent="";S.pulls.forEach(p=>ps.append(h("option",{value:p.key,selected:p.key===S.tl.key},(p.kill?"clear":"wipe P"+(p.lastPhase??"?"))+" · "+fmt(p.duration)+" · "+p.label)));
   renderPhaseSelect();renderCached();renderBySelect();renderList();evaluate();
 }
 $("save").onclick=async()=>{
@@ -516,7 +586,10 @@ $("addurl").onclick=()=>{const u=$("url").value.trim();if(u)download({url:u});};
 $("drop").onclick=async()=>{const keys=S.pulls.filter(p=>p.drop).map(p=>p.key);if(!keys.length)return;await api("drop",{keys});keys.forEach(k=>S.pullCache.delete(k));loadState(false);};
 $("c-text").oninput=debounce(loadTable,250);$("a-text").oninput=debounce(loadTable,250);
 $("c-phase").onchange=loadTable;$("a-phase").onchange=loadTable;
-$("tl-pull").onchange=e=>openPull(e.target.value);
+$("tl-pull").onchange=e=>{const m=pullMarks(),t=m?m.times[e.target.value]:null;openPull(e.target.value).then(()=>{if(t!=null)scrollToTime(t);});};
+$("tl-pfilter").oninput=e=>{S.tl.pfilter=e.target.value;renderPullSelect();};
+$("tl-only").onchange=e=>{S.tl.only=e.target.checked;renderPullSelect();};
+$("tl-prev").onclick=()=>stepPull(-1);$("tl-next").onclick=()=>stepPull(1);
 $("zoom").oninput=e=>{const s=$("tlscroll"),mid=geo?tOf(s.scrollLeft+s.clientWidth/2):0;S.tl.zoom=+e.target.value;layout();scrollToTime(mid);drawTimeline();};
 $("tl-filter").oninput=debounce(e=>{S.tl.filter=$("tl-filter").value;layout();drawTimeline();},150);
 TABS.forEach(([k,label])=>$("tabs").append(h("button",{"data-t":k,on:{click:()=>showTab(k)}},label)));
