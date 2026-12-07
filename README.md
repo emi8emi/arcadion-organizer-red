@@ -155,11 +155,12 @@ verified characters) follows them between servers, and every server writes to th
 still single-server: login and the run list use `DISCORD_GUILD_ID`. There is no allowlist: anyone who can invite
 the bot can use it, so keep the bot private in the Discord developer portal if you do not want that.
 
-**User panel.** `/settings set user_panel_channel:#channel` makes the bot post a message there and pin it. Its buttons
-(Availability, Add character, Verify character, Remove character, My characters, 🕒 Timezone) do what `/availability`
-and `/character add | verify | remove | list` do, privately to whoever presses them, and keep working after a restart.
-🕒 Timezone offers common timezones with their time right now, the server's default, or Other… to type one. The bot
-updates its posted panels at start-up, so new buttons appear without setting the channel again.
+**User panel.** `/settings set user_panel_channel:#channel` makes the bot post a message there and pin it. It is a card
+with four buttons, private to whoever presses them and working after a restart: 📅 Availability (`/availability`),
+🧙 Characters (a private message with the player's characters and ➕ Add / ✅ Verify / 🗑 Remove, as `/character`),
+🗓 My schedule (`/myschedule`) and 🕒 Timezone (common timezones with their time right now, the server's default, or
+Other… to type one). The bot updates its posted panels at start-up, so changes appear without setting the channel
+again; buttons of older panels keep working until then.
 Setting the channel again replaces the message, moving it deletes the old one, and `/settings clear` with
 "User panel channel" deletes it. The bot needs View Channel and Send Messages there, plus Pin Messages (or Manage
 Messages) to pin; it warns if it cannot. The message id is stored in migration `0004_user_panel.sql`.

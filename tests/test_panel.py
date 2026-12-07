@@ -79,7 +79,8 @@ def press(ctx, action, it=None):
 def test_setting_posts_pins_and_remembers(ctx, channels):
     it = set_panel(ctx, channels[11])
     [sent] = channels[11].sent
-    assert sent["content"] == panel.PANEL_TEXT and isinstance(sent["view"], panel.PanelView)
+    assert sent["content"] is None and sent["embed"].title == panel.panel_card().title
+    assert isinstance(sent["view"], panel.PanelView)
     msg = next(iter(channels[11].messages.values()))
     assert msg.pinned
     assert ctx.db.guild_setting(100, "user_panel_channel_id") == str(11)
@@ -87,9 +88,9 @@ def test_setting_posts_pins_and_remembers(ctx, channels):
     assert "<#11>" in it.text and "User panel channel" in it.text and "⚠" not in it.text
 
 
-def test_view_has_all_five_buttons_with_fixed_ids(ctx):
+def test_view_has_four_buttons_with_fixed_ids(ctx):
     ids = [c.custom_id for c in panel.PanelView().children]
-    assert ids == ["panel:avail", "panel:add", "panel:verify", "panel:remove", "panel:list", "panel:tz"]
+    assert ids == ["panel:avail", "panel:chars", "panel:sched", "panel:tz"]
     assert all(panel.PanelButton.__discord_ui_compiled_template__.fullmatch(i) for i in ids)
 
 
@@ -268,5 +269,42 @@ def test_panels_posted_before_get_the_new_buttons_at_startup(ctx, channels):
     set_panel(ctx, channels[11])
     msg = next(iter(channels[11].messages.values()))
     assert run_async(panel.refresh_panels(ctx)) == 1
-    assert msg.edits[-1]["content"] == panel.PANEL_TEXT
-    assert "panel:tz" in [c.custom_id for c in msg.edits[-1]["view"].children]
+    assert msg.edits[-1]["content"] is None and msg.edits[-1]["embed"].title == panel.panel_card().title
+    assert "panel:chars" in [c.custom_id for c in msg.edits[-1]["view"].children]
+
+
+# ---------------------------------------------------------------- the reworked panel
+
+def test_the_card_explains_each_button(ctx):
+    card = panel.panel_card()
+    text = card.description + "".join(f.name + f.value for f in card.fields)
+    for word in ("Availability", "Characters", "My schedule", "Timezone", "private"):
+        assert word in text
+
+
+def test_characters_opens_its_own_message_with_the_list_and_actions(ctx, clock):
+    verified(ctx, clock, 1)
+    it = press(ctx, "chars", player(1))
+    sent = it.response.sent[0]
+    assert sent["ephemeral"] and "Ann Tank" in sent["content"]
+    view = sent["view"]
+    assert [b.label for b in view.children] == ["➕ Add", "✅ Verify", "🗑 Remove"]
+    add = player(1)
+    run_async(view.children[0].callback(add))
+    assert add.response.modals                                            # the add form
+    verify = player(1)
+    run_async(view.children[1].callback(verify))
+    assert "Nothing to verify" in verify.text
+    remove = player(1)
+    run_async(view.children[2].callback(remove))
+    assert "Which character" in remove.text
+
+
+def test_my_schedule_button(ctx, make_run):
+    make_run()
+    assert press(ctx, "sched", player(1)).text
+
+
+def test_buttons_of_an_old_panel_still_work(ctx):
+    assert "Nothing to verify" in press(ctx, "verify", player(4)).text
+    assert panel.PanelButton.__discord_ui_compiled_template__.fullmatch("panel:list")
