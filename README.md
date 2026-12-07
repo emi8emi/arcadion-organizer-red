@@ -104,6 +104,10 @@ docker compose up -d --build
 docker compose logs -f bot
 ```
 
+Logs go to the system journal, so they are kept after `docker compose down` and reboots: read older ones with
+`journalctl CONTAINER_NAME=arcadion-bot-1 --since "2 hours ago"` (`-b -1` for the boot before). Without journald
+(Docker Desktop, some servers), put `LOG_DRIVER=json-file` in `.env`.
+
 Three services start in order: `db` (PostgreSQL 16, data in the `arcadion_pgdata` volume, not exposed to your
 machine), `migrate` (runs the dashboard's migrations once and exits) and `bot`. The containers build their own
 `DATABASE_URL`, so the one in `.env` (for running without Docker) is ignored. `config.json` and `prog_points/` are
