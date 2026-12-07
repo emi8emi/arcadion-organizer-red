@@ -154,3 +154,13 @@ def test_metered_client_strips_rate_limit_data_and_records_cost():
     assert logs.MeteredClient(Inner(), b).query("query { x }", {}) == {"x": 1}
     assert "rateLimitData" in seen[0] and seen[0].rstrip().endswith("}")
     assert b.spent() == 2.5 and b.fflogs == (100, 3600)
+
+
+def test_the_bot_share_guard_lifts_when_fflogs_hour_resets():
+    clock = Clock()
+    b = logs.Budget(limit=600, clock=clock)
+    b.record(1, spent_this_hour=2800, limit_per_hour=3600, reset_in=600)
+    with pytest.raises(logs.BudgetExceeded):
+        b.check()
+    clock.now += 601
+    b.check()

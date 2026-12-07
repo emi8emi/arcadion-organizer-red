@@ -207,6 +207,13 @@ def make_server(app, port=0):
             self.wfile.write(data)
 
         def _handle(self, method):
+            # Only this page may talk to us: the Host must be our own address (no DNS rebinding), and POSTs must be
+            # JSON, which a page on another site cannot send without a CORS preflight that we never answer.
+            port = self.server.server_address[1]
+            if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+                return self._send(403, {"error": "Requests must come from this editor's own page."})
+            if method == "POST" and (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+                return self._send(415, {"error": "POST bodies must be application/json."})
             url = urlparse(self.path)
             if method == "GET" and url.path in ("/", "/index.html"):
                 return self._send(200, PAGE.read_bytes(), "text/html")

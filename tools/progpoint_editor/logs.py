@@ -41,13 +41,16 @@ class Budget:
         self.limit, self.ignore_bot, self.clock = limit, ignore_bot, clock
         self.costs = deque()                     # (time, points)
         self.fflogs = None                       # (points spent this hour, limit per hour)
+        self.fflogs_until = 0.0                  # when FFLogs' hour resets: the reading is stale after that
         self.lock = threading.Lock()
 
-    def record(self, cost, spent_this_hour=None, limit_per_hour=None):
+    def record(self, cost, spent_this_hour=None, limit_per_hour=None, reset_in=None):
         with self.lock:
-            self.costs.append((self.clock(), float(cost or 0)))
+            now = self.clock()
+            self.costs.append((now, float(cost or 0)))
             if spent_this_hour is not None and limit_per_hour:
                 self.fflogs = (float(spent_this_hour), float(limit_per_hour))
+                self.fflogs_until = now + (float(reset_in) if reset_in is not None else 3600.0)
 
     def spent(self):
         with self.lock:
@@ -62,7 +65,7 @@ class Budget:
         if self.spent() >= self.limit:
             raise BudgetExceeded(f"The editor spent {self.spent():g} of its {self.limit:g} points this hour "
                                  "(raise --budget, or start it with --ignore-bot-budget).")
-        if self.fflogs and self.fflogs[0] >= BOT_SHARE * self.fflogs[1]:
+        if self.fflogs and self.clock() < self.fflogs_until and self.fflogs[0] >= BOT_SHARE * self.fflogs[1]:
             raise BudgetExceeded(f"FFLogs says {self.fflogs[0]:g} of {self.fflogs[1]:g} points are spent this hour; "
                                  "the rest is left for the bot (start with --ignore-bot-budget to use it anyway).")
 
@@ -80,13 +83,13 @@ class MeteredClient:
     def query(self, graphql, variables):
         self.budget.check()
         body = graphql.rstrip()
-        data = self.client.query(body[:-1] + " rateLimitData { pointsSpentThisHour limitPerHour currentRequest } }",
+        data = self.client.query(body[:-1] + " rateLimitData { pointsSpentThisHour limitPerHour pointsResetIn currentRequest } }",
                                  variables)
         data = dict(data or {})
         rl = data.pop("rateLimitData", None) or {}
         cur = rl.get("currentRequest")
         cost = float((cur.get("total") if isinstance(cur, dict) else cur) or 0)
-        self.budget.record(cost, rl.get("pointsSpentThisHour"), rl.get("limitPerHour"))
+        self.budget.record(cost, rl.get("pointsSpentThisHour"), rl.get("limitPerHour"), rl.get("pointsResetIn"))
         return data
 
 

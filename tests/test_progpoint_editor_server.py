@@ -153,3 +153,17 @@ def test_page_only_calls_endpoints_the_server_has():
     page = (ROOT / "tools" / "progpoint_editor" / "page.html").read_text(encoding="utf-8")
     used = set(re.findall(r"""\bapi\(["']([a-z]+)""", page))
     assert used and used <= set(server.ROUTES)
+
+
+def test_requests_from_other_sites_are_refused(app):
+    port = app.base.rsplit(":", 1)[1]
+    req = urllib.request.Request(app.base + "/api/save", data=b'{"doc": {}}', headers={"Content-Type": "text/plain"})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=5)
+    assert e.value.code == 415
+    req = urllib.request.Request(app.base + "/api/state", headers={"Host": "evil.example:" + port})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=5)
+    assert e.value.code == 403
+    req = urllib.request.Request(app.base + "/api/state", headers={"Host": "localhost:" + port})
+    assert urllib.request.urlopen(req, timeout=5).status == 200
