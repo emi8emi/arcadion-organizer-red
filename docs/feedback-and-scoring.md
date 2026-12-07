@@ -30,8 +30,10 @@ the database for pair-compatibility work later, but nobody is asked for them and
   get?" (the fight's checkpoints; with more than 25, the 25 around the target). The party's value is the **most common
   answer** (a tie goes to the lower checkpoint). It is labelled **mixed** (answers differ, not trusted), **single**
   or **agreed**, and always as players' claim until FFLogs can check it, so misuse shows up as a spread on the
-  dashboard party page ("#4×2, #7×1"). `/feedback prog` marks FFLogs data older than `fflogs_stale_days` (3) as stale
-  and then says the selection is unverified. FFLogs calls are recorded in `service_status`; when it keeps failing for
+  dashboard party page ("#4×2, #7×1"). `/feedback prog` marks FFLogs data older than `fflogs_stale_days` (3), or scored
+  with older prog points (the file changed since), as stale and then says the selection is unverified. It also queues a
+  lookup for that character (prog points changed: a full read; only old: the incremental refresh), unless one is
+  already waiting; the "⏳ FFLogs check queued" line shows it, and running the command again later shows the result. FFLogs calls are recorded in `service_status`; when it keeps failing for
   `fflogs_alert_minutes` (60) the bot posts once in the **reminder channel** ("FFLogs has not been answering since…"),
   retries every `fflogs_probe_minutes` (10) and posts again when it answers. Only FFLogs-derived prog is ever
   marked as verified; a player's answer never overwrites it.

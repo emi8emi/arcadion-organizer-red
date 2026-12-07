@@ -1,5 +1,6 @@
 """Prog check: for one player and fight, what they selected, what FFLogs shows they reached, and what the solver
-will expect of them. Read-only; organizers use it to see why someone is placed where they are."""
+will expect of them. Organizers use it to see why someone is placed where they are. The report itself is read-only;
+`queue_rechecks` (run first by /feedback prog) queues an FFLogs lookup when what is stored is stale."""
 from datetime import timedelta
 
 from . import characters as ch
@@ -7,6 +8,7 @@ from . import progscore
 from .holdbacks import _name
 from .services import checkpoint_label
 from .db import parse_iso
+from .progpoints import fingerprint
 from .votes import demoted_players, holdback_counts, party_furthest, party_validation
 
 
@@ -57,7 +59,7 @@ def age_days(ctx, iso_text):
     return (ctx.now() - parse_iso(iso_text)).total_seconds() / 86400 if iso_text else None
 
 
-JOB_WORDS = {"register": "new character", "refresh": "weekly refresh", "party_end": "party that ended"}
+JOB_WORDS = {"register": "full read", "refresh": "weekly refresh", "party_end": "party that ended"}
 
 
 def queued_lines(ctx, player_id, fight):
@@ -103,6 +105,57 @@ def map_lines(ctx, player_id):
     return lines
 
 
+def _doc(ctx, fight):
+    """The fight's prog point document if it loads and the DB's checkpoints match it (the bot synced it), else None."""
+    try:
+        doc = progscore.load_doc(ctx.cfg, fight)
+    except progscore.ProgPointError:
+        return None
+    return doc if progscore.checkpoints_match(ctx.db, fight["id"], doc) else None
+
+
+def older_points(ctx, char, doc):
+    """True when the character's stored FFLogs scores were made with different prog points than the file has now."""
+    if doc is None:
+        return False
+    state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"])
+    return bool(state) and "points_hash" in state and state["points_hash"] != fingerprint(doc)
+
+
+def is_stale(ctx, row):
+    """(stale?, days since FFLogs was last checked, when) for a prog_scores row."""
+    checked = max(filter(None, (row["latest_utc"], row["updated_utc"])), default=None)
+    old = age_days(ctx, checked)
+    return old is not None and old > ctx.cfg.get("fflogs_stale_days", 3), old, checked
+
+
+def queue_rechecks(ctx, player_id, fight):
+    """Queue an FFLogs lookup for each of the player's characters whose stored data for this fight is stale:
+    a full read when it was scored with older prog points, the usual incremental refresh when it is only old.
+    Characters with a lookup already waiting are left alone. Returns {character name: reason queued}."""
+    from . import prog_queue
+    if not prog_queue.enabled(ctx):
+        return {}
+    doc = _doc(ctx, fight)
+    if doc is None:
+        return {}
+    waiting = {j["character_id"] for j in ctx.db.queued_prog_jobs_of_player(player_id) if j["reason"] != "party_end"}
+    queued = {}
+    for c in ch.list_characters(ctx.db, player_id):
+        if c["id"] in waiting:
+            continue
+        row = progscore.get_scores(ctx.db, c["id"], doc["encounter_id"])
+        reason = ("register" if older_points(ctx, c, doc) else
+                  "refresh" if row is not None and is_stale(ctx, row)[0] else None)
+        if reason == "register":                  # a full read since the scores were stored found nothing newer: done
+            ran = ctx.db.last_finished_prog_job(c["id"], "register")
+            if ran and row is not None and row["updated_utc"] and parse_iso(ran) > parse_iso(row["updated_utc"]):
+                reason = "refresh" if is_stale(ctx, row)[0] else None
+        if reason and ctx.db.enqueue_prog_job(c["id"], reason, ctx.now(), ctx.now()):
+            queued[c["name"]] = reason
+    return queued
+
+
 def report_lines(ctx, player_id, fight):
     cps = ctx.db.checkpoints(fight["id"])
     show = lambda idx: checkpoint_label(cps, idx) if idx is not None else "none"       # noqa: E731
@@ -116,6 +169,7 @@ def report_lines(ctx, player_id, fight):
         lines.append(outage)
     lines += queued_lines(ctx, player_id, fight)
     rows = reached_rows(ctx, player_id, fight)
+    doc = _doc(ctx, fight)
     if not rows:
         lines.append("Reached (FFLogs): no verified character (/character add)")
     for char, row in rows:
@@ -124,13 +178,13 @@ def report_lines(ctx, player_id, fight):
             continue
         conf, latest = row["confirmed_idx"], row["latest_idx"]
         best = conf if best is None or (conf is not None and conf > best) else best
-        checked = max(filter(None, (row["latest_utc"], row["updated_utc"])), default=None)
-        old = age_days(ctx, checked)
-        is_stale = old is not None and old > ctx.cfg.get("fflogs_stale_days", 3)
-        stale = stale or is_stale
+        old_stale, old, checked = is_stale(ctx, row)
+        changed = older_points(ctx, char, doc)
+        stale = stale or old_stale or changed
         lines.append(f"Reached (FFLogs) {ch.label(char)}: highest {show(conf)}"
                      + (f", latest run {show(latest)}" if latest != conf else "")
-                     + (f" · ⚠ stale, last checked {old:.0f} days ago" if is_stale else
+                     + (" · ⚠ stale, scored with older prog points" if changed else
+                        f" · ⚠ stale, last checked {old:.0f} days ago" if old_stale else
                         f" · checked {checked[:10]}" if checked else ""))
     exp, why = expected_prog(ctx, player_id, fight, claimed)
     lines.append(f"Expected (what the solver uses): {show(exp)} ({why})")
