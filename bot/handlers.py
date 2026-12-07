@@ -956,7 +956,8 @@ async def prog_check(ctx, interaction, member, content=None):
     fight = await _debug_fight(ctx, interaction, content)
     if fight is None:
         return
-    from .prog_check import report_lines
+    from .prog_check import queue_rechecks, report_lines
+    queue_rechecks(ctx, member.id, fight)                                    # stale FFLogs data: look again (queued)
     first, *rest = _chunks(report_lines(ctx, member.id, fight))              # the FFLogs map can make it long
     await say(interaction, first)
     for msg in rest:

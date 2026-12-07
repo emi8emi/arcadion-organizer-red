@@ -264,15 +264,18 @@ def get_scores(db, char_id, encounter):
                            (char_id, encounter)).fetchone()
 
 
-def record_result(db, char_id, encounter, chosen, mode, state, now):
-    """Store this run's highest as `latest`, and raise `confirmed` if it beats it. Returns (row, raised)."""
+def record_result(db, char_id, encounter, chosen, mode, state, now, replace=False):
+    """Store this run's highest as `latest`, and raise `confirmed` if it beats it. Returns (row, raised).
+    `replace`: the scores were redone with new prog points over all recent reports, so `confirmed` takes the new
+    highest even when it is lower (`raised` still means higher)."""
     row = get_scores(db, char_id, encounter)
     raised = bool(chosen) and (row["confirmed_idx"] is None or chosen["idx"] > row["confirmed_idx"])
+    lowered = bool(chosen) and replace and row["confirmed_idx"] is not None and chosen["idx"] < row["confirmed_idx"]
     with db.conn:
         db.conn.execute("UPDATE prog_scores SET latest_idx = ?, latest_mode = ?, latest_utc = ? "
                         "WHERE character_id = ? AND encounter = ?",
                         (chosen["idx"] if chosen else None, mode, iso(now), char_id, encounter))
-        if raised:
+        if raised or lowered:
             at_ms = (state["pulls"].get(chosen.get("pull")) or {}).get("at")
             when = datetime.fromtimestamp(at_ms / 1000, timezone.utc) if at_ms else now
             db.conn.execute("UPDATE prog_scores SET confirmed_idx = ?, confirmed_mode = ?, confirmed_utc = ? "
@@ -281,9 +284,10 @@ def record_result(db, char_id, encounter, chosen, mode, state, now):
     return get_scores(db, char_id, encounter), raised
 
 
-def store_reached(ctx, char, doc, state, mode=None):
-    """Store the highest point `state` shows under `mode` as this character's reached prog (it only ever goes up).
-    Returns (prog_scores row, raised). The prog the player selected when signing up is never touched."""
+def store_reached(ctx, char, doc, state, mode=None, replace=False):
+    """Store the highest point `state` shows under `mode` as this character's reached prog (it only ever goes up,
+    unless `replace`: see record_result). Returns (prog_scores row, raised). The prog the player selected when
+    signing up is never touched."""
     enc = doc["encounter_id"]
     stored = get_scores(ctx.db, char["id"], enc)
     if stored is None:
@@ -291,8 +295,10 @@ def store_reached(ctx, char, doc, state, mode=None):
             ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc) VALUES (?, ?, ?, ?) "
                                 "ON CONFLICT DO NOTHING", (char["id"], enc, json.dumps(state), iso(ctx.now())))
         stored = get_scores(ctx.db, char["id"], enc)
-    chosen = effective_highest(doc, state, mode or ctx.cfg.get("prog_mode", "normal"), stored["confirmed_idx"])
-    return record_result(ctx.db, char["id"], enc, chosen, mode or ctx.cfg.get("prog_mode", "normal"), state, ctx.now())
+    chosen = effective_highest(doc, state, mode or ctx.cfg.get("prog_mode", "normal"),
+                               None if replace else stored["confirmed_idx"])
+    return record_result(ctx.db, char["id"], enc, chosen, mode or ctx.cfg.get("prog_mode", "normal"), state, ctx.now(),
+                         replace=replace)
 
 
 # ------------------------------------------------------------------ scoring

@@ -30,8 +30,10 @@ the database for pair-compatibility work later, but nobody is asked for them and
   get?" (the fight's checkpoints; with more than 25, the 25 around the target). The party's value is the **most common
   answer** (a tie goes to the lower checkpoint). It is labelled **mixed** (answers differ, not trusted), **single**
   or **agreed**, and always as players' claim until FFLogs can check it, so misuse shows up as a spread on the
-  dashboard party page ("#4×2, #7×1"). `/feedback prog` marks FFLogs data older than `fflogs_stale_days` (3) as stale
-  and then says the selection is unverified. FFLogs calls are recorded in `service_status`; when it keeps failing for
+  dashboard party page ("#4×2, #7×1"). `/feedback prog` marks FFLogs data older than `fflogs_stale_days` (3), or scored
+  with older prog points (the file changed since), as stale and then says the selection is unverified. It also queues a
+  lookup for that character (prog points changed: a full read; only old: the incremental refresh), unless one is
+  already waiting; the "⏳ FFLogs check queued" line shows it, and running the command again later shows the result. FFLogs calls are recorded in `service_status`; when it keeps failing for
   `fflogs_alert_minutes` (60) the bot posts once in the **reminder channel** ("FFLogs has not been answering since…"),
   retries every `fflogs_probe_minutes` (10) and posts again when it answers. Only FFLogs-derived prog is ever
   marked as verified; a player's answer never overwrites it.
@@ -58,7 +60,11 @@ the database for pair-compatibility work later, but nobody is asked for them and
        progger (500 reports listed, 129 read, two fights fully scored).
     * **Storage:** `character_progress` (per Lodestone id and fight: kills, cleared, the best pull, the checkpoint) and
       `character_scans`. Everything only goes up, and is mirrored into `prog_scores`, so `verified_prog`,
-      `/feedback prog` and the demotion rule work as before. A player's reach is read only through the characters they
+      `/feedback prog` and the demotion rule work as before. The one exception: each row remembers which prog points
+      its checkpoint was scored with (`points_hash`), and a **full** read (registration, or the one `/feedback prog`
+      queues) made with changed points replaces the checkpoint, in the map and in `prog_scores`, even when it is
+      lower, so a reach inflated by older points can drop. A weekly (incremental) refresh only sees new reports, so it
+      keeps the max and leaves the row due a full read. A player's reach is read only through the characters they
       have linked **now**: removing a character takes its progress away from the player at once. The rows stay cached
       for `prog_cache_days` (30); linking the character again within that time (by anyone) costs no FFLogs points; its
       `prog_scores` are rebuilt from the cache. A character FFLogs does not know (or hides) is asked again only at the

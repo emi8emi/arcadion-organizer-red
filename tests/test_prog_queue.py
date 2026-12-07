@@ -327,7 +327,7 @@ def test_feedback_prog_warns_while_a_check_is_queued(ctx, scans, clock):
     assert "queued" not in text()
     prog_queue.enqueue_registration(ctx, char_named(ctx, "Bo Heal"))
     prog_queue.enqueue_registration(ctx, char_named(ctx, "Ann Tank"))
-    assert "⏳ FFLogs check queued for Ann Tank" in text() and "new character, 1 ahead in the queue" in text()
+    assert "⏳ FFLogs check queued for Ann Tank" in text() and "full read, 1 ahead in the queue" in text()
     ctx.fflogs.fail = True
     run_async(prog_queue.run_jobs(ctx))                                            # Bo's job fails and waits
     assert "0 ahead" in text()
@@ -624,3 +624,59 @@ def test_a_hand_given_log_without_linked_characters_is_kept_as_unconfirmed(ctx, 
     row = ctx.db.party_fflogs(pa)
     assert row["manual_link"] and row["manual_check"] == "unconfirmed" and "none of the party" in it.text
     assert ctx.db.conn.execute("SELECT COUNT(*) FROM prog_jobs WHERE status = 'queued'").fetchone()[0] == 0
+
+
+def test_feedback_prog_queues_a_recheck_when_fflogs_data_is_stale(ctx, scans, clock):
+    """Scored with older prog points → a full read again; only old → the usual incremental refresh; fresh → nothing."""
+    from bot import handlers
+    from conftest import organizer
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    ann = char_named(ctx, "Ann Tank")
+    fight = ctx.db.fights()[0]
+    doc = progscore.load_doc(ctx.cfg, fight)
+    jobs = lambda: [j["reason"] for j in ctx.db.queued_prog_jobs_of_player(7)]      # noqa: E731
+    member = type("M", (), {"id": 7})()
+
+    progscore.save_state(ctx.db, ann["id"], doc["encounter_id"], make_state(doc, [[0, 1]]), NOW - timedelta(hours=2))
+    it = organizer()
+    run_async(handlers.prog_check(ctx, it, member, None))
+    assert jobs() == []                                                             # fresh: nothing to do
+
+    old = {**make_state(doc, [[0, 1]]), "points_hash": "made-with-older-points"}
+    progscore.save_state(ctx.db, ann["id"], doc["encounter_id"], old, NOW - timedelta(hours=2))
+    it = organizer()
+    run_async(handlers.prog_check(ctx, it, member, None))
+    assert jobs() == ["register"]
+    assert "scored with older prog points" in it.text and "⏳ FFLogs check queued for Ann Tank" in it.text
+    run_async(handlers.prog_check(ctx, organizer(), member, None))
+    assert jobs() == ["register"]                                                   # never queued twice
+
+    ctx.db.conn.execute("UPDATE prog_jobs SET status = 'done'")
+    ctx.db.conn.commit()
+    progscore.save_state(ctx.db, ann["id"], doc["encounter_id"], make_state(doc, [[0, 1]]), NOW - timedelta(days=10))
+    run_async(handlers.prog_check(ctx, organizer(), member, None))
+    assert jobs() == ["refresh"]
+
+    ctx.db.conn.execute("UPDATE prog_jobs SET status = 'done'")
+    ctx.db.conn.commit()
+    ctx.fflogs = None                                                               # FFLogs off: show, don't queue
+    run_async(handlers.prog_check(ctx, organizer(), member, None))
+    assert jobs() == []
+
+
+def test_a_full_read_that_found_nothing_new_is_not_queued_again_every_look(ctx, scans, clock):
+    from bot.prog_check import queue_rechecks
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    ann = char_named(ctx, "Ann Tank")
+    fight = ctx.db.fights()[0]
+    doc = progscore.load_doc(ctx.cfg, fight)
+    old = {**make_state(doc, [[0, 1]]), "points_hash": "made-with-older-points"}
+    progscore.save_state(ctx.db, ann["id"], doc["encounter_id"], old, NOW - timedelta(hours=2))
+    assert queue_rechecks(ctx, 7, fight) == {"Ann Tank": "register"}
+    job = ctx.db.queued_prog_jobs_of_player(7)[0]
+    ctx.db.finish_prog_job(job["id"], "done", NOW - timedelta(hours=1))        # it ran, the old scores stayed
+    assert queue_rechecks(ctx, 7, fight) == {}

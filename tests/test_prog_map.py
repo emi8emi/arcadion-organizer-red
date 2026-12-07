@@ -435,3 +435,25 @@ def test_last_played_is_the_newest_report_with_a_pull_of_the_fight(ctx, tmp_path
     scan(ctx, logs)
     row = ctx.db.progress_of("LANN")[t["TEA"].fight_id]
     assert row["best_report"] == "R2" and row["last_played_utc"] == prog_map.iso_ms(3000)
+
+
+def test_a_full_read_with_changed_prog_points_lets_an_inflated_reach_drop(ctx, tmp_path):
+    """Reach stored with older prog points (here #5) is replaced by what the current points say (#2), in the map and
+    in prog_scores; an incremental read can't lower it (it saw only new reports) and leaves it due a full read."""
+    from bot import progpoints
+    t = use_files(ctx, tmp_path, "TEA")
+    char = ann(ctx)
+    doc, fid = t["TEA"].doc, t["TEA"].fight_id
+    ctx.db.upsert_progress("LANN", fid, {"checkpoint_idx": 5}, NOW, points_hash="older", full=True)
+    old = {**prog_scorer.new_state(doc, "Ann Tank", doc["encounter_id"]), "points_hash": "older"}
+    progscore.save_state(ctx.db, char["id"], doc["encounter_id"], old, NOW)
+    progscore.record_result(ctx.db, char["id"], doc["encounter_id"], {"idx": 5, "pull": None}, "normal", old, NOW)
+    logs = lambda: ScriptedLogs(reports=[("R2", 2000, 59)], fights={"R2": [fpull(2, 1075, 2, 50.0)]},  # noqa: E731
+                                actors={"R2": ANN})
+    scan(ctx, logs(), char=char, incremental=True)
+    assert ctx.db.progress_of("LANN")[fid]["checkpoint_idx"] == 5
+    ctx.db.conn.execute("DELETE FROM character_scans")
+    scan(ctx, logs(), char=char)
+    row = ctx.db.progress_of("LANN")[fid]
+    assert (row["checkpoint_idx"], row["points_hash"]) == (2, progpoints.fingerprint(doc))
+    assert progscore.get_scores(ctx.db, char["id"], doc["encounter_id"])["confirmed_idx"] == 2

@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 25
+REQUIRED_SCHEMA_VERSION = 26
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -1168,6 +1168,12 @@ class DB:
             f"AND (j.reason IN ('register', 'refresh') OR j.fight_id = ?) GROUP BY c.discord_id",
             (*[str(d) for d in discord_ids], fight_id)).fetchall()}
 
+    def last_finished_prog_job(self, character_id, reason):
+        """When the character's latest finished job of this reason ended (finished_utc), or None."""
+        row = self.conn.execute("SELECT MAX(finished_utc) AS at FROM prog_jobs WHERE character_id = ? AND reason = ? "
+                                "AND status = 'done'", (character_id, reason)).fetchone()
+        return row["at"] if row else None
+
     def queued_prog_jobs_of_player(self, discord_id):
         """Waiting FFLogs lookups for a player's characters, with how many scans run before each (registrations
         go before refreshes; party-end lookups have their own lane, so their `ahead` is 0)."""
@@ -1227,15 +1233,26 @@ class DB:
         rows = self.conn.execute("SELECT * FROM character_progress WHERE lodestone_id = ?", (lodestone_id,)).fetchall()
         return {r["fight_id"]: r for r in rows}
 
-    def upsert_progress(self, lodestone_id, fight_id, row, now, rank=None):
+    def upsert_progress(self, lodestone_id, fight_id, row, now, rank=None, points_hash=None, full=False):
         """Merge `row` into the stored progress; nothing ever goes down. Missing keys leave their field alone.
         The best pull (`best_*`) is replaced as a whole by a better one: by `rank(row)` when given (the prog map
-        passes one that knows the parts of a split fight), else a later phase or the same phase at a lower boss %."""
+        passes one that knows the parts of a split fight), else a later phase or the same phase at a lower boss %.
+
+        `points_hash` is the fingerprint of the prog points the row's checkpoint was scored with. A `full` read (all
+        recent reports) made with other points than the stored row's replaces `checkpoint_idx` instead of keeping the
+        max, so a reach inflated by older points can drop; an incremental read keeps the max and the old mark, so the
+        row stays due a full read. Returns True when the checkpoint was replaced that way."""
         old = self.progress_of(lodestone_id).get(fight_id)
         cur = {k: old[k] for k in old.keys()} if old else {"kills": 0, "cleared": 0}
+        replace = bool(full and points_hash and old is not None and cur.get("points_hash") != points_hash
+                       and row.get("checkpoint_idx") is not None)
         for key in ("kills", "cleared", "checkpoint_idx"):
             if row.get(key) is not None:
-                cur[key] = max(row[key], cur.get(key) if cur.get(key) is not None else row[key])
+                cur[key] = (row[key] if replace and key == "checkpoint_idx" else
+                            max(row[key], cur.get(key) if cur.get(key) is not None else row[key]))
+        if points_hash and (old is None or full and row.get("checkpoint_idx") is not None
+                            or cur.get("points_hash") == points_hash):
+            cur["points_hash"] = points_hash
 
         for key in ("last_played_utc", "last_kill_utc"):         # ISO strings of one format: max is the newest
             if row.get(key) is not None:
@@ -1245,13 +1262,14 @@ class DB:
                                    -(100.0 if r.get("best_boss_pct") is None else r["best_boss_pct"])))
         if row.get("best_phase_abs") is not None and (cur.get("best_phase_abs") is None or rank(row) > rank(cur)):
             cur.update({k: row.get(k) for k in self.BEST_FIELDS})
-        cols = ("kills", "cleared", *self.BEST_FIELDS, "checkpoint_idx", "last_played_utc", "last_kill_utc")
+        cols = ("kills", "cleared", *self.BEST_FIELDS, "checkpoint_idx", "last_played_utc", "last_kill_utc", "points_hash")
         with self.conn:
             self.conn.execute(
                 f"INSERT INTO character_progress (lodestone_id, fight_id, {', '.join(cols)}, checked_utc) "
                 f"VALUES (?, ?, {', '.join('?' for _ in cols)}, ?) ON CONFLICT (lodestone_id, fight_id) DO UPDATE SET "
                 + ", ".join(f"{c} = EXCLUDED.{c}" for c in (*cols, "checked_utc")),
                 (lodestone_id, fight_id, *(cur.get(c) for c in cols), iso(now)))
+        return replace
 
     def fight_dates(self, lodestone_ids, fight_id):
         """{lodestone: {"last_played_utc", "last_kill_utc", "best_at_utc", "kills", "newest_report_start"}}."""
