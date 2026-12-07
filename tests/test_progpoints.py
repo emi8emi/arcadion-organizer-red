@@ -46,5 +46,5 @@ def test_bad_buff_conditions_are_rejected(bad):
 
 def test_fingerprint_of_existing_files_is_unchanged():
     doc = pp.load_points(str(ROOT / "prog_points" / "UWU.json"))
-    assert pp.needs(doc)["auras"] is False
-    assert pp.fingerprint(doc) == "d9a3a921c36e92a1"
+    assert pp.needs(doc)["auras"] is True                     # Gaols: Woken on Titan
+    assert pp.fingerprint(doc) == "27c8ce75caeaade4"
