@@ -94,6 +94,7 @@ class RaidBot(discord.Client):
         self.reminder_loop.start()
         self.prog_loop.start()
         self._lyrics_task = self.loop.create_task(self._register_lyrics())   # keep a reference: tasks are weakly held
+        self._panel_task = self.loop.create_task(self._refresh_panels())
 
     async def _register_lyrics(self):
         """Refill luneby's cache with every server's lyrics source (in the background: it may take a while)."""
@@ -104,6 +105,17 @@ class RaidBot(discord.Client):
                 log.info("lyrics ready for %d server(s)", n)
         except Exception:
             log.exception("registering the lyrics sources failed")
+
+    async def _refresh_panels(self):
+        """Posted player panels get the current text and buttons (once the bot can reach Discord)."""
+        from .panel import refresh_panels
+        await self.wait_until_ready()
+        try:
+            n = await refresh_panels(self.ctx)
+            if n:
+                log.info("updated %d player panel(s)", n)
+        except Exception:
+            log.exception("updating the player panels failed")
 
     async def close(self):
         if self.ctx.lyrics is not None:

@@ -20,17 +20,27 @@ PANEL_TEXT = ("**Raid signup panel**\n"
               "- **Availability**: pick your days, times and roles for the open run.\n"
               "- **Add character**: start adding a character; you get a code to put in your Lodestone profile.\n"
               "- **Verify character**: after saving the code, press this to finish adding it.\n"
-              "- **Remove character** and **My characters**: manage your list.")
+              "- **Remove character** and **My characters**: manage your list.\n"
+              "- **Timezone**: the times you see show in your timezone.")
 
 # action -> (label, style); the order is the button order
 BUTTONS = {"avail": ("Availability", discord.ButtonStyle.primary),
            "add": ("Add character", discord.ButtonStyle.secondary),
            "verify": ("Verify character", discord.ButtonStyle.secondary),
            "remove": ("Remove character", discord.ButtonStyle.secondary),
-           "list": ("My characters", discord.ButtonStyle.secondary)}
+           "list": ("My characters", discord.ButtonStyle.secondary),
+           "tz": ("🕒 Timezone", discord.ButtonStyle.secondary)}
+
+# Common timezones for the Timezone button (a dropdown holds 25); anything else is typed in with "Other…".
+COMMON_TZ = ["Pacific/Honolulu", "America/Anchorage", "America/Los_Angeles", "America/Denver", "America/Chicago",
+             "America/New_York", "America/Halifax", "America/Sao_Paulo", "Europe/London", "Europe/Paris",
+             "Europe/Helsinki", "Europe/Moscow", "Asia/Dubai", "Asia/Kolkata", "Asia/Bangkok", "Asia/Singapore",
+             "Asia/Tokyo", "Australia/Perth", "Australia/Brisbane", "Australia/Adelaide", "Australia/Sydney",
+             "Pacific/Auckland"]
 
 
-class PanelButton(discord.ui.DynamicItem[discord.ui.Button], template=r"panel:(?P<action>avail|add|verify|remove|list)"):
+class PanelButton(discord.ui.DynamicItem[discord.ui.Button],
+                  template=r"panel:(?P<action>avail|add|verify|remove|list|tz)"):
     def __init__(self, action):
         label, style = BUTTONS[action]
         super().__init__(discord.ui.Button(label=label, style=style, custom_id=f"panel:{action}"))
@@ -81,6 +91,81 @@ class RemoveCharacterView(discord.ui.View):
         await chh.character_remove(self.ctx, interaction, int(self.select.values[0]))
 
 
+def timezone_text(ctx, interaction):
+    from .services import user_tz
+    player = ctx.db.get_player(str(interaction.user.id))
+    tz = user_tz(ctx, interaction.user.id, interaction.guild_id)
+    whose = "your own" if player is not None and player["tz"] else "the server's default"
+    return f"🕒 Times show in **{tz}** ({whose}). Pick yours below, or **Other…** to type one like America/Bogota."
+
+
+class TimezoneView(discord.ui.View):
+    """Ephemeral: common timezones with their time right now, the server's default, or Other… (a form)."""
+
+    def __init__(self, ctx, user_id, guild_id):
+        super().__init__(timeout=300)
+        from zoneinfo import ZoneInfo
+        self.ctx, self.guild_id = ctx, guild_id
+        player = ctx.db.get_player(str(user_id))
+        mine = player["tz"] if player is not None else None
+        now = ctx.now()
+        options = [discord.SelectOption(label=f"{tz} · now {now.astimezone(ZoneInfo(tz)):%H:%M}"[:100], value=tz,
+                                        default=(tz == mine)) for tz in COMMON_TZ]
+        options.append(discord.SelectOption(label="Use the server's default", value="-",
+                                            default=bool(player) and not mine))
+        options.append(discord.SelectOption(label="Other… (type a timezone)", value="other"))
+        self.select = discord.ui.Select(placeholder="Your timezone", options=options[:25])
+        self.select.callback = self.chosen
+        self.add_item(self.select)
+
+    async def chosen(self, interaction):
+        value = self.select.values[0]
+        if value == "other":
+            return await interaction.response.send_modal(TimezoneModal(self.ctx))
+        await save_timezone(self.ctx, interaction, None if value == "-" else value)
+
+
+class TimezoneModal(discord.ui.Modal):
+    def __init__(self, ctx):
+        super().__init__(title="Your timezone")
+        self.ctx = ctx
+        self.name = discord.ui.TextInput(label="Timezone", placeholder="America/Bogota", max_length=40)
+        self.add_item(self.name)
+
+    async def on_submit(self, interaction):
+        from .services import valid_timezone
+        tz = (self.name.value or "").strip()
+        if not valid_timezone(tz):
+            return await handlers.say(interaction, f"'{tz}' is not a timezone name. Use Region/City, like "
+                                                   "America/Bogota or Europe/Madrid (/availability timezone: "
+                                                   "can search the list).")
+        await save_timezone(self.ctx, interaction, tz)
+
+
+async def save_timezone(ctx, interaction, tz):
+    from .services import user_tz
+    ctx.db.set_player_tz(interaction.user.id, tz)
+    now = user_tz(ctx, interaction.user.id, interaction.guild_id)
+    text = (f"🕒 Saved: times show in **{now}** now." if tz else
+            f"🕒 Done: you follow the server's default, **{now}**.")
+    await handlers.say(interaction, text)
+
+
+async def refresh_panels(ctx):
+    """At start-up: give every posted panel the current text and buttons (a new button doesn't appear on an old
+    message by itself). Returns how many were updated; a missing message or channel is skipped."""
+    done = 0
+    for row in ctx.db.conn.execute("SELECT guild_id FROM guild_settings WHERE user_panel_message_id IS NOT NULL"):
+        try:
+            message = await _old_message(ctx, row["guild_id"])
+            if message is not None:
+                await message.edit(content=PANEL_TEXT, view=PanelView())
+                done += 1
+        except Exception:
+            log.warning("could not update the panel of server %s", row["guild_id"], exc_info=True)
+    return done
+
+
 async def press(ctx, interaction, action):
     """What each panel button does."""
     if action == "avail":
@@ -91,6 +176,9 @@ async def press(ctx, interaction, action):
         return await chh.character_verify(ctx, interaction)
     if action == "list":
         return await chh.character_list(ctx, interaction)
+    if action == "tz":
+        return await interaction.response.send_message(timezone_text(ctx, interaction), ephemeral=True,
+                                                       view=TimezoneView(ctx, interaction.user.id, interaction.guild_id))
     if action == "remove":
         rows = chh.character_choices(ctx, interaction.user.id)
         if not rows:

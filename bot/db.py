@@ -345,6 +345,14 @@ class DB:
                 self.conn.execute("UPDATE players SET tz = ? WHERE discord_id = ?", (tz, did))
         return self.get_player(did)
 
+    def set_player_tz(self, discord_id, tz):
+        """The player's own timezone (players.tz), or None to follow the server's default again."""
+        did = str(discord_id)
+        with self.conn:
+            self.conn.execute("INSERT INTO players (discord_id, display_name) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                              (did, did))
+            self.conn.execute("UPDATE players SET tz = ? WHERE discord_id = ?", (tz, did))
+
     # ------------------------------------------------------------ availability
 
     def players_by_ids(self, discord_ids):
