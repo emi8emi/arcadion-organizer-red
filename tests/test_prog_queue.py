@@ -361,3 +361,103 @@ def test_a_late_real_end_searches_every_member_again_up_to_it(ctx, make_run, clo
     want = iso(clock["now"] + timedelta(minutes=ctx.cfg.get("prog_window_margin_minutes", 30)))
     assert len(queued) == 8 and {r["window_end_utc"] for r in queued} == {want}
     assert len({r["character_id"] for r in queued}) == 8                # one per member, none twice
+
+
+def ran_once(ctx, clock, pulls, pa, reached):
+    """The party ended automatically; every member's lookup ran and found pulls up to `reached` 20 min in."""
+    inside = ms(parse_iso(ctx.db.party(pa)["start_utc"]) + timedelta(minutes=20))
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(inside, UP_TO(reached))]
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    later(ctx, clock, 16)
+    run_async(prog_queue.run_jobs(ctx))
+    assert ctx.db.party_fflogs(pa)["reached_idx"] == reached
+
+
+def later(ctx, clock, minutes):
+    clock["now"] = clock["now"] + timedelta(minutes=minutes)
+    ctx.now = lambda: clock["now"]
+
+
+def test_the_search_after_a_real_end_finishes_even_when_its_lookups_run_in_different_minutes(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ran_once(ctx, clock, pulls, pa, 3)
+    late = ms(clock["now"] - timedelta(minutes=5))                    # they kept going after the automatic end
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = pulls[f"Char {i}"] + [(late, UP_TO(6))]
+    ctx.db.set_party_finished(pa, clock["now"], 150)
+    prog_queue.party_finished(ctx, pa)
+    later(ctx, clock, 16)
+    jobs = ctx.db.due_prog_jobs("party_end", ctx.now(), 8)
+    assert len(jobs) == 8
+    run_async(prog_queue.run_job(ctx, jobs[0]))                       # one minute runs only the first lookup
+    assert len(ctx.db.queued_prog_jobs_of_party(pa)) == 7             # the others are not given up on
+    run_async(prog_queue.run_jobs(ctx))
+    assert ctx.db.party_fflogs(pa)["reached_idx"] == 6
+
+
+def test_a_lookup_given_up_on_is_not_run(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    job = ctx.db.due_prog_jobs("party_end", ctx.now() + timedelta(hours=1), 1)[0]
+    ctx.db.finish_prog_job(job["id"], "no_logs", ctx.now())
+    calls = ctx.fflogs.calls
+    run_async(prog_queue.run_job(ctx, job))                           # a stale row from the same minute
+    assert ctx.fflogs.calls == calls and ctx.db.prog_job(job["id"])["status"] == "no_logs"
+
+
+def test_a_quick_real_end_delays_the_waiting_lookups(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)                             # due 15 minutes after the automatic end
+    later(ctx, clock, 14)
+    ctx.db.set_party_finished(pa, clock["now"], 150)
+    prog_queue.party_finished(ctx, pa)
+    want = iso(clock["now"] + timedelta(minutes=ctx.cfg.get("prog_party_delay_minutes", 15)))
+    assert {j["due_utc"] for j in ctx.db.conn.execute("SELECT due_utc FROM prog_jobs WHERE party_id = ?", (pa,))} == {want}
+
+
+def test_a_late_we_started_still_searches_from_the_slot_start(ctx, make_run, clock):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    slot_start = parse_iso(ctx.db.party(pa)["start_utc"])
+    ctx.db.set_party_started(pa, slot_start + timedelta(minutes=60))  # pressed an hour in
+    lo, _ = prog_queue.party_window(ctx, ctx.db.party(pa))
+    assert lo == slot_start - timedelta(minutes=ctx.cfg.get("prog_window_margin_minutes", 30))
+
+
+def test_back_to_back_parties_with_a_shared_player_do_not_share_their_margins(ctx, make_run, clock):
+    run, pa, pb = setup_party(ctx, make_run, clock)                  # pa at 17:00 Eastern, pb at 20:00
+    ctx.db.conn.execute("UPDATE party_members SET discord_id = '1' WHERE party_id = ? AND discord_id = '9'", (pb,))
+    ctx.db.conn.commit()
+    sa, sb = (parse_iso(ctx.db.party(p)["start_utc"]) for p in (pa, pb))
+    ctx.db.set_party_started(pa, sa + timedelta(minutes=100))        # ends automatically at sb + 10
+    ctx.db.set_party_started(pb, sb + timedelta(minutes=20))
+    a_end = sb + timedelta(minutes=10)
+    assert ctx.db.end_party(pa, a_end, "auto", 90)
+    assert prog_queue.party_window(ctx, ctx.db.party(pa))[1] == sb + timedelta(minutes=20)   # up to B's start
+    assert prog_queue.party_window(ctx, ctx.db.party(pb))[0] == a_end                       # from A's end
+
+
+def test_undo_drops_the_partys_lookups_and_result(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ran_once(ctx, clock, pulls, pa, 3)
+    ctx.db.conn.execute("UPDATE prog_jobs SET status = 'queued' WHERE id = (SELECT MIN(id) FROM prog_jobs)")
+    ctx.db.conn.commit()                                              # one still waiting for a retry
+    assert ctx.db.undo_end_party(pa, ctx.now(), 500)
+    assert ctx.db.queued_prog_jobs_of_party(pa) == [] and ctx.db.party_fflogs(pa) is None
+
+
+def test_organizers_get_the_logs_and_the_thread(ctx, make_run, clock, pulls, monkeypatch):
+    told = []
+
+    async def tell(ctx_, guild_id, text):
+        told.append(text)
+    monkeypatch.setattr(prog_queue, "tell_organizers", tell)
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ctx.db.conn.execute("UPDATE parties SET thread_id = '4242' WHERE id = ?", (pa,))
+    ctx.db.conn.commit()
+    ran_once(ctx, clock, pulls, pa, 3)
+    assert len(told) == 1
+    assert "<https://www.fflogs.com/reports/R>" in told[0]                     # the fake's report code and "<#4242>" in told[0] and run["name"] in told[0]

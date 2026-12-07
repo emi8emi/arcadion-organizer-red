@@ -82,10 +82,19 @@ the database for pair-compatibility work later, but nobody is asked for them and
   * **`/debug apilist <name> <world> [sizes]`** (organizers): measures what listing the newest N reports (default 30, 60
     and 90) costs when every report carries its pulls of the fight (`fights(encounterID)` with `kill`, `lastPhase`,
     `fightPercentage`), and shows how many reports had pulls, the top phase and whether the fight was cleared. Stores nothing.
-  * **Party ended** (button or end of the slot): each member's character is looked up `prog_party_delay_minutes` (15) later,
-    reading only pulls inside the slot window (± `prog_window_margin_minutes`). No pulls yet: retried after 2 h and 12 h.
-    The party's **furthest checkpoint** is the highest one at least two members reached in the window; once two members
-    have logs the others are not waited for. It is shown on the dashboard party page next to the players' answers, with
+  * **Party ended** (button, or the automatic end): each member's character is looked up `prog_party_delay_minutes` (15)
+    later, reading only pulls inside the party's window: from the earlier of the slot's start and **🎮 We started** to
+    the real end (**🏁 We actually finished**, else the end), ± `prog_window_margin_minutes` (30). A margin stops at a
+    party with a player in common right before or after (its end, its 🎮 or slot start), so back-to-back parties don't
+    take each other's pulls; the party's own time is never cut. No pulls yet: retried after 2 h and 12 h.
+    The party's **furthest checkpoint** is the highest one at least two members reached in the window. Every member's
+    first lookup is waited for; once two members have logs, the ones being retried are given up on.
+  * **🏁 We actually finished** after the lookups: waiting lookups get the wider window and run 15 minutes after the press
+    (so the last pulls are uploaded); members already looked up are looked up again. Pressed once per party.
+  * **Organizers' channel:** each time a party's result is stored with logs, the bot posts how far it got, how many
+    members had logs, up to 5 report links and the party's thread.
+  * **Undo** of an ended party drops its waiting lookups and its result; the next end looks everyone up again. An
+    automatic end can't be undone (it would end again at once): 🏁 is the way to record a later end. It is shown on the dashboard party page next to the players' answers, with
     "⚠ players said more than FFLogs shows" when they overshoot (the misuse signal), and in `/feedback prog`.
   * FFLogs failing keeps the job queued and retried 10 minutes later; the outage notice above tells the organizers.
 * **Storage (migration 0014):** `party_holdbacks` (one row per reporter, player and reason; kept when the party is

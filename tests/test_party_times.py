@@ -82,7 +82,7 @@ def test_we_actually_finished_records_the_real_end_once(ctx, make_run, clock):
     assert minutes == {130}                                                 # real start to real end
     assert f"pfinish:{pid}" not in buttons(thread)
     assert "already" in finish(ctx, pid).text
-    assert party_window(ctx, p) == (START - timedelta(minutes=10), START + timedelta(minutes=180))
+    assert party_window(ctx, p) == (START - timedelta(minutes=30), START + timedelta(minutes=180))   # slot start: 🎮 was late
 
 
 def test_we_actually_finished_needs_an_automatic_end_within_the_hour(ctx, make_run, clock):
@@ -141,3 +141,13 @@ def test_an_old_slot_thread_waits_for_a_late_start(ctx, make_run, clock):
     assert run_async(cleanup_threads(ctx)) == 0
     clock["now"] = START + timedelta(days=2, minutes=121)
     assert run_async(cleanup_threads(ctx)) == 1
+
+
+def test_an_automatic_end_cannot_be_undone_since_it_would_end_again(ctx, make_run, clock):
+    from test_party_actions import press
+    run, pid, thread, chan = approved(ctx, make_run)
+    clock["now"] = START + timedelta(minutes=95)
+    run_async(parties.auto_end_parties(ctx))
+    org = press(ctx, pid, organizer(user_id=500))
+    assert "Undo it?" not in org.text and "🏁 We actually finished" in org.text
+    assert not org.response.sent[0].get("view")

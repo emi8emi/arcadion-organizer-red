@@ -1125,7 +1125,8 @@ class DB:
                               (iso(due), (error or "")[:300] or None, job_id))
 
     def queued_prog_jobs_of_party(self, party_id):
-        return self.conn.execute("SELECT id FROM prog_jobs WHERE party_id = ? AND status = 'queued'", (party_id,)).fetchall()
+        return self.conn.execute("SELECT id, attempts FROM prog_jobs WHERE party_id = ? AND status = 'queued'",
+                                 (party_id,)).fetchall()
 
     def fflogs_state_of_players(self, fight_id, discord_ids):
         """{discord_id: {"idx": highest prog map checkpoint of this fight or None, "scanned": any finished scan}}
@@ -1525,6 +1526,10 @@ class DB:
             self.conn.execute(
                 "UPDATE parties SET status = 'confirmed', ended_utc = NULL, ended_by = NULL, rating_posted_utc = NULL, "
                 "finished_utc = NULL, scheduled_end_utc = NULL WHERE id = ?", (party_id,))
+            self.conn.execute(                                   # its FFLogs lookups start over at the next end
+                "UPDATE prog_jobs SET status = 'failed', finished_utc = ?, last_error = 'party reopened' "
+                "WHERE party_id = ? AND status = 'queued'", (iso(now), party_id))
+            self.conn.execute("DELETE FROM party_fflogs WHERE party_id = ?", (party_id,))
             self.conn.execute(
                 "DELETE FROM play_log WHERE slot_id = ? AND discord_id IN "
                 "(SELECT discord_id FROM party_members WHERE party_id = ?)", (party["slot_id"], party_id))
@@ -1559,12 +1564,23 @@ class DB:
                 [(minutes, party["slot_id"], m["discord_id"]) for m in self.party_members(party_id)])
         return True
 
-    def widen_party_jobs(self, party_id, start, end):
-        """Queued FFLogs lookups of a party search this window instead. Returns how many were changed."""
+    def widen_party_jobs(self, party_id, start, end, due):
+        """Queued FFLogs lookups of a party search this window instead, and run no earlier than `due` (logs need time
+        to be uploaded after the real end). Returns how many were changed."""
         with self.conn:
             return self.conn.execute(
-                "UPDATE prog_jobs SET window_start_utc = ?, window_end_utc = ? WHERE party_id = ? AND status = 'queued'",
-                (iso(start), iso(end), party_id)).rowcount
+                "UPDATE prog_jobs SET window_start_utc = ?, window_end_utc = ?, "
+                "due_utc = CASE WHEN due_utc < ? THEN ? ELSE due_utc END WHERE party_id = ? AND status = 'queued'",
+                (iso(start), iso(end), iso(due), iso(due), party_id)).rowcount
+
+    def parties_sharing_members(self, party_id, since, until):
+        """Other approved parties (joined with their slot) with a player in common, whose slot starts in [since, until]."""
+        return self.conn.execute(
+            """SELECT DISTINCT p.*, s.start_utc, s.minutes, s.actual_minutes FROM parties p
+               JOIN slots s ON s.id = p.slot_id JOIN party_members m ON m.party_id = p.id
+               WHERE p.id <> ? AND p.status IN ('confirmed', 'done') AND s.start_utc BETWEEN ? AND ?
+                 AND m.discord_id IN (SELECT discord_id FROM party_members WHERE party_id = ?)""",
+            (party_id, iso(since), iso(until), party_id)).fetchall()
 
     def standby_pool(self, slot_id):
         """Players who could fill in for a slot: ticked it (or were put back on standby) and sit in no approved party then."""

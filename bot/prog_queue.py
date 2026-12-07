@@ -89,14 +89,34 @@ def backfill(ctx):
     return sum(1 for c in chars.values() if ctx.db.enqueue_prog_job(c["id"], "register", ctx.now(), ctx.now()))
 
 
+def _real_start(party):
+    return parse_iso(party["started_utc"] or party["start_utc"])
+
+
+def _real_end(party):
+    done = party["finished_utc"] or party["ended_utc"]
+    return parse_iso(done) if done else party_end(party)
+
+
 def party_window(ctx, party):
-    """Where FFLogs is searched for a party's logs: from when it really started ("We started", else the slot's start)
-    to when it really ended ("We actually finished", else its end), plus a margin on both sides."""
+    """Where FFLogs is searched for a party's logs.
+
+    From the earlier of the slot's start and "We started" (a late press must not lose the first pulls) to when it
+    really ended ("We actually finished", else its end), plus a margin on both sides. The margins stop at a
+    neighbouring party with a player in common (its end before, its start after), so back-to-back parties don't take
+    each other's pulls; the party's own time is never cut."""
     margin = timedelta(minutes=ctx.cfg.get("prog_window_margin_minutes", 30))
-    start = parse_iso(party["started_utc"] or party["start_utc"])
-    end = parse_iso(party["finished_utc"] or party["ended_utc"]) if (party["finished_utc"] or party["ended_utc"]) \
-        else party_end(party)
-    return start - margin, end + margin
+    slot_start = parse_iso(party["start_utc"])
+    start = min(slot_start, _real_start(party))
+    end = _real_end(party)
+    lo, hi = start - margin, end + margin
+    for other in ctx.db.parties_sharing_members(party["id"], slot_start - timedelta(hours=12),
+                                                slot_start + timedelta(hours=12)):
+        if parse_iso(other["start_utc"]) < slot_start:
+            lo = max(lo, min(_real_end(other), _real_start(party)))
+        else:
+            hi = min(hi, max(_real_start(other), end))
+    return lo, hi
 
 
 def party_finished(ctx, party_id):
@@ -104,7 +124,8 @@ def party_finished(ctx, party_id):
     if not enabled(ctx):
         return 0
     party = ctx.db.party(party_id)
-    widened = ctx.db.widen_party_jobs(party_id, *party_window(ctx, party))
+    due = ctx.now() + timedelta(minutes=ctx.cfg.get("prog_party_delay_minutes", 15))
+    widened = ctx.db.widen_party_jobs(party_id, *party_window(ctx, party), due)
     queued = _queue_members(ctx, party)                  # members whose lookup already ran (waiting ones are skipped)
     if not widened and not queued:
         finalize_party(ctx, party_id)
@@ -161,6 +182,9 @@ async def run_jobs(ctx):
 
 async def run_job(ctx, job):
     """Do one job. Returns False when FFLogs failed (the job is delayed and the tick should stop)."""
+    job = ctx.db.prog_job(job["id"])                   # fresh: given up on, or its window widened, since it was listed
+    if job is None or job["status"] != "queued":
+        return True
     char = ctx.db.conn.execute("SELECT * FROM characters WHERE id = ?", (job["character_id"],)).fetchone()
     if char is None:
         ctx.db.finish_prog_job(job["id"], "failed", ctx.now(), "character removed")
@@ -180,7 +204,9 @@ async def run_job(ctx, job):
         log.exception("FFLogs job %s failed", job["id"])
         ctx.db.finish_prog_job(job["id"], "failed", ctx.now(), f"{type(e).__name__}: {e}")
     if job["party_id"]:
-        finalize_party(ctx, job["party_id"])
+        row = finalize_party(ctx, job["party_id"])
+        if row is not None and row["status"] == "checked":
+            await tell_logs(ctx, job["party_id"])
     return True
 
 
@@ -239,11 +265,56 @@ def finalize_party(ctx, party_id):
         reached = [i for p in _window_pulls(state, start, end).values() for i in p["reached"]] if state else []
         if reached:
             best.append(max(reached))
+    if any(job["attempts"] == 0 for job in waiting):  # a first lookup (or one after a real end) is still to run
+        return None
     if waiting and len(best) < 2:
         return None
-    for job in waiting:                                # two members have logs: the rest are not worth waiting for
+    for job in waiting:                                # two members have logs: the retries are not worth waiting for
         ctx.db.finish_prog_job(job["id"], "no_logs", ctx.now())
     need = min(2, len(best))
     idx = max((i for i in set(best) if sum(1 for b in best if b >= i) >= need), default=None)
     ctx.db.set_party_fflogs(party_id, "checked" if best else "no_logs", idx, len(best), len(members), ctx.now())
     return ctx.db.party_fflogs(party_id)
+
+
+# ---------------------------------------------------------------- telling the organizers
+
+async def tell_organizers(ctx, guild_id, text):
+    from .retries import _tell
+    await _tell(ctx, guild_id, text)
+
+
+def _report_codes(ctx, party_id):
+    """The FFLogs reports with the party's pulls (inside its window), most pulls first."""
+    party = ctx.db.party(party_id)
+    fight = ctx.db.fight(ctx.db.run(party["run_id"])["fight_id"])
+    try:
+        doc = progscore.load_doc(ctx.cfg, fight)
+    except progscore.ProgPointError:
+        return []
+    start, end = party_window(ctx, party)
+    counts = {}
+    for char in ctx.db.party_member_characters(party_id).values():
+        state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"]) if char else None
+        for key in (_window_pulls(state, start, end) if state else {}):
+            code = key.split("#")[0]
+            counts[code] = counts.get(code, 0) + 1
+    return sorted(counts, key=lambda c: -counts[c])
+
+
+async def tell_logs(ctx, party_id):
+    """Tell the organizers' channel what FFLogs found for a party: how far it got, its log links and its thread."""
+    from .services import day_label
+    party, row = ctx.db.party(party_id), ctx.db.party_fflogs(party_id)
+    run = ctx.db.run(party["run_id"])
+    points = {c["idx"]: c["name"] for c in ctx.db.checkpoints(run["fight_id"])}
+    reached = points.get(row["reached_idx"], f"checkpoint {row['reached_idx']}")
+    codes = _report_codes(ctx, party_id)
+    links = " · ".join(f"<https://www.fflogs.com/reports/{c}>" for c in codes[:5]) or "none found"
+    thread = party["thread_id"] or party["slot_thread_id"]
+    again = " (searched again after 🏁 We actually finished)" if party["finished_utc"] else ""
+    text = (f"📜 FFLogs for **{run['name']}** party {party['party_index'] + 1}, {day_label(party['slot_key'][:10])} "
+            f"{party['slot_key'][11:16]} ET{again}: reached **{reached}** ({row['members_checked']}/"
+            f"{row['members_total']} members with logs).\nLogs: {links}"
+            + (f"\nThread: <#{thread}>" if thread else ""))
+    await tell_organizers(ctx, run["guild_id"], text[:1990])

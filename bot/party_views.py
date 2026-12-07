@@ -249,6 +249,10 @@ async def press_end(ctx, interaction, party_id):
     start = parse_iso(party["start_utc"])
     if party["ended_utc"]:
         when = discord.utils.format_dt(parse_iso(party["ended_utc"]), "t")
+        if organizer and party["ended_by"] == "auto" and expected_end(party) <= ctx.now():
+            return await _reply(interaction, f"This party ended automatically at {when}, when its time ran out, so "
+                                             "undoing it would only end it again. If it was still going, a member "
+                                             "can press **🏁 We actually finished** (within an hour of the end).")
         if organizer:
             view = UndoEndView(ctx, party_id, me)
             return await _reply(interaction, f"This party was marked ended at {when}. Undo it? Play time is removed "

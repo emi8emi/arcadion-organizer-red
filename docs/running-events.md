@@ -114,7 +114,9 @@ Parties approved before per-party threads existed keep their shared slot thread.
 
 * **Party ended** (any member, or an organizer): refused before the slot starts, asks for confirmation, then marks
   the party done, logs the minutes played for burnout tracking and posts the rating button. An organizer can end it
-  for everyone or undo an ended party. When a party's time runs out, the minute loop ends it automatically.
+  for everyone or undo an ended party (not an automatic end: it would end again at once; 🏁 records a later end).
+  When a party's time runs out, the minute loop ends it automatically. FFLogs results go to the organizers' channel
+  with the log links and the thread (see `feedback-and-scoring.md`).
 * **🎮 We started** (any member, or an organizer; once): press when the lockout really starts, from 30 minutes before
   the slot until its end. The party then ends automatically the slot's length after that moment, even past the
   slot's scheduled end; ratings and thread cleanup follow that end. The thread is told when it will end.
