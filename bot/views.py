@@ -9,7 +9,7 @@ from .db import parse_iso, split_roles
 from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, submit_holdbacks, submit_nobody,
                     time_reason, run_cleanup_days)
 from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
-                       profile_text, signup_open, snapshot_note, tick_lines, validate_limits)
+                       profile_text, signup_open, snapshot_note, tick_lines, tz_label, user_tz, validate_limits)
 
 
 NO_ROLES_WARNING = ("⚠ **No roles selected yet.** Press **Roles** and pick every role you can play. "
@@ -17,6 +17,15 @@ NO_ROLES_WARNING = ("⚠ **No roles selected yet.** Press **Roles** and pick eve
 
 
 log = logging.getLogger("raidbot")
+
+
+def slot_option_label(start, ny_day, tz_name):
+    """A slot as a person reads it in a dropdown (no Discord timestamps there): '22:00 GMT', or 'Tue 09:00 AEDT'
+    when it falls on another calendar day than its New York day. New York times read 'ET'."""
+    from zoneinfo import ZoneInfo
+    local = start.astimezone(ZoneInfo(tz_name))
+    day = local.strftime("%a ") if local.date().isoformat() != ny_day else ""
+    return f"{day}{local:%H:%M} {tz_label(tz_name, start)}"
 
 
 class AvailabilityView(discord.ui.View):
@@ -76,16 +85,16 @@ class AvailabilityView(discord.ui.View):
             discord.SelectOption(label=day_label(d), value=d, description=self._day_description(run, rows[d], per_day[d]),
                                  default=(d == self.day))
             for d in self.days[:25]]
-        tz_name = self.ctx.cfg["timezone"]
+        tz_name = self._tz()
         day_slots = [s for s in self.slots if s["slot_key"][:10] == self.day][:25]
         self.slot_select.options = [
-            discord.SelectOption(
-                label=parse_iso(s["start_utc"]).astimezone(self._zone()).strftime("%H:%M %Z"),
-                value=s["slot_key"], default=(s["slot_key"] in ticked)) for s in day_slots]
+            discord.SelectOption(label=slot_option_label(parse_iso(s["start_utc"]), self.day, tz_name),
+                                 value=s["slot_key"], default=(s["slot_key"] in ticked)) for s in day_slots]
         self.slot_select.max_values = max(1, len(day_slots))
         day_open = day_accepts_signups(self.ctx, run, rows[self.day])
         self.slot_select.disabled = not day_open                  # a closed day keeps its ticks, read-only
-        self.slot_select.placeholder = (f"Slots: {day_label(self.day)} ({tz_name})" if day_open
+        self.slot_select.placeholder = (f"Slots: {day_label(self.day)} (New York day), times in {tz_name}"[:150]
+                                        if day_open
                                         else f"{day_label(self.day)} (locked)")
         if not self.simple:
             self._sync_character(day_open)
@@ -119,13 +128,17 @@ class AvailabilityView(discord.ui.View):
         """Plain text for the day dropdown (Discord timestamps do not render inside dropdowns)."""
         state = day_state(self.ctx, run, day_row)
         if state == "open":
-            local = cutoff_of(day_row).astimezone(self._zone()).strftime("%a %H:%M %Z")
+            cut = cutoff_of(day_row)
+            local = cut.astimezone(self._zone()).strftime("%a %H:%M ") + tz_label(self._tz(), cut)
             return f"{n_ticked} ticked · closes {local}"[:100]
         return f"{n_ticked} ticked · {state}"
 
+    def _tz(self):
+        return user_tz(self.ctx, self.user_id, self.run["guild_id"])
+
     def _zone(self):
         from zoneinfo import ZoneInfo
-        return ZoneInfo(self.ctx.cfg["timezone"])
+        return ZoneInfo(self._tz())
 
     def render(self, limit=1990):
         run = self.run

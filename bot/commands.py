@@ -12,7 +12,7 @@ from .config import ROLES, role_label
 
 # 1. Cache the sorted list of timezones globally at startup 
 # This avoids scanning 600 timezones on every single keystroke
-ALL_TIMEZONES = sorted(list(available_timezones()))
+ALL_TIMEZONES = sorted(tz for tz in available_timezones() if tz == "UTC" or "/" in tz)   # no legacy names like EST
 
 # 2. Define the autocomplete callback function
 async def timezone_autocomplete(
@@ -329,8 +329,8 @@ def register(tree, ctx):
         await handlers.rate(ctx, interaction)
 
     @tree.command(name="availability", description="Sign up: your roles, prog and the slots you can play")
-    # no autocomplete for this, since i'm not sure if it's spammable
-    @app_commands.describe(timezone="Optional, like America/Chicago (slot times already show in your local time)")
+    @app_commands.describe(timezone="Your timezone, like Europe/London: slot times show in it from now on")
+    @app_commands.autocomplete(timezone=timezone_autocomplete)    # filters a fixed list in memory: no API calls
     @app_commands.guild_only()
     async def availability(interaction: discord.Interaction, timezone: Optional[str] = None):
         await handlers.availability(ctx, interaction, timezone)

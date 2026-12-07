@@ -21,7 +21,8 @@ from .config import ROOT, role_label
 from .db import DraftConflict, DuplicateRun, parse_iso
 from .grid import parse_date, parse_local_datetime
 from .services import (find_channel, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
-                       profile_text, server_setting, signup_open, tick_lines, valid_timezone, validate_limits)
+                       profile_text, server_setting, signup_open, tick_lines, user_tz, valid_timezone,
+                       validate_limits)
 from .snapshots import ensure_snapshot
 from .solver_io import DraftError, build_signups, fingerprint, import_draft, is_note
 from .posting import post_day_parties
@@ -271,8 +272,11 @@ async def choose_run(ctx, interaction, proceed):
 
 
 async def availability(ctx, interaction, timezone=None):
-    if timezone is not None and not valid_timezone(timezone):
-        return await say(interaction, f"'{timezone}' is not a timezone name like America/Chicago.")
+    if timezone is not None:
+        timezone = timezone.strip()
+        if not valid_timezone(timezone):
+            return await say(interaction, f"'{timezone}' is not a timezone name. Pick one from the list, like "
+                                          "Europe/London or America/Chicago.")
 
     async def proceed(it, run):
         ok, why = signup_open(ctx, run)
@@ -281,6 +285,13 @@ async def availability(ctx, interaction, timezone=None):
         ctx.db.upsert_player(it.user.id, it.user.display_name, tz=timezone, now=ctx.now())
         view = AvailabilityView(ctx, run, it.user.id, it.user.display_name)
         await it.response.send_message(view.render(), view=view, ephemeral=True)
+        player = ctx.db.get_player(str(it.user.id))
+        tz = user_tz(ctx, it.user.id, it.guild_id)
+        if timezone:
+            await it.followup.send(f"🕒 Saved: slot times show in {tz} now.", ephemeral=True)
+        elif not player["tz"]:
+            await it.followup.send(f"🕒 Slot times show in {tz}. Not yours? Run /availability again with "
+                                   "`timezone:` (start typing your city).", ephemeral=True)
     await choose_run(ctx, interaction, proceed)
 
 
