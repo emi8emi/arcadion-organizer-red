@@ -339,3 +339,25 @@ def test_feedback_prog_warns_while_a_check_is_queued(ctx, scans, clock):
     assert "queued" not in text()
     ctx.db.enqueue_prog_job(char_named(ctx, "Ann Tank")["id"], "party_end", ctx.now(), ctx.now(), fight_id=fight["id"])
     assert "(party that ended" in text()
+
+
+def test_a_late_real_end_searches_every_member_again_up_to_it(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    inside = ms(parse_iso(ctx.db.party(pa)["start_utc"]) + timedelta(minutes=20))
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(inside, UP_TO(5))]
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    clock["now"] = clock["now"] + timedelta(minutes=16)
+    ctx.now = lambda: clock["now"]
+    run_async(prog_queue.run_jobs(ctx))                                  # every lookup ran with the old window
+    assert ctx.db.conn.execute("SELECT COUNT(*) FROM prog_jobs WHERE status = 'queued'").fetchone()[0] == 0
+    ctx.db.conn.execute("UPDATE prog_jobs SET status = 'queued' WHERE id = (SELECT MIN(id) FROM prog_jobs)")
+    ctx.db.conn.commit()                                                 # ...except one, still waiting for a retry
+    ctx.db.set_party_finished(pa, clock["now"], 150)
+    prog_queue.party_finished(ctx, pa)
+    queued = ctx.db.conn.execute("SELECT character_id, window_end_utc FROM prog_jobs WHERE status = 'queued' "
+                                 "AND party_id = ?", (pa,)).fetchall()
+    want = iso(clock["now"] + timedelta(minutes=ctx.cfg.get("prog_window_margin_minutes", 30)))
+    assert len(queued) == 8 and {r["window_end_utc"] for r in queued} == {want}
+    assert len({r["character_id"] for r in queued}) == 8                # one per member, none twice

@@ -120,17 +120,23 @@ class PartyActionsView(discord.ui.View):
         self.add_item(PartyEditButton(party_id))
 
     @classmethod
-    def of(cls, party):
+    def of(cls, party, now=None):
         """The buttons a party has now: "We started" until it starts or ends, "We actually finished" after an
-        automatic end until it is pressed."""
+        automatic end until it is pressed or (when `now` is given) its hour is over."""
         keys = party.keys()
         col = lambda name: party[name] if name in keys else None              # noqa: E731
         return cls(party["id"], bool(col("help_requested_utc")),
                    can_start=not col("started_utc") and not col("ended_utc"),
-                   can_finish=col("ended_by") == "auto" and not col("finished_utc"))
+                   can_finish=col("ended_by") == "auto" and not col("finished_utc")
+                   and (now is None or finish_open(party, now)))
 
 
 FINISH_HOURS = 1        # "We actually finished" is refused this long after the automatic end
+
+
+def finish_open(party, now):
+    """Whether "We actually finished" can still be pressed: within FINISH_HOURS of the automatic end."""
+    return now - parse_iso(party["ended_utc"]) <= timedelta(hours=FINISH_HOURS)
 START_EARLY_MINUTES = 30
 
 
@@ -178,7 +184,7 @@ async def press_finish(ctx, interaction, party_id):
     if party["finished_utc"]:
         return await _reply(interaction, "The real end was already recorded at "
                                          f"{discord.utils.format_dt(parse_iso(party['finished_utc']), 't')}.")
-    if now - parse_iso(party["ended_utc"]) > timedelta(hours=FINISH_HOURS):
+    if not finish_open(party, now):
         return await _reply(interaction, "It's been more than an hour since the party ended automatically, so I can't "
                                          "record a later finish any more.")
     started = parse_iso(party["started_utc"] or party["start_utc"])
@@ -246,7 +252,7 @@ async def press_end(ctx, interaction, party_id):
         if organizer:
             view = UndoEndView(ctx, party_id, me)
             return await _reply(interaction, f"This party was marked ended at {when}. Undo it? Play time is removed "
-                                             "and it counts as running again until its slot ends.", view=view)
+                                             "and it counts as running again until its automatic end.", view=view)
         return await _reply(interaction, f"This party was already marked ended at {when}.")
     if ctx.now() < start:
         return await _reply(interaction, f"The slot has not started yet: it starts {discord.utils.format_dt(start, 'R')}.")

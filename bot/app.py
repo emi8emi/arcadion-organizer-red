@@ -91,7 +91,7 @@ class RaidBot(discord.Client):
                                ConfirmButton, CancelButton, PanelButton)           # the thread buttons keep working after a restart
         self.reminder_loop.start()
         self.prog_loop.start()
-        self.loop.create_task(self._register_lyrics())
+        self._lyrics_task = self.loop.create_task(self._register_lyrics())   # keep a reference: tasks are weakly held
 
     async def _register_lyrics(self):
         """Refill luneby's cache with every server's lyrics source (in the background: it may take a while)."""

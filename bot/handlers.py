@@ -793,6 +793,8 @@ async def settings_set(ctx, interaction, organizer_role=None, reminder_channel=N
     notes = []
     if lyrics is not None and lyrics.strip():
         notes += await _set_lyrics(ctx, interaction, lyrics.strip())
+    if lyrics is not None and not lyrics.strip():
+        notes.append("⚠ Announcement lyrics not saved: give a playlist URL (or use /settings clear to remove them).")
     if not given and (thread_cleanup_days is not None or lyrics is not None):
         return await say(interaction, "\n".join(["Saved.", *settings_lines(ctx, interaction.guild_id), *notes])[:1990])
     if not given:

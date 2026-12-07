@@ -48,7 +48,7 @@ async def cleanup_threads(ctx, run_id=None, day=None, ignore_age=False):
             if not wanted(s):
                 continue
             ends = [party_end({"start_utc": s["start_utc"], "minutes": s["minutes"], "actual_minutes": s["actual_minutes"],
-                               "ended_utc": p["ended_utc"]}) for p in db.approved_parties_of_slot(s["id"])]
+                               "ended_utc": p["ended_utc"], "started_utc": p["started_utc"]}) for p in db.approved_parties_of_slot(s["id"])]
             if max(ends, default=slot_end(s)) > cutoff:
                 continue
             result = await _delete(ctx, s["thread_id"], guild_id)

@@ -163,7 +163,7 @@ async def refresh_party_message(ctx, party_id):
             content=party_message(run, party, party, ctx.db.party_members(party_id), ctx.db.checkpoints(run["fight_id"]),
                                   ctx.db.party_member_characters(party_id)),
             allowed_mentions=NO_PING,
-            view=PartyActionsView.of(party))
+            view=PartyActionsView.of(party, ctx.now()))
     except Exception as e:
         log.exception("could not edit the message of party %s", party_id)
         text = f"I could not update the party message ({e})."
@@ -217,7 +217,9 @@ async def auto_end_parties(ctx):
     for party_id in ended:
         enqueue_party_end(ctx, party_id)
         await refresh_party_message(ctx, party_id)
-        await say_in_thread(ctx, party_id, TIME_UP)
+        from .party_views import finish_open
+        if finish_open(ctx.db.party(party_id), ctx.now()):     # not when the bot was down past the hour
+            await say_in_thread(ctx, party_id, TIME_UP)
     return ended
 
 

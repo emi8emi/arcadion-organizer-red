@@ -1523,8 +1523,8 @@ class DB:
             return False
         with self.conn:
             self.conn.execute(
-                "UPDATE parties SET status = 'confirmed', ended_utc = NULL, ended_by = NULL, rating_posted_utc = NULL "
-                "WHERE id = ?", (party_id,))
+                "UPDATE parties SET status = 'confirmed', ended_utc = NULL, ended_by = NULL, rating_posted_utc = NULL, "
+                "finished_utc = NULL, scheduled_end_utc = NULL WHERE id = ?", (party_id,))
             self.conn.execute(
                 "DELETE FROM play_log WHERE slot_id = ? AND discord_id IN "
                 "(SELECT discord_id FROM party_members WHERE party_id = ?)", (party["slot_id"], party_id))

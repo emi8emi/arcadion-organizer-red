@@ -21,6 +21,11 @@ RATE_PROMPT = ("This {what} has ended. Please share your feedback on the party's
                "strong parties for prog.")
 
 
+def _with_slot(slot, party):
+    """The party's columns over its slot's (start_utc, minutes), for expected_end on a bare parties row."""
+    return {**{k: slot[k] for k in slot.keys()}, **{k: party[k] for k in party.keys()}}
+
+
 def party_message(run, slot, party, members, checkpoints, characters=None):
     """The announcement for one party: when it is and its target (two lines, plus an ended line). The member list is
     deliberately not repeated here: it lives in the confirmation message.
@@ -38,7 +43,7 @@ def party_message(run, slot, party, members, checkpoints, characters=None):
         lines.append(f"🚩 **Help requested** by <@{party['help_by']}>{note}")
     if party["started_utc"] and not party["ended_utc"]:
         lines.append(f"🎮 Started {discord.utils.format_dt(parse_iso(party['started_utc']), 't')} · ends automatically "
-                     f"{discord.utils.format_dt(expected_end(party), 't')}")
+                     f"{discord.utils.format_dt(expected_end(_with_slot(slot, party)), 't')}")
     if party["ended_utc"]:
         lines.extend([
             "---",

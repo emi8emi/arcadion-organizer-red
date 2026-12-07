@@ -102,3 +102,42 @@ def test_an_early_end_with_the_button_has_no_finish_button(ctx, make_run, clock)
     end_it(ctx, pid, 1)
     assert f"pfinish:{pid}" not in buttons(thread)
     assert "automatically" in finish(ctx, pid).text
+
+
+def test_undo_after_a_real_end_forgets_it(ctx, make_run, clock):
+    from test_party_actions import Thread  # noqa: F401
+    run, pid, thread, chan = approved(ctx, make_run)
+    clock["now"] = START + timedelta(minutes=90)
+    run_async(parties.auto_end_parties(ctx))
+    clock["now"] = START + timedelta(minutes=100)
+    finish(ctx, pid)
+    assert ctx.db.undo_end_party(pid, clock["now"], 500)
+    p = ctx.db.party(pid)
+    assert p["finished_utc"] is None and p["scheduled_end_utc"] is None and p["ended_utc"] is None
+
+
+def test_after_downtime_no_finish_is_offered_past_the_hour(ctx, make_run, clock):
+    run, pid, thread, chan = approved(ctx, make_run)
+    clock["now"] = START + timedelta(minutes=90 + 61)                     # the bot was down at the end
+    sent = len(thread.sent)
+    assert run_async(parties.auto_end_parties(ctx)) == [pid]
+    assert len(thread.sent) == sent                                       # no "press within an hour" message
+    assert f"pfinish:{pid}" not in buttons(thread)
+
+
+def test_an_old_slot_thread_waits_for_a_late_start(ctx, make_run, clock):
+    from bot.threads_cleanup import cleanup_threads
+    run, pid, thread, chan = approved(ctx, make_run)
+    clock["now"] = START + timedelta(minutes=30)
+    start(ctx, pid)
+    clock["now"] = START + timedelta(minutes=120)
+    run_async(parties.auto_end_parties(ctx))                              # ended at +120, not the slot's +90
+    p = ctx.db.party(pid)
+    legacy = run_async(chan.create_thread("old slot thread"))
+    ctx.db.set_slot_thread(p["slot_id"], legacy.id)
+    ctx.db.conn.execute("UPDATE parties SET thread_id = NULL")
+    ctx.db.conn.commit()
+    clock["now"] = START + timedelta(days=2, minutes=100)                 # 2 days after the slot end, not the party's
+    assert run_async(cleanup_threads(ctx)) == 0
+    clock["now"] = START + timedelta(days=2, minutes=121)
+    assert run_async(cleanup_threads(ctx)) == 1

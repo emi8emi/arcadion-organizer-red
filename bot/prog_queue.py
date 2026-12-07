@@ -104,16 +104,25 @@ def party_finished(ctx, party_id):
     if not enabled(ctx):
         return 0
     party = ctx.db.party(party_id)
-    if ctx.db.widen_party_jobs(party_id, *party_window(ctx, party)):
-        return 0
-    return enqueue_party_end(ctx, party_id)
+    widened = ctx.db.widen_party_jobs(party_id, *party_window(ctx, party))
+    queued = _queue_members(ctx, party)                  # members whose lookup already ran (waiting ones are skipped)
+    if not widened and not queued:
+        finalize_party(ctx, party_id)
+    return queued
 
 
 def enqueue_party_end(ctx, party_id):
     """A party ended: queue a lookup for each member's character (the one they brought that day). Returns the count."""
     if not enabled(ctx):
         return 0
-    party = ctx.db.party(party_id)
+    queued = _queue_members(ctx, ctx.db.party(party_id))
+    if not queued:                                   # nobody has a verified character: nothing to wait for
+        finalize_party(ctx, party_id)
+    return queued
+
+
+def _queue_members(ctx, party):
+    party_id = party["id"]
     fight_id = ctx.db.run(party["run_id"])["fight_id"]
     due = ctx.now() + timedelta(minutes=ctx.cfg.get("prog_party_delay_minutes", 15))
     queued = 0
@@ -123,8 +132,6 @@ def enqueue_party_end(ctx, party_id):
         if char is not None and ctx.db.enqueue_prog_job(char["id"], "party_end", due, ctx.now(), fight_id=fight_id,
                                                         party_id=party_id, window=window):
             queued += 1
-    if not queued:                                   # nobody has a verified character: nothing to wait for
-        finalize_party(ctx, party_id)
     return queued
 
 
