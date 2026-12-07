@@ -162,6 +162,10 @@ async def run_jobs(ctx):
     """One tick (called every minute). Returns how many jobs were worked on. Stops at the first FFLogs failure."""
     if not enabled(ctx):
         return 0
+    try:
+        await post_notices(ctx)                       # results stored since the last minute
+    except Exception:
+        log.exception("posting FFLogs results failed")
     done = 0
     party_jobs = ctx.db.due_prog_jobs("party_end", ctx.now(), 8)
     if party_jobs and await budget_allows(ctx, ctx.cfg.get("prog_party_budget_share", 0.9)):
@@ -204,9 +208,7 @@ async def run_job(ctx, job):
         log.exception("FFLogs job %s failed", job["id"])
         ctx.db.finish_prog_job(job["id"], "failed", ctx.now(), f"{type(e).__name__}: {e}")
     if job["party_id"]:
-        row = finalize_party(ctx, job["party_id"])
-        if row is not None and row["status"] == "checked":
-            await tell_logs(ctx, job["party_id"])
+        finalize_party(ctx, job["party_id"])
     return True
 
 
@@ -279,11 +281,6 @@ def finalize_party(ctx, party_id):
 
 # ---------------------------------------------------------------- telling the organizers
 
-async def tell_organizers(ctx, guild_id, text):
-    from .retries import _tell
-    await _tell(ctx, guild_id, text)
-
-
 def _report_codes(ctx, party_id):
     """The FFLogs reports with the party's pulls (inside its window), most pulls first."""
     party = ctx.db.party(party_id)
@@ -302,19 +299,54 @@ def _report_codes(ctx, party_id):
     return sorted(counts, key=lambda c: -counts[c])
 
 
-async def tell_logs(ctx, party_id):
-    """Tell the organizers' channel what FFLogs found for a party: how far it got, its log links and its thread."""
+def notice_text(ctx, party_id):
+    """The organizers' message about a party's FFLogs result, with who checked it or added a log by hand."""
     from .services import day_label
     party, row = ctx.db.party(party_id), ctx.db.party_fflogs(party_id)
     run = ctx.db.run(party["run_id"])
-    points = {c["idx"]: c["name"] for c in ctx.db.checkpoints(run["fight_id"])}
-    reached = points.get(row["reached_idx"], f"checkpoint {row['reached_idx']}")
-    codes = _report_codes(ctx, party_id)
-    links = " · ".join(f"<https://www.fflogs.com/reports/{c}>" for c in codes[:5]) or "none found"
-    thread = party["thread_id"] or party["slot_thread_id"]
+    what = (f"**{run['name']}** party {party['party_index'] + 1}, {day_label(party['slot_key'][:10])} "
+            f"{party['slot_key'][11:16]} ET")
     again = " (searched again after 🏁 We actually finished)" if party["finished_utc"] else ""
-    text = (f"📜 FFLogs for **{run['name']}** party {party['party_index'] + 1}, {day_label(party['slot_key'][:10])} "
-            f"{party['slot_key'][11:16]} ET{again}: reached **{reached}** ({row['members_checked']}/"
-            f"{row['members_total']} members with logs).\nLogs: {links}"
-            + (f"\nThread: <#{thread}>" if thread else ""))
-    await tell_organizers(ctx, run["guild_id"], text[:1990])
+    if row["status"] == "checked":
+        points = {c["idx"]: c["name"] for c in ctx.db.checkpoints(run["fight_id"])}
+        reached = points.get(row["reached_idx"], f"checkpoint {row['reached_idx']}")
+        links = " · ".join(f"<https://www.fflogs.com/reports/{c}>" for c in _report_codes(ctx, party_id)[:5])
+        lines = [f"📜 FFLogs for {what}{again}: reached **{reached}** ({row['members_checked']}/{row['members_total']} "
+                 "members with logs). Is that right?", f"Logs: {links or 'none'}"]
+    else:
+        lines = [f"🔎 FFLogs found no logs for {what}{again} ({row['members_total']} members; logs may be private, "
+                 "not uploaded, or nobody has a linked character). Add a log link if you have one."]
+    thread = party["thread_id"] or party["slot_thread_id"]
+    if thread:
+        lines.append(f"Thread: <#{thread}>")
+    if row["verdict"]:
+        mark = "✅ Confirmed" if row["verdict"] == "correct" else "❌ Marked wrong"
+        lines.append(f"{mark} by <@{row['verdict_by']}>")
+    if row["manual_link"]:
+        lines.append(f"📎 Log added by hand by <@{row['manual_by']}>: <{row['manual_link']}>")
+    return "\n".join(lines)[:1990]
+
+
+async def post_notices(ctx):
+    """Post each new FFLogs result to its server's organizers' channel (no pings: it is not urgent). A server without
+    a usable channel just doesn't get it. Returns how many were posted."""
+    import discord
+    from .fflogs_views import notice_view
+    from .services import find_channel, server_setting
+    posted = 0
+    for r in ctx.db.party_fflogs_to_post():
+        party = ctx.db.party(r["party_id"])
+        ctx.db.mark_party_fflogs_posted(r["party_id"], ctx.now())        # once, even when the post fails
+        if party is None:
+            continue
+        guild_id = ctx.db.run(party["run_id"])["guild_id"]
+        channel = await find_channel(ctx, server_setting(ctx, guild_id, "reminder_channel_id"), warn=False)
+        if channel is None:
+            continue
+        try:
+            await channel.send(notice_text(ctx, r["party_id"]), view=notice_view(ctx.db.party_fflogs(r["party_id"])),
+                               allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+            posted += 1
+        except Exception:
+            log.warning("could not post the FFLogs result of party %s", r["party_id"], exc_info=True)
+    return posted

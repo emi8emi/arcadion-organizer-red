@@ -22,6 +22,7 @@ from .parties import auto_end_parties
 from .party_views import (PartyEditButton, PartyEndedButton, PartyFinishedButton, PartyHelpButton, PartyStartedButton,
                           WhySwappedButton)
 from .confirm_views import CancelButton, ConfirmButton
+from .fflogs_views import FFLogsCorrectButton, FFLogsLinkButton, FFLogsWrongButton
 from .confirmations import send_confirmation_reminders
 from .threads_cleanup import cleanup_threads
 from .retries import run_due
@@ -88,6 +89,7 @@ class RaidBot(discord.Client):
                         "each server with /settings.")
         self.add_dynamic_items(RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, WhySwappedButton,
                                PartyStartedButton, PartyFinishedButton,
+                               FFLogsCorrectButton, FFLogsWrongButton, FFLogsLinkButton,
                                ConfirmButton, CancelButton, PanelButton)           # the thread buttons keep working after a restart
         self.reminder_loop.start()
         self.prog_loop.start()

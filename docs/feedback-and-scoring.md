@@ -91,8 +91,12 @@ the database for pair-compatibility work later, but nobody is asked for them and
     first lookup is waited for; once two members have logs, the ones being retried are given up on.
   * **🏁 We actually finished** after the lookups: waiting lookups get the wider window and run 15 minutes after the press
     (so the last pulls are uploaded); members already looked up are looked up again. Pressed once per party.
-  * **Organizers' channel:** each time a party's result is stored with logs, the bot posts how far it got, how many
-    members had logs, up to 5 report links and the party's thread.
+  * **Organizers' channel** (no pings; posted by the FFLogs minute loop, once per stored result): how far the party got,
+    how many members had logs, up to 5 report links and the party's thread, with **✅ Correct** / **❌ Wrong** (the latest
+    press is stored with who and when, `party_fflogs.verdict`). When nothing was found it says so, and **📎 Add log
+    link** stores a link an organizer found by hand (`manual_link`, `manual_by`, `manual_utc`; also offered on a found
+    result). A new result (after 🏁) is posted again and needs a new check; a hand-added link is kept. Organizers only;
+    the buttons survive restarts. Results stored before migration 0023 are not posted.
   * **Undo** of an ended party drops its waiting lookups and its result; the next end looks everyone up again. An
     automatic end can't be undone (it would end again at once): 🏁 is the way to record a later end. It is shown on the dashboard party page next to the players' answers, with
     "⚠ players said more than FFLogs shows" when they overshoot (the misuse signal), and in `/feedback prog`.

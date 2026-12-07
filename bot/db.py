@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 22
+REQUIRED_SCHEMA_VERSION = 23
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -1173,11 +1173,29 @@ class DB:
                 "INSERT INTO party_fflogs (party_id, status, reached_idx, members_checked, members_total, checked_utc) "
                 "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (party_id) DO UPDATE SET status = EXCLUDED.status, "
                 "reached_idx = EXCLUDED.reached_idx, members_checked = EXCLUDED.members_checked, "
-                "members_total = EXCLUDED.members_total, checked_utc = EXCLUDED.checked_utc",
+                "members_total = EXCLUDED.members_total, checked_utc = EXCLUDED.checked_utc, "
+                "notified_utc = NULL, verdict = NULL, verdict_by = NULL, verdict_utc = NULL",   # a new result: post and check again
                 (party_id, status, reached_idx, checked, total, iso(now)))
 
     def party_fflogs(self, party_id):
         return self.conn.execute("SELECT * FROM party_fflogs WHERE party_id = ?", (party_id,)).fetchone()
+
+    def party_fflogs_to_post(self):
+        return self.conn.execute("SELECT party_id FROM party_fflogs WHERE notified_utc IS NULL ORDER BY party_id").fetchall()
+
+    def mark_party_fflogs_posted(self, party_id, now):
+        with self.conn:
+            self.conn.execute("UPDATE party_fflogs SET notified_utc = ? WHERE party_id = ?", (iso(now), party_id))
+
+    def set_party_fflogs_verdict(self, party_id, verdict, by, now):
+        with self.conn:
+            return self.conn.execute("UPDATE party_fflogs SET verdict = ?, verdict_by = ?, verdict_utc = ? "
+                                     "WHERE party_id = ?", (verdict, str(by), iso(now), party_id)).rowcount == 1
+
+    def set_party_fflogs_link(self, party_id, link, by, now):
+        with self.conn:
+            return self.conn.execute("UPDATE party_fflogs SET manual_link = ?, manual_by = ?, manual_utc = ? "
+                                     "WHERE party_id = ?", (link, str(by), iso(now), party_id)).rowcount == 1
 
     # ------------------------------------------------------------ FFLogs prog map (keyed by Lodestone id)
 

@@ -449,15 +449,95 @@ def test_undo_drops_the_partys_lookups_and_result(ctx, make_run, clock, pulls):
     assert ctx.db.queued_prog_jobs_of_party(pa) == [] and ctx.db.party_fflogs(pa) is None
 
 
-def test_organizers_get_the_logs_and_the_thread(ctx, make_run, clock, pulls, monkeypatch):
-    told = []
+class Notices:
+    """The organizers' channel: records what the bot posts there."""
+    def __init__(self):
+        self.sent = []
 
-    async def tell(ctx_, guild_id, text):
-        told.append(text)
-    monkeypatch.setattr(prog_queue, "tell_organizers", tell)
+    async def send(self, content=None, **kw):
+        self.sent.append({"content": content, **kw})
+        return type("Msg", (), {"id": 9100 + len(self.sent)})()
+
+
+@pytest.fixture
+def notices(ctx):
+    chan = Notices()
+    ctx.cfg["reminder_channel_id"] = 77
+    ctx.cfg["home_guild_id"] = 100
+
+    async def get_channel(cid):
+        return chan
+    ctx.get_channel = get_channel
+    return chan
+
+
+def notice_buttons(post):
+    return [c.item.custom_id for c in post["view"].children]
+
+
+def test_organizers_get_the_logs_and_the_thread_without_a_ping(ctx, make_run, clock, pulls, notices):
     run, pa, _ = setup_party(ctx, make_run, clock)
     ctx.db.conn.execute("UPDATE parties SET thread_id = '4242' WHERE id = ?", (pa,))
     ctx.db.conn.commit()
     ran_once(ctx, clock, pulls, pa, 3)
-    assert len(told) == 1
-    assert "<https://www.fflogs.com/reports/R>" in told[0]                     # the fake's report code and "<#4242>" in told[0] and run["name"] in told[0]
+    run_async(prog_queue.run_jobs(ctx))                                   # the next minute posts it
+    run_async(prog_queue.run_jobs(ctx))
+    assert len(notices.sent) == 1
+    post = notices.sent[0]
+    assert "<https://www.fflogs.com/reports/R>" in post["content"]       # the fake's report code
+    assert "<#4242>" in post["content"] and run["name"] in post["content"]
+    assert post["allowed_mentions"].roles is False and post["allowed_mentions"].users is False
+    assert notice_buttons(post) == [f"ffok:{pa}", f"ffbad:{pa}", f"fflink:{pa}"]
+
+
+def test_organizers_confirm_or_reject_what_fflogs_found(ctx, make_run, clock, pulls, notices):
+    from bot import fflogs_views
+    from conftest import organizer, player
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ran_once(ctx, clock, pulls, pa, 3)
+    it = player(3)
+    run_async(fflogs_views.set_verdict(ctx, it, pa, "correct"))
+    assert "organizers" in it.text and ctx.db.party_fflogs(pa)["verdict"] is None
+    it = organizer(user_id=500)
+    run_async(fflogs_views.set_verdict(ctx, it, pa, "correct"))
+    row = ctx.db.party_fflogs(pa)
+    assert (row["verdict"], row["verdict_by"]) == ("correct", "500") and row["verdict_utc"]
+    assert "✅ Confirmed by <@500>" in it.response.edits[0]["content"]
+    run_async(fflogs_views.set_verdict(ctx, organizer(user_id=501), pa, "wrong"))      # a change of mind is kept
+    assert ctx.db.party_fflogs(pa)["verdict"] == "wrong"
+
+
+def test_a_new_search_needs_a_new_check(ctx, make_run, clock, pulls, notices):
+    from bot import fflogs_views
+    from conftest import organizer
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ran_once(ctx, clock, pulls, pa, 3)
+    run_async(fflogs_views.set_verdict(ctx, organizer(user_id=500), pa, "correct"))
+    ctx.db.set_party_finished(pa, clock["now"], 150)
+    prog_queue.party_finished(ctx, pa)
+    later(ctx, clock, 16)
+    run_async(prog_queue.run_jobs(ctx))
+    assert ctx.db.party_fflogs(pa)["verdict"] is None
+
+
+def test_nothing_found_is_reported_and_a_log_can_be_added_by_hand(ctx, make_run, clock, notices):
+    from bot import fflogs_views
+    from conftest import organizer
+    from test_votes import two_parties as parties_without_characters
+    synced(ctx)
+    run, pa, _ = parties_without_characters(ctx, make_run)
+    at(clock, ENDED)
+    ctx.fflogs = Logs(clock["now"], ctx)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)                                 # nobody has a character: nothing to look up
+    run_async(prog_queue.run_jobs(ctx))
+    post = notices.sent[0]
+    assert "found no logs" in post["content"] and notice_buttons(post) == [f"fflink:{pa}"]
+    it = organizer(user_id=500)
+    run_async(fflogs_views.add_link(ctx, it, pa, "not a link"))
+    assert "fflogs.com/reports" in it.text and ctx.db.party_fflogs(pa)["manual_link"] is None
+    it = organizer(user_id=500)
+    run_async(fflogs_views.add_link(ctx, it, pa, " https://www.fflogs.com/reports/AbC123#fight=5 "))
+    row = ctx.db.party_fflogs(pa)
+    assert (row["manual_link"], row["manual_by"]) == ("https://www.fflogs.com/reports/AbC123#fight=5", "500")
+    assert "added by hand by <@500>" in it.response.edits[0]["content"]
