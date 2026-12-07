@@ -50,13 +50,14 @@ class Lyrics:
 
     async def register(self, pool, source):
         """Add the source's songs to the pool. Returns the track count; raises LyricsError when it can't be used."""
-        from luneby.errors import LunebyError
         lun = await self._luneby()
+        if not is_url(source) and not hasattr(lun, "add_artist"):          # luneby 0.1.0: playlists only
+            raise LyricsError("artist names need a newer luneby; use a Spotify or YouTube playlist URL for now")
         try:
             if is_url(source):
                 return await lun.add_playlist(source, pool=pool)
             return await lun.add_artist(source, pool=pool)
-        except LunebyError as e:
+        except Exception as e:                       # luneby's own errors, and network errors from its lookups
             raise LyricsError(f"I couldn't find {source} ({e})") from e
 
     async def snippet(self, pool):

@@ -88,3 +88,22 @@ def test_startup_registers_every_servers_source_again(ctx):
     assert run_async(lyrics.register_all(ctx)) == 2
     assert set(ctx.lyrics.pools) == {lyrics.pool_of(100, "Linkin Park"),
                                       lyrics.pool_of(200, "https://www.youtube.com/playlist?list=x")}
+
+
+def test_an_artist_name_on_a_luneby_without_artists_is_refused_clearly(monkeypatch):
+    lyr = lyrics.Lyrics("unused.db")
+    added = []
+
+    async def add_playlist(url, pool):
+        added.append(url)
+        return 3
+
+    async def fake():
+        return SimpleNamespace(add_playlist=add_playlist)                 # luneby 0.1.0: playlists only
+    monkeypatch.setattr(lyr, "_luneby", fake)
+    try:
+        run_async(lyr.register("p", "Linkin Park"))
+        assert False, "an artist name should be refused"
+    except lyrics.LyricsError as e:
+        assert "playlist URL" in str(e)
+    assert run_async(lyr.register("p", "https://www.youtube.com/playlist?list=x")) == 3
