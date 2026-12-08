@@ -1239,25 +1239,29 @@ class DB:
         rows = self.conn.execute("SELECT * FROM character_progress WHERE lodestone_id = ?", (lodestone_id,)).fetchall()
         return {r["fight_id"]: r for r in rows}
 
-    def upsert_progress(self, lodestone_id, fight_id, row, now, rank=None, points_hash=None, full=False):
+    def upsert_progress(self, lodestone_id, fight_id, row, now, rank=None, points_hash=None, full=False,
+                        seen_reports=None):
         """Merge `row` into the stored progress; nothing ever goes down. Missing keys leave their field alone.
         The best pull (`best_*`) is replaced as a whole by a better one: by `rank(row)` when given (the prog map
         passes one that knows the parts of a split fight), else a later phase or the same phase at a lower boss %.
 
         `points_hash` is the fingerprint of the prog points the row's checkpoint was scored with. A `full` read (all
         recent reports) made with other points than the stored row's replaces `checkpoint_idx` instead of keeping the
-        max, so a reach inflated by older points can drop; an incremental read keeps the max and the old mark, so the
-        row stays due a full read. Returns True when the checkpoint was replaced that way."""
+        max, so a reach inflated by older points can drop, but only when that read re-read the report the stored best
+        came from (`seen_reports`, the codes it read; None = not known, allowed): a best pull past the newest reports, or
+        in an archived report, cannot be rescored, so it is kept. Either way a full read marks the row with
+        `points_hash` (it has been looked at with these points, found something or not). An incremental read keeps the
+        max and the old mark, so the row stays due a full read. Returns True when the checkpoint was replaced."""
         old = self.progress_of(lodestone_id).get(fight_id)
         cur = {k: old[k] for k in old.keys()} if old else {"kills": 0, "cleared": 0}
+        reread = seen_reports is None or not cur.get("best_report") or cur["best_report"] in seen_reports
         replace = bool(full and points_hash and old is not None and cur.get("points_hash") != points_hash
-                       and row.get("checkpoint_idx") is not None)
+                       and row.get("checkpoint_idx") is not None and reread)
         for key in ("kills", "cleared", "checkpoint_idx"):
             if row.get(key) is not None:
                 cur[key] = (row[key] if replace and key == "checkpoint_idx" else
                             max(row[key], cur.get(key) if cur.get(key) is not None else row[key]))
-        if points_hash and (old is None or full and row.get("checkpoint_idx") is not None
-                            or cur.get("points_hash") == points_hash):
+        if points_hash and (old is None or full or cur.get("points_hash") == points_hash):
             cur["points_hash"] = points_hash
 
         for key in ("last_played_utc", "last_kill_utc"):         # ISO strings of one format: max is the newest

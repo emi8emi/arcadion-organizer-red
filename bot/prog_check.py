@@ -117,10 +117,16 @@ def _doc(ctx, fight):
     return doc if progscore.checkpoints_match(ctx.db, fight["id"], doc) else None
 
 
-def older_points(ctx, char, doc):
-    """True when the character's stored FFLogs scores were made with different prog points than the file has now."""
+def older_points(ctx, char, doc, fight_id=None):
+    """True when the character's stored FFLogs prog was made with different prog points than the file has now.
+    The FFLogs map row says it best (its mark moves only with a full read); prog_scores' state is rewritten by every
+    lookup, so it is only the fallback, for a fight the map has no mark for."""
     if doc is None:
         return False
+    if fight_id is not None and char["lodestone_id"]:
+        mark = (ctx.db.progress_of(char["lodestone_id"]).get(fight_id) or {"points_hash": None})["points_hash"]
+        if mark is not None:
+            return mark != fingerprint(doc)
     state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"])
     return bool(state) and "points_hash" in state and state["points_hash"] != fingerprint(doc)
 
@@ -156,7 +162,7 @@ def recheck_plan(ctx, player_id, fight):
             continue
         row = progscore.get_scores(ctx.db, c["id"], doc["encounter_id"])
         stale, old, checked = is_stale(ctx, row) if row is not None else (False, None, None)
-        if older_points(ctx, c, doc):
+        if older_points(ctx, c, doc, fight["id"]):
             reason, why = "register", "scored with older prog points"
             ran = ctx.db.last_finished_prog_job(c["id"], "register")
             if ran and row is not None and row["updated_utc"] and parse_iso(ran) > parse_iso(row["updated_utc"]):
@@ -211,7 +217,7 @@ def report_lines(ctx, player_id, fight):
         conf, latest = row["confirmed_idx"], row["latest_idx"]
         best = conf if best is None or (conf is not None and conf > best) else best
         old_stale, old, checked = is_stale(ctx, row)
-        changed = older_points(ctx, char, doc)
+        changed = older_points(ctx, char, doc, fight["id"])
         stale = stale or old_stale or changed
         lines.append(f"Reached (FFLogs) {ch.label(char)}: highest {show(conf)}"
                      + (f", latest run {show(latest)}" if latest != conf else "")

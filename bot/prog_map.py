@@ -359,6 +359,7 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
                     row["checkpoint_idx"] = max(row.get("checkpoint_idx") or 0, idx or 0)
         rows[t.fight_id] = row
     uncleared = [t for t in targets if not rows[t.fight_id]["cleared"]]
+    read_codes = set()                                  # reports whose pulls this scan read (a full read may lower)
     newest = None
     if not uncleared and char.get("lodestone_id"):      # nothing to read, but when did they last play anything?
         seen = ctx.db.character_scan(char["lodestone_id"]) if incremental else None
@@ -373,6 +374,7 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
         zones = set().union(*(t.zones for t in uncleared))
         wanted = [r for r in listed if r[2] is None or r[2] in zones]
         pulls = await _read_pulls(meter, wanted)
+        read_codes = set(pulls)
         result.reports_read = len(wanted)
         cache = {}
         for t in uncleared:
@@ -407,7 +409,11 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
         for t in targets:
             row = rows[t.fight_id]
             replaced = ctx.db.upsert_progress(char["lodestone_id"], t.fight_id, row, now, rank=stored_rank(t),
-                                              points_hash=progpoints.fingerprint(t.doc), full=not incremental)
+                                              points_hash=progpoints.fingerprint(t.doc), full=not incremental,
+                                              seen_reports=read_codes)
+            if replaced:
+                log.info("prog map: %s %s rescored with new prog points: checkpoint %s", char["name"], t.short,
+                         row["checkpoint_idx"])
             if row.get("checkpoint_idx") is not None and char.get("id"):
                 code, f, start = best.get(t.fight_id, (None, None, None))
                 _mirror(ctx, char, t, row["checkpoint_idx"], code, f, start, replace=replaced)
