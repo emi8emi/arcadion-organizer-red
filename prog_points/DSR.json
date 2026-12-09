@@ -24,8 +24,8 @@
       "mode": "all",
       "conditions": [
         {
-          "type": "time",
-          "gte": 0
+          "type": "phase",
+          "id": 1
         }
       ],
       "tags": [],
@@ -41,8 +41,50 @@
           "id": 2
         }
       ],
-      "tags": [],
+      "tags": [
+        "cleanup"
+      ],
       "idx": 1
+    },
+    {
+      "phase": "P2: King Thordan",
+      "name": "Sanctity",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Sanctity of the Ward",
+          "aid": 25569,
+          "source": "King Thordan",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 2
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 2
+    },
+    {
+      "phase": "P2: King Thordan",
+      "name": "Meteors",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Conviction",
+          "aid": 29564,
+          "source": null,
+          "kind": "begincast",
+          "nth": 8,
+          "phase": 2
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 3
     },
     {
       "phase": "P3: Nidhogg",
@@ -54,8 +96,28 @@
           "id": 3
         }
       ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 4
+    },
+    {
+      "phase": "P3: Nidhogg",
+      "name": "Enumeration towers",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Drachenlance",
+          "aid": 26380,
+          "source": "Nidhogg",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 3
+        }
+      ],
       "tags": [],
-      "idx": 2
+      "idx": 5
     },
     {
       "phase": "P4: The Eyes",
@@ -68,7 +130,7 @@
         }
       ],
       "tags": [],
-      "idx": 3
+      "idx": 6
     },
     {
       "phase": "Intermission: Rewind!",
@@ -81,7 +143,7 @@
         }
       ],
       "tags": [],
-      "idx": 4
+      "idx": 7
     },
     {
       "phase": "P5: King Thordan II",
@@ -93,8 +155,30 @@
           "id": 6
         }
       ],
-      "tags": [],
-      "idx": 5
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 8
+    },
+    {
+      "phase": "P5: King Thordan II",
+      "name": "Death of the Heavens",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Death of the Heavens",
+          "aid": 27538,
+          "source": "King Thordan",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 6
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 9
     },
     {
       "phase": "P6: Nidhogg and Hraesvelgr",
@@ -107,7 +191,27 @@
         }
       ],
       "tags": [],
-      "idx": 6
+      "idx": 10
+    },
+    {
+      "phase": "P6: Nidhogg and Hraesvelgr",
+      "name": "Wroth Flames",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Wroth Flames",
+          "aid": 27973,
+          "source": "Nidhogg",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 7
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 11
     },
     {
       "phase": "P7: The Dragon King",
@@ -120,7 +224,7 @@
         }
       ],
       "tags": [],
-      "idx": 7
+      "idx": 12
     }
   ]
 }
