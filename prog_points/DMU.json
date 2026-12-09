@@ -20,16 +20,34 @@
       "mode": "all",
       "conditions": [
         {
-          "type": "time",
-          "gte": 0
+          "type": "phase",
+          "id": 1
         }
       ],
       "tags": [],
       "idx": 0
     },
     {
+      "phase": "P1: Kefka",
+      "name": "Graven 3 (Arrows)",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Graven Image",
+          "aid": 48370,
+          "source": "Kefka",
+          "kind": "begincast",
+          "nth": 3,
+          "phase": 1
+        }
+      ],
+      "tags": [],
+      "idx": 1
+    },
+    {
       "phase": "P2: Forsaken Kefka",
-      "name": "Fresh",
+      "name": "Forsaken",
       "mode": "all",
       "conditions": [
         {
@@ -38,11 +56,29 @@
         }
       ],
       "tags": [],
-      "idx": 1
+      "idx": 2
+    },
+    {
+      "phase": "P2: Forsaken Kefka",
+      "name": "Trines",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Trine",
+          "aid": null,
+          "source": "Kefka",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 2
+        }
+      ],
+      "tags": [],
+      "idx": 3
     },
     {
       "phase": "P3: Exdeath and Chaos",
-      "name": "Fresh",
+      "name": "Bowels of Agony",
       "mode": "all",
       "conditions": [
         {
@@ -51,7 +87,81 @@
         }
       ],
       "tags": [],
-      "idx": 2
+      "idx": 4
+    },
+    {
+      "phase": "P3: Exdeath and Chaos",
+      "name": "Vacuum Wave",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Vacuum Wave",
+          "aid": 47891,
+          "source": "Exdeath",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 3
+        }
+      ],
+      "tags": [],
+      "idx": 5
+    },
+    {
+      "phase": "P3: Exdeath and Chaos",
+      "name": "Black Hole",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Earthquake",
+          "aid": null,
+          "source": "Chaos",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 3
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 6
+    },
+    {
+      "phase": "P3: Exdeath and Chaos",
+      "name": "Stomp-a-Mole",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Stomp-a-Mole",
+          "aid": null,
+          "source": "Kefka",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 3
+        }
+      ],
+      "tags": [],
+      "idx": 7
+    },
+    {
+      "phase": "P3: Exdeath and Chaos",
+      "name": "Enrage",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Meteor",
+          "aid": 50718,
+          "source": "Exdeath",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 3
+        }
+      ],
+      "tags": [],
+      "idx": 8
     },
     {
       "phase": "P4: Kefka Says",
@@ -64,7 +174,25 @@
         }
       ],
       "tags": [],
-      "idx": 3
+      "idx": 9
+    },
+    {
+      "phase": "P4: Kefka Says",
+      "name": "Antilight",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Flood of Naught",
+          "aid": null,
+          "source": "Neo Exdeath",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 4
+        }
+      ],
+      "tags": [],
+      "idx": 10
     },
     {
       "phase": "P5: Ultima Kefka",
@@ -77,7 +205,61 @@
         }
       ],
       "tags": [],
-      "idx": 4
+      "idx": 11
+    },
+    {
+      "phase": "P5: Ultima Kefka",
+      "name": "Celestriad",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Celestriad",
+          "aid": 47938,
+          "source": "Kefka",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 5
+        }
+      ],
+      "tags": [],
+      "idx": 12
+    },
+    {
+      "phase": "P5: Ultima Kefka",
+      "name": "Stray Apocalypse",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Stray Apocalypse",
+          "aid": null,
+          "source": "Kefka",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 5
+        }
+      ],
+      "tags": [],
+      "idx": 13
+    },
+    {
+      "phase": "P5: Ultima Kefka",
+      "name": "Enrage",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Forsaken Null",
+          "aid": null,
+          "source": "Kefka",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 5
+        }
+      ],
+      "tags": [],
+      "idx": 14
     }
   ]
 }
