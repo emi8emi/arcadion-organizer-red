@@ -217,6 +217,13 @@ uv run python -m tools.progpoint_editor UWU      # opens http://127.0.0.1:<port>
   differently from report to report (a fight's invisible helper: "Alexander" in one report, "Bahamut Prime" in the
   next) is one "helper" row, matched by its in-game id; its conditions name no caster and count `nth` among every
   caster of that ability. Pulls cached before the editor kept those ids need **Re-download selected** for this.
+  **merge same-name ids** (on by default, remembered by the browser) makes an ability one row even when the game
+  picks between several ids for it cast by cast (DSR's Great Wyrmsbreath is 27956 or 27957): its conditions match by
+  name and `nth` counts every variant. Turn it off to target one id.
+  The Auras tab also has one **party** row per buff or debuff enemies put on players (TOP's "Critical Error", "Quickening
+  Dynamis"): its conditions
+  carry `"party": true`, and `nth` counts waves (every player one mechanic hits is one). Pulls cached before the
+  editor downloaded these need **Re-download selected** (the tab says how many).
 * **Grid / Timeline:** when each point fired in each pull (with an enemy's HP at that moment), and one pull's
   timeline (click a cast, an enemy's HP line, the time axis or a phase line to make a condition). "＋ kill
   condition" and "＋ phase reached…" (the pull entered that phase) need no click.
@@ -228,7 +235,7 @@ uv run python -m tools.progpoint_editor UWU      # opens http://127.0.0.1:<port>
   `--ignore-bot-budget` drops both limits. Searching costs about 26 points per page of 25 reports.
 
 Conditions: `cast`, `hp` (an enemy's HP at or below x%), `buff` (an aura put on or taken off an enemy, e.g. Titan's
-"Woken"), `phase`, `time`, `kill`; a point fires when all (or any) of its conditions did. See `bot/progpoints.py`.
+"Woken", or with `"party": true` one enemies put on players), `phase`, `time`, `kill`; a point fires when all (or any) of its conditions did. See `bot/progpoints.py`.
 
 **Gates (fight puzzles):** a point can have a 🧩 gate, the puzzle the fight needs solved before it (UCoB: Bahamut
 ≤ 60% during P3, or P5 enrages; UWU: all three primals Woken). Put it on the first point the puzzle matters for, using

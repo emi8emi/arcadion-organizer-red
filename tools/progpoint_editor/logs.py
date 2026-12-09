@@ -204,14 +204,16 @@ def pulls_in_report(meta, raw):
 # ---------------------------------------------------------------- downloading
 
 def download_pull(client, code, fight_id, metas):
-    """One pull with everything the editor shows: casts, every enemy's HP, auras, deaths, phases."""
+    """One pull with everything the editor shows: casts, every enemy's HP, auras (on enemies, and on the party from non-players),
+    deaths, phases."""
     meta = metas.get(code) or fflogs_api.fetch_meta(client, code)
     metas[code] = meta
     f = next((x for x in meta.get("fights") or [] if x["id"] == fight_id), None)
     if f is None:
         raise FFLogsError(f"Report {code} has no fight {fight_id}.")
     phases = prog_scorer.fetch_phases(client, code, f)
-    d = fflogs_api.build_fight(client, code, meta, f, all_enemies=True, need_auras=True, need_deaths=True)
+    d = fflogs_api.build_fight(client, code, meta, f, all_enemies=True, need_auras=True, need_deaths=True,
+                                 need_party_auras=True)
     d.update(key=pull_key(code, fight_id), phases=phases, lastPhase=phases[-1]["id"] if phases else None,
              fightPercentage=f.get("fightPercentage"), url=report_url(code, fight_id),
              label=f"{code} #{fight_id}")

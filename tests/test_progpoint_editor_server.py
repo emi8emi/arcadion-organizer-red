@@ -101,11 +101,17 @@ def test_evaluate_shows_which_pulls_went_past_a_gate_without_solving_it(app):
     assert body["summary"][0]["gate"] == [1, 2]                  # solved in 1 of the 2 pulls that got there
 
 
+def test_casts_table_can_merge_same_name_variants(app):
+    st, rows = call(app, "/api/casts", {"kind": "casts", "merge": True})
+    assert st == 200 and all(r["aid"] is None and r["aids"] for r in rows["rows"])
+
+
 def test_casts_table_and_pull(app):
     st, rows = call(app, "/api/casts", {"kind": "casts"})
     assert st == 200 and rows["rows"][0]["name"] == "Landslide"
     st, auras = call(app, "/api/casts", {"kind": "auras"})
     assert auras["rows"] == []
+    assert auras["no_party"] == 2                                # both cached without the party's debuffs
     st, p = call(app, "/api/pull?key=A%231")
     assert st == 200 and p["key"] == "A#1"
     assert call(app, "/api/pull?key=nope")[0] == 404

@@ -158,3 +158,51 @@ def test_a_pull_that_reached_the_next_boss_with_only_one_phase_has_no_phase_data
     assert an.phases_missing(boss_pull("x#3", [{"id": 1, "t": 0}], [twin_dies])) is False
     assert an.phases_missing(boss_pull("x#4", [{"id": 1, "t": 0}], [("A", [[0.0, 100.0], [60.0, 0.0]]),
                                                                     ("B", [[0.0, 100.0], [90.0, 0.0]])])) is False
+
+
+def wyrm_pull(key, first, second):
+    """DSR-like: one ability name, two ids (the game picks one per cast)."""
+    p = pull(key, True)
+    p["casts"] = [cast(200.0, "Hraesvelgr", "Great Wyrmsbreath", first, "begincast"),
+                  cast(320.0, "Hraesvelgr", "Great Wyrmsbreath", second, "begincast")]
+    return p
+
+
+WYRMS = [wyrm_pull("a#1", 27957, 27957), wyrm_pull("b#2", 27956, 27957)]
+
+
+def test_by_default_each_ability_id_is_its_own_row():
+    rows = an.cast_table(WYRMS, {"all": ["a#1", "b#2"]})
+    assert sorted(r["aid"] for r in rows) == [27956, 27957]
+
+
+def test_merged_variants_are_one_row_counted_by_name():
+    rows = an.cast_table(WYRMS, {"all": ["a#1", "b#2"]}, merge=True)
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["aid"] is None and r["aids"] == [27956, 27957]
+    assert [(o["nth"], o["n"]) for o in r["occ"]] == [(1, 2), (2, 2)]       # every pull has a #1 and a #2
+    c = an.condition_for(r, r["occ"][1])
+    assert c["ability"] == "Great Wyrmsbreath" and c["aid"] is None and c["nth"] == 2
+    assert all(pp.condition_time(pp.normalize_condition(c), p) == 320.0 for p in WYRMS)
+
+
+def test_merged_auras_are_one_row_too():
+    p = pull("a#1", True)
+    p["auras"] = [{"t": 1.0, "aura": "Woken", "aid": 1, "target": "Titan", "kind": "apply"},
+                  {"t": 2.0, "aura": "Woken", "aid": 2, "target": "Titan", "kind": "apply"}]
+    assert len(an.aura_table([p], {"all": ["a#1"]})) == 2
+    assert len(an.aura_table([p], {"all": ["a#1"]}, merge=True)) == 1
+
+
+def test_party_debuffs_are_rows_on_the_party_and_make_party_conditions():
+    p = pull("a#1", True)
+    p["party_auras"] = [{"t": 30.0, "aura": "Critical Error", "aid": 3527, "target": "party", "kind": "apply",
+                         "players": 8}]
+    rows = an.aura_table([p], {"all": ["a#1"]})
+    row = next(r for r in rows if r["name"] == "Critical Error")
+    assert row["who"] == "party" and row["party"] is True
+    assert not any(r["party"] for r in rows if r["name"] != "Critical Error")
+    cond = an.condition_for(row, row["occ"][0])
+    assert cond["party"] is True and cond["target"] is None
+    assert pp.condition_time(pp.normalize_condition(cond), p) == 30.0

@@ -128,10 +128,12 @@ def vague_casters(pulls):
     return {g for g, n in names.items() if len(n) > 1}
 
 
-def _table(pulls, grps, events, who, kind, name, typ, text, vague=frozenset()):
+def _table(pulls, grps, events, who, kind, name, typ, text, vague=frozenset(), merge=False):
     """Rows keyed by (who, ability or aura, kind). A vague caster (see vague_casters) is one \"helper\" row whatever
     its name in each report, and its nth is counted among every caster of that ability, as a condition without a
-    source counts it."""
+    source counts it. With `merge`, an ability (or aura) is keyed by its name, not its id: variants the game picks
+    between (DSR's Great Wyrmsbreath is 27956 or 27957, cast by cast) are one row, its `aids` lists them, and its
+    conditions match by name."""
     text = _norm(text)
     rows = {}
     for p in pulls:
@@ -139,7 +141,7 @@ def _table(pulls, grps, events, who, kind, name, typ, text, vague=frozenset()):
         any_who = defaultdict(int)              # (ability, kind, phase) -> occurrences by any caster so far
         seen = defaultdict(int)                 # row key -> occurrences in this pull
         for e in sorted(p.get(events) or [], key=lambda e: e["t"]):
-            what = e.get("aid") if e.get("aid") is not None else e.get(name)
+            what = _norm(e.get(name)) if merge or e.get("aid") is None else e.get("aid")
             phase, start = _phase_of(p, e["t"])
             any_who[(what, e.get(kind), phase)] += 1
             helper = e.get("gid") is not None and e["gid"] in vague
@@ -147,9 +149,12 @@ def _table(pulls, grps, events, who, kind, name, typ, text, vague=frozenset()):
             if text and text not in _norm(e.get(name)) and text not in _norm(shown):
                 continue
             key = (("helper", e["gid"]) if helper else e.get(who), what, e.get(kind))
-            row = rows.setdefault(key, {"type": typ, "who": shown, "name": e.get(name), "aid": e.get("aid"),
+            row = rows.setdefault(key, {"type": typ, "who": shown, "name": e.get(name),
+                                        "aid": None if merge else e.get("aid"), "aids": set(),
                                         "kind": e.get(kind), "vague": helper, "pulls": set(), "max_per_pull": 0,
                                         "occ": defaultdict(list)})
+            if e.get("aid") is not None:
+                row["aids"].add(e["aid"])
             counted[(key, phase)] = any_who[(what, e.get(kind), phase)] if helper else counted[(key, phase)] + 1
             seen[key] += 1
             row["pulls"].add(p["key"])
@@ -166,7 +171,8 @@ def _table(pulls, grps, events, who, kind, name, typ, text, vague=frozenset()):
         occ = [{"phase": ph, "nth": nth, "n": len(ts), "median": round(statistics.median(ts), 2),
                 "spread": round(max(ts) - min(ts), 2)}
                for (ph, nth), ts in sorted(row["occ"].items(), key=lambda kv: (kv[0][0] is None, kv[0][0] or 0, kv[0][1]))]
-        out.append({"type": typ, "who": row["who"], "name": row["name"], "aid": row["aid"], "kind": row["kind"],
+        out.append({"type": typ, "who": row["who"], "name": row["name"], "aid": row["aid"], "aids": sorted(row["aids"]),
+                    "kind": row["kind"],
                     "vague": row["vague"],
                     "in": inn, "max_per_pull": row["max_per_pull"],
                     "score": round(max(shares) - min(shares), 3) if shares else 0.0, "occ": occ})
@@ -174,14 +180,20 @@ def _table(pulls, grps, events, who, kind, name, typ, text, vague=frozenset()):
     return out
 
 
-def cast_table(pulls, grps, text=""):
+def cast_table(pulls, grps, text="", merge=False):
     """Every enemy cast across the pulls, most different between the groups first."""
-    return _table(pulls, grps, "casts", "src", "type", "ability", "cast", text, vague_casters(pulls))
+    return _table(pulls, grps, "casts", "src", "type", "ability", "cast", text, vague_casters(pulls), merge)
 
 
-def aura_table(pulls, grps, text=""):
-    """Every enemy aura (buff/debuff not from players) across the pulls, most different between the groups first."""
-    return _table(pulls, grps, "auras", "target", "kind", "aura", "buff", text)
+def aura_table(pulls, grps, text="", merge=False):
+    """Every enemy aura (buff/debuff not from players) and every aura enemies put on the party (one \"party\" row per
+    aura, counted in waves) across the pulls, most different between the groups first."""
+    rows = [{**r, "party": False} for r in _table(pulls, grps, "auras", "target", "kind", "aura", "buff", text,
+                                                  merge=merge)]
+    rows += [{**r, "party": True} for r in _table(pulls, grps, "party_auras", "target", "kind", "aura", "buff", text,
+                                                  merge=merge)]
+    rows.sort(key=lambda r: (-r["score"], _norm(r["name"]), _norm(r["who"])))
+    return rows
 
 
 def condition_for(row, occ):
@@ -190,5 +202,8 @@ def condition_for(row, occ):
         return {"type": "cast", "ability": row["name"], "aid": row["aid"],
                 "source": None if row.get("vague") else row["who"], "kind": row["kind"],
                 "nth": occ["nth"], "phase": occ["phase"]}
+    if row.get("party"):
+        return {"type": "buff", "aura": row["name"], "aid": row["aid"], "party": True, "target": None,
+                "kind": row["kind"], "nth": occ["nth"], "phase": occ["phase"]}
     return {"type": "buff", "aura": row["name"], "aid": row["aid"], "target": row["who"], "kind": row["kind"],
             "nth": occ["nth"], "phase": occ["phase"]}

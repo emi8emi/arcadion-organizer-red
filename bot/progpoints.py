@@ -19,6 +19,10 @@ Condition types (times are seconds from pull start):
   buff   {aura | aid, target?, kind: "apply"|"remove" (default apply), nth (default 1), phase?}
          an aura (buff or debuff) put on / taken off an enemy, counted like casts; e.g. Titan's "Woken".
          Pulls carry these as `auras`; auras that players put on enemies (DoTs, raid debuffs) are not in it.
+         With `"party": true` it is an aura enemies (or the fight) put on players instead (TOP's "Critical Error",
+         "Quickening Dynamis"); `target` is
+         then ignored, and nth counts waves (every player hit by one mechanic is one event). Pulls carry these as
+         `party_auras`, downloaded only for files that use them.
 
 A point with mode "all" (default) is reached when every condition fired; "any" when at least one did.
 `idx` matches checkpoints(fight_id, idx, phase, name) / players.prog_index in the bot schema.
@@ -103,8 +107,12 @@ def normalize_condition(c):
         nth = int(c.get("nth", 1))
         if nth < 1:
             raise ProgPointError("Buff 'nth' must be >= 1.")
-        return {"type": "buff", "aura": c.get("aura") or None, "aid": c.get("aid"), "target": c.get("target") or None,
-                "kind": kind, "nth": nth, "phase": None if c.get("phase") is None else int(c["phase"])}
+        out = {"type": "buff", "aura": c.get("aura") or None, "aid": c.get("aid"),
+               "target": None if c.get("party") else c.get("target") or None,
+               "kind": kind, "nth": nth, "phase": None if c.get("phase") is None else int(c["phase"])}
+        if c.get("party"):                      # only when set: enemy-aura conditions keep their shape and fingerprint
+            out["party"] = True
+        return out
     raise ProgPointError(f"Unknown condition type {t!r}.")
 
 
@@ -216,7 +224,8 @@ def needs(doc):
     scoped = any(c.get("since_phase") is not None or c.get("phase") is not None for c in conds
                  if c["type"] in ("time", "cast", "buff", "hp"))
     return {"casts": "cast" in types, "hp": "hp" in types, "phases": "phase" in types or scoped,
-            "auras": "buff" in types}
+            "auras": any(c["type"] == "buff" and not c.get("party") for c in conds),
+            "party_auras": any(c["type"] == "buff" and c.get("party") for c in conds)}
 
 
 def _norm(s):
@@ -265,7 +274,8 @@ def condition_time(cond, pull):
         return _nth_event(pull.get("casts"), cond, pull, "type", cond.get("kind", "cast"),
                           "ability", cond.get("ability"), "src", cond.get("source"))
     if t == "buff":
-        return _nth_event(pull.get("auras"), cond, pull, "kind", cond.get("kind", "apply"),
+        return _nth_event(pull.get("party_auras" if cond.get("party") else "auras"), cond, pull, "kind",
+                          cond.get("kind", "apply"),
                           "aura", cond.get("aura"), "target", cond.get("target"))
     if t == "hp":
         if cond.get("enemy"):

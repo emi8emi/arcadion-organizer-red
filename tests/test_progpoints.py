@@ -44,6 +44,30 @@ def test_bad_buff_conditions_are_rejected(bad):
         pp.normalize_condition(bad)
 
 
+PARTY_PULL = {"duration": 300, "phases": [{"id": 1, "t": 0}, {"id": 2, "t": 100}], "auras": [],
+              "party_auras": [{"t": 30, "aura": "Critical Error", "aid": 3527, "target": "party", "kind": "apply"},
+                              {"t": 130, "aura": "Critical Error", "aid": 3527, "target": "party", "kind": "apply"}]}
+
+
+def test_party_buff_condition_reads_the_party_debuff_waves():
+    c = pp.normalize_condition({"type": "buff", "aura": "Critical Error", "party": True, "target": "ignored"})
+    assert c["party"] is True and c["target"] is None
+    assert pp.condition_time(c, PARTY_PULL) == 30
+    assert pp.condition_time({**c, "nth": 2}, PARTY_PULL) == 130
+    assert pp.condition_time({**c, "phase": 2}, PARTY_PULL) == 130
+    enemy = pp.normalize_condition({"type": "buff", "aura": "Critical Error"})
+    assert "party" not in enemy                                   # unchanged shape (and fingerprint) for enemy auras
+    assert pp.condition_time(enemy, PARTY_PULL) is None           # enemy auras never look at the party's
+
+
+def test_party_buff_needs_party_auras_only():
+    doc = pp.load_points({"points": [{"name": "Error", "conditions": [
+        {"type": "buff", "aura": "Critical Error", "party": True}]}]})
+    assert pp.needs(doc)["party_auras"] is True and pp.needs(doc)["auras"] is False
+    both = pp.load_points({"points": [{"name": "x", "conditions": [{"type": "buff", "aura": "Woken"}]}]})
+    assert pp.needs(both)["party_auras"] is False and pp.needs(both)["auras"] is True
+
+
 def test_fingerprint_of_existing_files_is_unchanged():
     doc = pp.load_points(str(ROOT / "tests" / "fixtures" / "real_prog_points" / "UWU.json"))   # frozen copy of the real file
     assert pp.needs(doc)["auras"] is True                     # Gaols: Woken on Titan

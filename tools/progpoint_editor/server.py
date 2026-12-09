@@ -99,7 +99,8 @@ class App:
         by = body.get("by") if doc else None
         _, grps = self._groups(doc, pulls, by)
         table = analysis.aura_table if body.get("kind") == "auras" else analysis.cast_table
-        return {"rows": table(pulls, grps, body.get("text") or ""), "groups": grps}
+        return {"rows": table(pulls, grps, body.get("text") or "", merge=bool(body.get("merge"))), "groups": grps,
+                "no_party": sum(1 for p in pulls if "party_auras" not in p)}     # cached before party debuffs existed
 
     def locate(self, q, body):
         """When one condition (e.g. the one waiting in the page's builder) fires in each pull: {key: t}."""

@@ -96,8 +96,8 @@ tr.click:hover td{background:#1f2430;cursor:pointer}
       <div class="row"><button id="drop">Drop selected</button><button id="redl" title="download the selected pulls again (pulls cached before the editor knew each caster's in-game id need this to show helpers as one row)">Re-download selected</button></div>
       <div id="cached"></div>
     </div>
-    <div id="t-casts" class="tab"><div class="row"><select id="c-phase" class="phasesel"></select><input id="c-text" type="text" size="24" placeholder="filter ability / source"><span class="muted">sorted by how differently each cast shows up in the two groups</span></div><div id="casts"></div></div>
-    <div id="t-auras" class="tab"><div class="row"><select id="a-phase" class="phasesel"></select><input id="a-text" type="text" size="24" placeholder="filter aura / target"><span class="muted">buffs and debuffs on enemies (not the ones players put there)</span></div><div id="auras"></div></div>
+    <div id="t-casts" class="tab"><div class="row"><select id="c-phase" class="phasesel"></select><input id="c-text" type="text" size="24" placeholder="filter ability / source"><label title="one row per name: the game picks between ids of the same ability cast by cast (DSR Great Wyrmsbreath 27956/27957); conditions then match by name, nth counts every variant"><input id="c-merge" type="checkbox" class="mergesel"> merge same-name ids</label><span class="muted">sorted by how differently each cast shows up in the two groups</span></div><div id="casts"></div></div>
+    <div id="t-auras" class="tab"><div class="row"><select id="a-phase" class="phasesel"></select><input id="a-text" type="text" size="24" placeholder="filter aura / target"><label title="one row per name: the game picks between ids of the same ability cast by cast (DSR Great Wyrmsbreath 27956/27957); conditions then match by name, nth counts every variant"><input id="a-merge" type="checkbox" class="mergesel"> merge same-name ids</label><span class="muted">buffs and debuffs on enemies (not the ones players put there), and buffs/debuffs enemies put on the party (one "party" row each, counted in waves)</span><span id="a-stale" class="bad"></span></div><div id="auras"></div></div>
     <div id="t-grid" class="tab"><div id="grid"></div></div>
     <div id="t-timeline" class="tab">
       <div id="tlhead"><label>pull <input id="tl-pfilter" type="text" size="12" placeholder="filter pulls" title="words must all match, e.g. wipe p2; ✓ / ✗ match pulls that reach / miss the selected point"> <select id="tl-pull"></select></label><button id="tl-prev" title="previous pull in the list">◀</button><button id="tl-next" title="next pull in the list">▶</button><label title="only pulls the selected point (or the waiting condition) fires in"><input id="tl-only" type="checkbox"> only ✓</label><span id="tl-hits" class="muted"></span><label>zoom <input id="zoom" type="range" min="2" max="80" value="14"></label>
@@ -153,7 +153,7 @@ function changed(){
 function phaseName(id){return S.phases[id]||null;}
 function describe(c){
   if(c.type==="cast")return (c.kind==="begincast"?"begins casting ":"casts ")+(c.ability||"#"+c.aid)+(c.nth>1?" (#"+c.nth+")":"")+(c.source?" ["+c.source+"]":"")+(c.phase!=null?" in P"+c.phase:"");
-  if(c.type==="buff")return (c.aura||"#"+c.aid)+(c.kind==="remove"?" removed from ":" applied to ")+(c.target||"any enemy")+(c.nth>1?" (#"+c.nth+")":"")+(c.phase!=null?" in P"+c.phase:"");
+  if(c.type==="buff")return (c.aura||"#"+c.aid)+(c.kind==="remove"?" removed from ":" applied to ")+(c.party?"the party":c.target||"any enemy")+(c.nth>1?" (#"+c.nth+")":"")+(c.phase!=null?" in P"+c.phase:"");
   if(c.type==="hp")return (c.enemy||"main boss")+" HP ≤ "+c.lte+"%"+(c.phase!=null?" in P"+c.phase:"");
   if(c.type==="phase")return "enters phase "+c.id+(phaseName(c.id)?" ("+phaseName(c.id)+")":"");
   if(c.type==="kill")return "the pull is a kill";
@@ -161,7 +161,7 @@ function describe(c){
 }
 function suggestName(c){
   if(c.type==="cast")return (c.ability||"#"+c.aid)+(c.nth>1?" #"+c.nth:"");
-  if(c.type==="buff")return (c.target?c.target+" ":"")+(c.aura||"#"+c.aid);
+  if(c.type==="buff")return (!c.party&&c.target?c.target+" ":"")+(c.aura||"#"+c.aid);
   if(c.type==="hp")return (c.enemy||"Boss")+" ≤ "+c.lte+"%";
   if(c.type==="phase")return phaseName(c.id)||"Phase "+c.id;
   if(c.type==="kill")return "Clear";
@@ -175,7 +175,10 @@ function condEditor(c,onchange){
   if(c.type==="cast")return h("div",{class:"row"},txt("ability",16),h("span",{class:"muted"},c.aid!=null?"id "+c.aid:""),sel("kind",["cast","begincast"]),
     h("label",{},"nth"),num("nth",50,1),h("label",{},"source"),txt("source",10,"any"),h("label",{},"phase"),num("phase",50,1,"any"));
   if(c.type==="buff")return h("div",{class:"row"},txt("aura",14),h("span",{class:"muted"},c.aid!=null?"id "+c.aid:""),sel("kind",["apply","remove"]),
-    h("label",{},"nth"),num("nth",50,1),h("label",{},"on"),txt("target",10,"any enemy"),h("label",{},"phase"),num("phase",50,1,"any"));
+    h("label",{},"nth"),num("nth",50,1),h("label",{},"on"),
+    h("label",{title:"an aura enemies put on players (nth counts waves: every player hit by one mechanic is one)"},h("input",{type:"checkbox",checked:!!c.party,
+      on:{change:e=>{if(e.target.checked){c.party=true;c.target=null;}else delete c.party;onchange();}}})," party"),
+    c.party?null:txt("target",10,"any enemy"),h("label",{},"phase"),num("phase",50,1,"any"));
   if(c.type==="hp")return h("div",{class:"row"},h("select",{on:{change:e=>{c.enemy=e.target.value||null;onchange();}}},
       h("option",{value:""},"main boss"),...[...new Set([...S.enemies,c.enemy].filter(Boolean))].map(n=>h("option",{value:n,selected:n===c.enemy},n))),
     h("label",{},"HP ≤"),num("lte",70,0.1),"%",h("label",{},"phase"),num("phase",50,1,"any"));
@@ -429,12 +432,13 @@ let tableSeq=0;
 async function loadTable(){
   const kind=S.tab==="auras"?"auras":"casts",seq=++tableSeq,box=$(kind);
   try{
-    const r=await api("casts",{kind,doc:editedDoc(),by:S.by===""?null:+S.by,text:$(kind==="auras"?"a-text":"c-text").value});
+    const r=await api("casts",{kind,doc:editedDoc(),by:S.by===""?null:+S.by,text:$(kind==="auras"?"a-text":"c-text").value,merge:S.merge});
     if(seq!==tableSeq)return;
     const ph=$(kind==="auras"?"a-phase":"c-phase").value;
     let rows=r.rows;
     if(ph!==""){rows=rows.map(x=>({...x,occ:x.occ.filter(o=>String(o.phase)===ph)})).filter(x=>x.occ.length);}
     renderTable(box,rows,Object.keys(r.groups));
+    if(kind==="auras")$("a-stale").textContent=r.no_party?" ⚠ "+r.no_party+" cached pull"+(r.no_party>1?"s were":" was")+" downloaded before the party's auras were: Re-download them in the Logs tab":"";
   }catch(e){box.textContent="⚠ "+e.message;}
 }
 function renderTable(box,rows,groups){
@@ -442,7 +446,7 @@ function renderTable(box,rows,groups){
   if(!rows.length){box.append(h("div",{class:"muted"},S.pulls.length?"Nothing matches.":"No cached pulls yet: get some in the Logs tab."));return;}
   const shown=rows.slice(0,300);
   box.append(h("table",{},h("tr",{},h("th",{},"by / on"),h("th",{},"name"),h("th",{},"kind"),h("th",{},groups.join(" vs ")),h("th",{},"max/pull"),h("th",{},"occurrences (phase, nth, time since phase start ± spread, pulls)")),
-    ...shown.map(r=>h("tr",{},h("td",{title:r.vague?"an invisible helper: FFLogs names it differently in each report, so conditions on it name no caster":""},r.who||"–"),h("td",{},r.name,h("span",{class:"muted"}," "+(r.aid??""))),h("td",{},r.kind),
+    ...shown.map(r=>h("tr",{},h("td",{title:r.vague?"an invisible helper: FFLogs names it differently in each report, so conditions on it name no caster":""},r.who||"–"),h("td",{},r.name,h("span",{class:"muted"}," "+(r.aid??(r.aids.length>1?"ids "+r.aids.join(", "):r.aids.join(""))))),h("td",{},r.kind),
       h("td",{},h("div",{class:"bars"},...groups.map((g,gi)=>{const [n,of]=r.in[g];return h("div",{class:"bar g"+gi,title:g},h("span",{class:"cov"},g+" "+n+"/"+of),h("i",{style:"width:"+(of?100*n/of:0)+"%"}));}))),
       h("td",{},r.max_per_pull),
       h("td",{style:"white-space:normal"},...r.occ.slice(0,40).map(o=>h("span",{class:"occ",title:"click: use this as a condition · double-click: show it on the timeline",
@@ -452,6 +456,7 @@ function renderTable(box,rows,groups){
 }
 function condFor(r,o){
   return r.type==="cast"?{type:"cast",ability:r.name,aid:r.aid,source:r.vague?null:r.who,kind:r.kind,nth:o.nth,phase:o.phase}
+                        :r.party?{type:"buff",aura:r.name,aid:r.aid,party:true,target:null,kind:r.kind,nth:o.nth,phase:o.phase}
                         :{type:"buff",aura:r.name,aid:r.aid,target:r.who,kind:r.kind,nth:o.nth,phase:o.phase};
 }
 
@@ -619,6 +624,11 @@ $("addurl").onclick=()=>{const u=$("url").value.trim();if(u)download({url:u});};
 $("redl").onclick=async()=>{const keys=S.pulls.filter(p=>p.drop).map(p=>p.key);if(!keys.length)return;
   keys.forEach(k=>S.pullCache.delete(k));download({keys,refresh:true});};
 $("drop").onclick=async()=>{const keys=S.pulls.filter(p=>p.drop).map(p=>p.key);if(!keys.length)return;await api("drop",{keys});keys.forEach(k=>S.pullCache.delete(k));loadState(false);};
+// merge same-name ids: one setting for both tabs, remembered in this browser (on by default)
+S.merge=localStorage.getItem("progpoint-editor:merge")!=="0";
+document.querySelectorAll(".mergesel").forEach(cb=>{cb.checked=S.merge;cb.onchange=e=>{S.merge=e.target.checked;
+  try{localStorage.setItem("progpoint-editor:merge",S.merge?"1":"0");}catch(err){}
+  document.querySelectorAll(".mergesel").forEach(x=>x.checked=S.merge);loadTable();};});
 $("c-text").oninput=debounce(loadTable,250);$("a-text").oninput=debounce(loadTable,250);
 $("c-phase").onchange=loadTable;$("a-phase").onchange=loadTable;
 $("tl-pull").onchange=e=>{const m=pullMarks(),t=m?m.times[e.target.value]:null;openPull(e.target.value).then(()=>{if(t!=null)scrollToTime(t);});};
