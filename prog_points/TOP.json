@@ -20,33 +20,81 @@
   "points": [
     {
       "phase": "P1: Omega",
-      "name": "Fresh",
+      "name": "Looper",
       "mode": "all",
       "conditions": [
         {
-          "type": "time",
-          "gte": 0
+          "type": "cast",
+          "ability": "Program Loop",
+          "aid": 31491,
+          "source": "Omega",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 1
         }
       ],
       "tags": [],
       "idx": 0
     },
     {
-      "phase": "P2: Omega-M/F",
-      "name": "Fresh",
+      "phase": "P1: Omega",
+      "name": "Pantokrator",
       "mode": "all",
       "conditions": [
         {
-          "type": "phase",
-          "id": 2
+          "type": "cast",
+          "ability": "Pantokrator",
+          "aid": 31499,
+          "source": "Omega",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 1
         }
       ],
       "tags": [],
       "idx": 1
     },
     {
+      "phase": "P2: Omega-M/F",
+      "name": "Party Synergy",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Party Synergy",
+          "aid": 31551,
+          "source": "Omega",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 2
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 2
+    },
+    {
+      "phase": "P2: Omega-M/F",
+      "name": "Limitless",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Limitless Synergy",
+          "aid": 31544,
+          "source": "Omega",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 2
+        }
+      ],
+      "tags": [],
+      "idx": 3
+    },
+    {
       "phase": "P3: Omega Reconfigured",
-      "name": "Fresh",
+      "name": "Intermission",
       "mode": "all",
       "conditions": [
         {
@@ -55,7 +103,43 @@
         }
       ],
       "tags": [],
-      "idx": 2
+      "idx": 4
+    },
+    {
+      "phase": "P3: Omega Reconfigured",
+      "name": "Hello, World",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Hello, World",
+          "aid": 31573,
+          "source": "Omega",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 3
+        }
+      ],
+      "tags": [],
+      "idx": 5
+    },
+    {
+      "phase": "P3: Omega Reconfigured",
+      "name": "Oversampled Wave Cannon",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Oversampled Wave Cannon",
+          "aid": null,
+          "source": "Omega",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 3
+        }
+      ],
+      "tags": [],
+      "idx": 6
     },
     {
       "phase": "P4: Blue Screen",
@@ -68,20 +152,71 @@
         }
       ],
       "tags": [],
-      "idx": 3
+      "idx": 7
     },
     {
       "phase": "P5: Run: Dynamis",
-      "name": "Fresh",
+      "name": "Run Delta",
       "mode": "all",
       "conditions": [
         {
           "type": "phase",
           "id": 5
+        },
+        {
+          "type": "cast",
+          "ability": "Run: ****mi* (Delta Version)",
+          "aid": null,
+          "source": null,
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 5
         }
       ],
-      "tags": [],
-      "idx": 4
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 8
+    },
+    {
+      "phase": "P5: Run: Dynamis",
+      "name": "Run Sigma",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Run: ****mi* (Sigma Version)",
+          "aid": null,
+          "source": null,
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 5
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 9
+    },
+    {
+      "phase": "P5: Run: Dynamis",
+      "name": "Run Omega",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Run: ****mi* (Omega Version)",
+          "aid": null,
+          "source": null,
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 5
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 10
     },
     {
       "phase": "P6: Alpha Omega",
@@ -94,7 +229,43 @@
         }
       ],
       "tags": [],
-      "idx": 5
+      "idx": 11
+    },
+    {
+      "phase": "P6: Alpha Omega",
+      "name": "Unlimited Wave Cannon 2",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Unlimited Wave Cannon",
+          "aid": 31660,
+          "source": null,
+          "kind": "begincast",
+          "nth": 2,
+          "phase": 6
+        }
+      ],
+      "tags": [],
+      "idx": 12
+    },
+    {
+      "phase": "P6: Alpha Omega",
+      "name": "Enrage",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Run: ****mi*",
+          "aid": 31648,
+          "source": null,
+          "kind": "cast",
+          "nth": 1,
+          "phase": 6
+        }
+      ],
+      "tags": [],
+      "idx": 13
     }
   ]
 }

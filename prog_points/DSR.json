@@ -33,7 +33,7 @@
     },
     {
       "phase": "P2: King Thordan",
-      "name": "Fresh",
+      "name": "Strength",
       "mode": "all",
       "conditions": [
         {
@@ -225,6 +225,55 @@
       ],
       "tags": [],
       "idx": 12
+    },
+    {
+      "phase": "P6: Nidhogg and Hraesvelgr",
+      "name": "Wyrmsbreath 2",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Great Wyrmsbreath",
+          "aid": null,
+          "source": "Hraesvelgr",
+          "kind": "begincast",
+          "nth": 2,
+          "phase": 7
+        }
+      ],
+      "tags": [],
+      "idx": 13
+    },
+    {
+      "phase": "P7: The Dragon King",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 8
+        }
+      ],
+      "tags": [],
+      "idx": 14
+    },
+    {
+      "phase": "P7: The Dragon King",
+      "name": "Enrage",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Morn Afah's Edge",
+          "aid": null,
+          "source": null,
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 8
+        }
+      ],
+      "tags": [],
+      "idx": 15
     }
   ]
 }
