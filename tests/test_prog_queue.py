@@ -9,7 +9,7 @@ from bot.db import iso, parse_iso
 from bot.fflogs_api import FFLogsError
 from bot.votes import party_validation, submit_furthest
 from conftest import NOW, run_async
-from test_progscore import add_char, make_state, synced
+from test_progscore import REAL_POINTS_DIR, add_char, make_state, synced
 from test_votes import ENDED, at, two_parties
 
 UP_TO = lambda n: list(range(n + 1))                                  # noqa: E731
@@ -732,7 +732,7 @@ def test_signed_up_players_are_rechecked_at_start_and_when_the_prog_points_chang
     ROOT = Path(__file__).resolve().parent.parent
     synced(ctx)
     ctx.fflogs = Logs(NOW, ctx)
-    shutil.copy(ROOT / "prog_points" / "UWU.json", tmp_path / "UWU.json")
+    shutil.copy(REAL_POINTS_DIR / "UWU.json", tmp_path / "UWU.json")
     ctx.cfg["prog_points_dir"] = str(tmp_path)
     run = make_run()
     doc = progscore.load_doc(ctx.cfg, ctx.db.fight(run["fight_id"]))

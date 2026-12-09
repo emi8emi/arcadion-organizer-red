@@ -22,7 +22,7 @@ query ($code: String!) {
   reportData { report(code: $code) {
     startTime
     fights { id name startTime endTime kill fightPercentage bossPercentage encounterID }
-    masterData { actors { id name type subType } abilities { gameID name } }
+    masterData { actors { id name type subType gameID } abilities { gameID name } }
   } }
 }"""
 
@@ -162,6 +162,7 @@ def build_fight(client, code, meta, fight, keep_autos=False, all_enemies=False, 
         if not keep_autos and ability.lower() in AUTO_ATTACK_NAMES:
             continue
         casts.append({"t": round((ev["timestamp"] - t0) / 1000, 2), "src": name(ev.get("sourceID")),
+                      "gid": actors.get(ev.get("sourceID"), {}).get("gameID"),     # in-game id: the same in every report
                       "ability": ability, "aid": ev.get("abilityGameID"), "type": ev["type"],
                       "dur": round((ev.get("duration") or 0) / 1000, 2)})
     casts.sort(key=lambda c: c["t"])

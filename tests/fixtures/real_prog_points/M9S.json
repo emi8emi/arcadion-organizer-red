@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "encounter": "M9S",
+  "display_name": "Vamp Fatale (M9S)",
+  "encounter_id": 101,
+  "encounter_name": "Vamp Fatale",
+  "fflogs": {
+    "encounters": [
+      {
+        "id": 101,
+        "zone": 73
+      }
+    ],
+    "difficulty": 101
+  },
+  "points": [
+    {
+      "phase": "Vamp Fatale",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "time",
+          "gte": 0
+        }
+      ],
+      "tags": [],
+      "idx": 0
+    },
+    {
+      "phase": "Vamp Fatale",
+      "name": "Boss < 75%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 75
+        }
+      ],
+      "tags": [],
+      "idx": 1
+    },
+    {
+      "phase": "Vamp Fatale",
+      "name": "Boss < 50%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 50
+        }
+      ],
+      "tags": [],
+      "idx": 2
+    },
+    {
+      "phase": "Vamp Fatale",
+      "name": "Boss < 25%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 25
+        }
+      ],
+      "tags": [],
+      "idx": 3
+    }
+  ]
+}

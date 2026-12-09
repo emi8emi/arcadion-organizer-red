@@ -207,12 +207,19 @@ uv run python -m tools.progpoint_editor UWU      # opens http://127.0.0.1:<port>
 
 * **Logs:** find public pulls of the fight (clears, wipes, "ended in phase N", at most N per report) or paste a
   report link. Pulls are downloaded once (casts, every enemy's HP, enemy buffs/debuffs, deaths) into
-  `.cache/progpoint-editor/<SHORT>/`.
+  `.cache/progpoint-editor/<SHORT>/`. Archived reports (subscribers only) are left out of the search, and a pasted
+  one is skipped without stopping the rest of the download. A pull FFLogs found no phase changes in, although it
+  reached a later boss (it happens to whole reports: a pull that reached Bahamut called a P1 wipe), is marked
+  "⚠ no phase data" and left out of every count.
 * **Casts / Auras:** every enemy cast and every enemy buff/debuff across the cached pulls, sorted by how differently
   it shows up in two groups (clears vs wipes, or "split by point #k": did that point fire). Each occurrence shows its
-  time since the phase start and how much it varies; clicking it makes a condition.
+  time since the phase start and how much it varies; clicking it makes a condition. A caster FFLogs names
+  differently from report to report (a fight's invisible helper: "Alexander" in one report, "Bahamut Prime" in the
+  next) is one "helper" row, matched by its in-game id; its conditions name no caster and count `nth` among every
+  caster of that ability. Pulls cached before the editor kept those ids need **Re-download selected** for this.
 * **Grid / Timeline:** when each point fired in each pull (with an enemy's HP at that moment), and one pull's
-  timeline (click a cast, an enemy's HP line, the time axis or a phase line to make a condition).
+  timeline (click a cast, an enemy's HP line, the time axis or a phase line to make a condition). "＋ kill
+  condition" and "＋ phase reached…" (the pull entered that phase) need no click.
 * Every point shows in how many clears and wipes it fires. Scoring is `bot/progpoints.py` itself, so the editor
   and the bot always agree. **Save** validates, keeps the `fflogs` block and other keys, renumbers `idx` and keeps a
   backup in the cache folder. The bot picks the file up on its next start.
@@ -222,6 +229,12 @@ uv run python -m tools.progpoint_editor UWU      # opens http://127.0.0.1:<port>
 
 Conditions: `cast`, `hp` (an enemy's HP at or below x%), `buff` (an aura put on or taken off an enemy, e.g. Titan's
 "Woken"), `phase`, `time`, `kill`; a point fires when all (or any) of its conditions did. See `bot/progpoints.py`.
+
+**Gates (fight puzzles):** a point can have a 🧩 gate, the puzzle the fight needs solved before it (UCoB: Bahamut
+≤ 60% during P3, or P5 enrages; UWU: all three primals Woken). Put it on the first point the puzzle matters for, using
+"🧩 Add to selected point's gate" in the builder. A gate never changes anyone's prog: getting there without solving it
+is still experience. Pulls that went past the gated point without solving it get "🧩✗" in the Grid and are
+counted on the card. An `hp` condition can be limited to one phase (`phase`), the way casts and auras can.
 
 ## Layout
 

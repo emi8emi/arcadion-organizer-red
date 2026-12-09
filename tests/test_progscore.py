@@ -1,4 +1,5 @@
 """Prog scorer glue: the two cleanup modes, checkpoint sync and the /debug commands (scorer stubbed)."""
+from pathlib import Path
 from types import SimpleNamespace
 
 from bot import handlers, progpoints, prog_scorer, progscore
@@ -174,13 +175,17 @@ def add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900):
     ctx.db.conn.commit()
 
 
+# The frozen copy of the committed prog_points/ folder (conftest points cfg["prog_points_dir"] at it).
+REAL_POINTS_DIR = Path(__file__).resolve().parent / "fixtures" / "real_prog_points"
+
+
 def sync_real_uwu(ctx):
-    """Sync only the real prog_points/UWU.json (the folder also holds the other fights). Returns sync_fight's report."""
-    return progscore.sync_fight(ctx.db, progscore.with_clear(progpoints.load_points(ROOT / "prog_points" / "UWU.json")))
+    """Sync only the frozen real UWU.json (the folder also holds the other fights). Returns sync_fight's report."""
+    return progscore.sync_fight(ctx.db, progscore.with_clear(progpoints.load_points(REAL_POINTS_DIR / "UWU.json")))
 
 
 def synced(ctx):
-    """Bring the test DB (which has the small 19-point test file) onto the real prog_points/UWU.json."""
+    """Bring the test DB (which has the small 19-point test file) onto the frozen real UWU.json."""
     sync_real_uwu(ctx)
 
 

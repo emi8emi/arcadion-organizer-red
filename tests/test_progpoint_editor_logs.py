@@ -164,3 +164,12 @@ def test_the_bot_share_guard_lifts_when_fflogs_hour_resets():
         b.check()
     clock.now += 601
     b.check()
+
+
+def test_find_asks_for_the_archive_status_and_skips_archived_reports():
+    archived = {"code": "H" * 16, "archiveStatus": {"isArchived": True, "isAccessible": False}, "fights": [fight(1)]}
+    open_ = {"code": "I" * 16, "archiveStatus": {"isArchived": False, "isAccessible": True}, "fights": [fight(1)]}
+    c = FakeFinder({59: [[archived, open_, {"code": "J" * 16, "fights": [fight(1)]}]]})
+    got = logs.find_pulls(c, RAW, logs.FindSpec(), set())
+    assert [g["code"] for g in got] == ["I" * 16, "J" * 16]
+    assert "archiveStatus { isAccessible }" in logs.REPORTS_QUERY

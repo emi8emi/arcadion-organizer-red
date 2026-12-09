@@ -4,13 +4,13 @@ import shutil
 import pytest
 
 from bot import prog_map, progscore
-from bot.config import ROOT
+from test_progscore import REAL_POINTS_DIR
 
 
 def use_files(ctx, tmp_path, *names):
     """Sync only these real prog point files, and point the config at them."""
     for n in names:
-        shutil.copy(ROOT / "prog_points" / f"{n}.json", tmp_path / f"{n}.json")
+        shutil.copy(REAL_POINTS_DIR / f"{n}.json", tmp_path / f"{n}.json")
     progscore.sync_fights(ctx.db, tmp_path)
     ctx.cfg["prog_points_dir"] = str(tmp_path)
     return {t.short: t for t in prog_map.load_targets(ctx)}
@@ -37,7 +37,7 @@ def test_targets_come_from_prog_point_files(targets):
 
 def test_a_fight_without_an_fflogs_block_is_not_a_target(ctx, tmp_path):
     import json
-    doc = json.loads((ROOT / "prog_points" / "M9S.json").read_text())
+    doc = json.loads((REAL_POINTS_DIR / "M9S.json").read_text())
     del doc["fflogs"]
     (tmp_path / "M9S.json").write_text(json.dumps(doc))
     progscore.sync_fights(ctx.db, tmp_path)

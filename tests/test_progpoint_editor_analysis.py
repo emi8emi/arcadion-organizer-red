@@ -111,3 +111,50 @@ def test_pull_without_phases_or_events_is_harmless():
     assert sc == {"z#1": {}}
     assert an.cast_table([bare], {"all": ["z#1"]}) == [] and an.aura_table([bare], {"all": ["z#1"]}) == []
     assert an.point_summary(DOC, [bare], sc, {"all": ["z#1"]})[0]["hits"] == {"all": [0, 1]}
+
+
+def helper_pull(key, helper_name):
+    """The invisible helper (game id 6358) carries a different leftover name in each report; the boss casts the same
+    ability too."""
+    casts = [{**cast(10, "Bahamut Prime", "Megaflare", 9953), "gid": 8168},
+             {**cast(20, helper_name, "Megaflare", 9953), "gid": 6358},
+             {**cast(30, helper_name, "Exaflare", 9968), "gid": 6358}]
+    return {"key": key, "kill": True, "duration": 100, "phases": [{"id": 1, "t": 0}], "casts": casts}
+
+
+def test_casters_whose_name_varies_between_reports_are_one_helper_row_without_a_source():
+    pulls = [helper_pull("a#1", "Alexander"), helper_pull("b#2", "Genbu"), helper_pull("c#3", "Bahamut Prime")]
+    assert an.vague_casters(pulls) == {6358}
+    rows = an.cast_table(pulls, {"clears": ["a#1", "b#2", "c#3"]})
+    by = {(r["who"], r["name"]): r for r in rows}
+    assert set(by) == {("Bahamut Prime", "Megaflare"), ("helper", "Megaflare"), ("helper", "Exaflare")}
+    helper_mf = by[("helper", "Megaflare")]
+    assert helper_mf["in"]["clears"] == [3, 3] and helper_mf["vague"] is True
+    assert helper_mf["occ"][0]["nth"] == 2                  # counted among every caster, as the scorer will
+    cond = an.condition_for(helper_mf, helper_mf["occ"][0])
+    assert cond["source"] is None and cond["nth"] == 2
+    times = [pp.condition_time(pp.load_points({"points": [{"name": "x", "conditions": [cond]}]})["points"][0]
+                               ["conditions"][0], p) for p in pulls]
+    assert times == [20, 20, 20]
+    assert by[("Bahamut Prime", "Megaflare")]["vague"] is False
+
+
+def test_pulls_cached_before_game_ids_still_group_by_name():
+    rows = an.cast_table(PULLS, an.groups(PULLS, an.score(DOC, RAW, PULLS)))
+    assert {r["who"] for r in rows} == {"Titan"} and all(r["vague"] is False for r in rows)
+
+
+def boss_pull(key, phases, hp):
+    return {"key": key, "kill": False, "duration": 300, "phases": phases, "casts": [],
+            "hp": [{"name": n, "max": 1, "add": False, "points": pts} for n, pts in hp]}
+
+
+def test_a_pull_that_reached_the_next_boss_with_only_one_phase_has_no_phase_data():
+    twin_dies = ("Twintania", [[1.0, 100.0], [155.0, 0.0]])
+    nael = ("Nael Deus Darnus", [[178.0, 100.0], [243.0, 61.0]])
+    assert an.phases_missing(boss_pull("x#1", [{"id": 1, "t": 0}], [twin_dies, nael])) is True
+    # the same pull with FFLogs' phases, a real P1 wipe at the transition, and two bosses at once are fine
+    assert an.phases_missing(boss_pull("x#2", [{"id": 1, "t": 0}, {"id": 2, "t": 170}], [twin_dies, nael])) is False
+    assert an.phases_missing(boss_pull("x#3", [{"id": 1, "t": 0}], [twin_dies])) is False
+    assert an.phases_missing(boss_pull("x#4", [{"id": 1, "t": 0}], [("A", [[0.0, 100.0], [60.0, 0.0]]),
+                                                                    ("B", [[0.0, 100.0], [90.0, 0.0]])])) is False

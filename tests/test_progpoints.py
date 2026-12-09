@@ -45,6 +45,70 @@ def test_bad_buff_conditions_are_rejected(bad):
 
 
 def test_fingerprint_of_existing_files_is_unchanged():
-    doc = pp.load_points(str(ROOT / "prog_points" / "UWU.json"))
+    doc = pp.load_points(str(ROOT / "tests" / "fixtures" / "real_prog_points" / "UWU.json"))   # frozen copy of the real file
     assert pp.needs(doc)["auras"] is True                     # Gaols: Woken on Titan
     assert pp.fingerprint(doc) == "27c8ce75caeaade4"
+
+
+# ---------------------------------------------------------------- gates (fight puzzles)
+# UCoB-like: Bahamut must leave P3 below 60% or P5 enrages. The gate sits on the first P5 point.
+GATED = {"points": [
+    {"name": "P3 start", "conditions": [{"type": "phase", "id": 3}]},
+    {"name": "P4 start", "conditions": [{"type": "phase", "id": 4}]},
+    {"name": "P5 start", "conditions": [{"type": "phase", "id": 5}],
+     "gate": {"name": "Bahamut pushed", "conditions": [{"type": "hp", "enemy": "Bahamut Prime", "lte": 60, "phase": 3}]}},
+    {"name": "P5 enrage", "conditions": [{"type": "time", "gte": 30, "since_phase": 5}]}]}
+
+
+def ucob_pull(bahamut):
+    """Phases 3, 4, 5 at 0/100/200 s; Bahamut's HP samples are (t, pct)."""
+    return {"duration": 260, "phases": [{"id": 3, "t": 0}, {"id": 4, "t": 100}, {"id": 5, "t": 200}],
+            "hp": [{"name": "Bahamut Prime", "max": 100, "points": bahamut}]}
+
+
+def test_hp_condition_can_be_limited_to_a_phase():
+    c = pp.normalize_condition({"type": "hp", "enemy": "Bahamut Prime", "lte": 60, "phase": 3})
+    assert c["phase"] == 3
+    assert pp.condition_time(c, ucob_pull([(10, 80), (90, 55)])) == 90
+    assert pp.condition_time(c, ucob_pull([(10, 80), (150, 55)])) is None       # only dropped in P4
+    assert pp.condition_time({**c, "phase": None}, ucob_pull([(10, 80), (150, 55)])) == 150
+
+
+def test_an_hp_condition_without_a_phase_keeps_its_old_shape():
+    """Existing files' fingerprints must not change, or every stored score would be redone."""
+    assert pp.normalize_condition({"type": "hp", "lte": 10}) == {"type": "hp", "enemy": None, "lte": 10.0}
+
+
+def test_a_gate_never_changes_the_score():
+    doc = pp.load_points(GATED)
+    unsolved = pp.evaluate(doc, ucob_pull([(10, 80), (90, 70)]))
+    solved = pp.evaluate(doc, ucob_pull([(10, 80), (90, 50)]))
+    assert unsolved["highest"]["idx"] == solved["highest"]["idx"] == 3
+    assert [r["idx"] for r in unsolved["reached"]] == [r["idx"] for r in solved["reached"]]
+
+
+def test_a_pull_past_a_gate_it_did_not_solve_lists_it_as_unsolved():
+    doc = pp.load_points(GATED)
+    assert pp.evaluate(doc, ucob_pull([(90, 70)]))["unsolved"] == [{"idx": 2, "name": "Bahamut pushed"}]
+    assert pp.evaluate(doc, ucob_pull([(90, 50)]))["unsolved"] == []
+    early = {**ucob_pull([(90, 70)]), "phases": [{"id": 3, "t": 0}, {"id": 4, "t": 100}], "duration": 150}
+    assert pp.evaluate(doc, early)["unsolved"] == []              # never got to P5: nothing to flag
+
+
+def test_gates_are_not_part_of_the_fingerprint_and_their_data_is_downloaded():
+    plain = pp.load_points({"points": [{**p, "gate": None} for p in GATED["points"]]})
+    doc = pp.load_points(GATED)
+    assert pp.fingerprint(doc) == pp.fingerprint(plain)
+    assert pp.needs(doc)["hp"] is True and pp.needs(plain)["hp"] is False
+    assert doc["points"][2]["gate"] == {"name": "Bahamut pushed", "mode": "all", "conditions": [
+        {"type": "hp", "enemy": "Bahamut Prime", "lte": 60.0, "phase": 3}]}
+    assert doc["points"][0]["gate"] is None
+
+
+def test_a_gate_needs_conditions_and_gets_a_default_name():
+    with pytest.raises(pp.ProgPointError):
+        pp.load_points({"points": [{"name": "x", "conditions": [{"type": "kill"}], "gate": {"conditions": []}}]})
+    doc = pp.load_points({"points": [{"name": "Ultima", "conditions": [{"type": "kill"}],
+                                      "gate": {"conditions": [{"type": "kill"}], "mode": "any"}}]})
+    assert doc["points"][0]["gate"]["name"] == "Puzzle before Ultima"
+    assert doc["points"][0]["gate"]["mode"] == "any"

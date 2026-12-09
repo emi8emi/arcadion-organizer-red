@@ -70,3 +70,13 @@ def test_nothing_extra_is_downloaded_when_not_needed():
     d = prog_scorer.build_pull(c, "CODE", META, FIGHT, {"casts": True, "hp": False, "phases": False, "auras": False})
     assert [x["dt"] for x in c.calls] == ["Casts"]
     assert "auras" not in d and "deaths" not in d
+
+
+def test_casts_keep_the_casters_game_id_and_the_actor_query_asks_for_it():
+    meta = {**META, "masterData": {**META["masterData"], "actors": META["masterData"]["actors"] + [
+        {"id": 5, "name": "Alexander", "type": "NPC", "gameID": 6358}]}}
+    c = FakeClient({("Casts", "Enemies"): [ev(12, type="cast", sourceID=5, abilityGameID=11121),
+                                           ev(13, type="cast", sourceID=2, abilityGameID=11121)]})
+    d = fflogs_api.build_fight(c, "CODE", meta, FIGHT)
+    assert [(x["src"], x.get("gid")) for x in d["casts"]] == [("Alexander", 6358), ("Titan", None)]
+    assert "gameID" in fflogs_api.META_QUERY.split("actors")[1].split("}")[0]
