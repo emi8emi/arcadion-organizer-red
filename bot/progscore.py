@@ -60,7 +60,12 @@ def _rows(doc):
 
 def checkpoints_match(db, fight_id, doc):
     """Do the fight's checkpoints equal the prog point file? Scorer idx values are only meaningful if so."""
-    return [(c["idx"], c["phase"], c["name"]) for c in db.checkpoints(fight_id)] == _rows(doc)
+    return checkpoints_match_rows(db.checkpoints(fight_id), doc)
+
+
+def checkpoints_match_rows(checkpoints, doc):
+    """checkpoints_match for checkpoint rows already read."""
+    return [(c["idx"], c["phase"], c["name"]) for c in checkpoints] == _rows(doc)
 
 
 def checkpoint_remap(old, new):

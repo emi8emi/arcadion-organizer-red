@@ -64,6 +64,26 @@ def _player_sort_key(discord_id):
     return (len(discord_id), discord_id)
 
 
+def export_checkpoints(cfg, fight, checkpoints):
+    """The fight's checkpoints for the solver. A point with tags in the prog point file carries them (`enrage` lets
+    the solver bump a player from it into the next phase); untagged points, and fights without a file that matches
+    the checkpoints, keep the plain {index, phase, name}."""
+    from . import progscore
+    try:
+        doc = progscore.load_doc(cfg, fight)
+        tags = {p["idx"]: p.get("tags") or [] for p in doc["points"]} if progscore.checkpoints_match_rows(
+            checkpoints, doc) else {}
+    except progscore.ProgPointError:
+        tags = {}
+    out = []
+    for c in checkpoints:
+        row = {"index": c["idx"], "phase": c["phase"], "name": c["name"]}
+        if tags.get(c["idx"]):
+            row["tags"] = list(tags[c["idx"]])
+        out.append(row)
+    return out
+
+
 def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
     """Current signups for `run` as solver input. Returns (data, warnings).
 
@@ -185,7 +205,7 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
         "version": EXPORT_VERSION,
         "run": {"name": run["name"], "timezone": cfg["timezone"]},
         "fight": {"name": fight["name"],
-                  "checkpoints": [{"index": c["idx"], "phase": c["phase"], "name": c["name"]} for c in checkpoints]},
+                  "checkpoints": export_checkpoints(cfg, fight, checkpoints)},
         "slots": slots,
         "players": players,
         "votes": votes_for_export(db, cfg, [p["id"] for p in players], as_of),

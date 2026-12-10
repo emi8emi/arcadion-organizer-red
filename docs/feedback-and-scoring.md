@@ -195,7 +195,9 @@ A fight's checkpoints live in `prog_points/<SHORT>.json` (written by the prog po
 into the database on every start, moving stored numbers (players' prog, snapshots, party targets, scorer results) to
 the new numbering by phase and name. Every fight gets a final `Clear` point automatically. The scorer reads a
 player's FFLogs reports, works out which prog points they reached and stores the highest. Points tagged `cleanup`
-have two modes: `normal` ignores the tag, `consistent` only counts a cleanup point reached in enough of the recent
+have two modes (below); points tagged `enrage` are the only ones the solver may bump a player from, to the first
+checkpoint of the next phase (an untagged phase end gets no bump; the tags go to the solver in the export, so adding
+one makes an existing draft stale). Cleanup modes: `normal` ignores the tag, `consistent` only counts a cleanup point reached in enough of the recent
 pulls (3 of 5 unless the file says otherwise). Setting `DEBUG_COMMANDS=1` adds the organizer testing commands
 `/debug score` (run the scorer for a member and store the highest prog they reached; their selected prog is not changed), `/debug setprog`, `/debug sync_checkpoints` (re-read
 the file now) and `/debug complete` (mark approved slots as ended so voting can start); the party-thread
