@@ -63,7 +63,8 @@
         }
       ],
       "tags": [
-        "cleanup"
+        "cleanup",
+        "enrage"
       ],
       "idx": 2
     },
@@ -140,7 +141,9 @@
           "phase": 2
         }
       ],
-      "tags": [],
+      "tags": [
+        "enrage"
+      ],
       "idx": 6
     },
     {
@@ -269,7 +272,9 @@
           "phase": 5
         }
       ],
-      "tags": [],
+      "tags": [
+        "enrage"
+      ],
       "idx": 13
     }
   ]

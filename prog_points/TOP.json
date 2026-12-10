@@ -264,7 +264,9 @@
           "phase": 6
         }
       ],
-      "tags": [],
+      "tags": [
+        "enrage"
+      ],
       "idx": 13
     }
   ]
