@@ -195,6 +195,24 @@
       "idx": 10
     },
     {
+      "phase": "P4: Kefka Says",
+      "name": "Enrage",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Ultima Upsurge",
+          "aid": null,
+          "source": "Kefka",
+          "kind": "cast",
+          "nth": 2,
+          "phase": 4
+        }
+      ],
+      "tags": [],
+      "idx": 11
+    },
+    {
       "phase": "P5: Ultima Kefka",
       "name": "Fresh",
       "mode": "all",
@@ -205,7 +223,7 @@
         }
       ],
       "tags": [],
-      "idx": 11
+      "idx": 12
     },
     {
       "phase": "P5: Ultima Kefka",
@@ -223,7 +241,7 @@
         }
       ],
       "tags": [],
-      "idx": 12
+      "idx": 13
     },
     {
       "phase": "P5: Ultima Kefka",
@@ -241,7 +259,7 @@
         }
       ],
       "tags": [],
-      "idx": 13
+      "idx": 14
     },
     {
       "phase": "P5: Ultima Kefka",
@@ -259,7 +277,7 @@
         }
       ],
       "tags": [],
-      "idx": 14
+      "idx": 15
     }
   ]
 }
