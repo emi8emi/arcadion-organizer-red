@@ -11,7 +11,7 @@ import logging
 from datetime import timedelta
 
 from . import characters as ch
-from . import prog_map, progpoints, progscore
+from . import cleanup_passes, prog_map, progpoints, progscore
 from .db import parse_iso
 from .fflogs_api import FFLogsError
 from .votes import party_end
@@ -284,6 +284,9 @@ async def _party_end(ctx, job, char):
     row, _ = progscore.store_reached(ctx, char, doc, state)
     if row is not None and row["confirmed_idx"] is not None:              # keep the prog map in step
         ctx.db.upsert_progress(char["lodestone_id"], fight["id"], {"checkpoint_idx": row["confirmed_idx"]}, ctx.now())
+    if char["lodestone_id"]:                                              # scored pulls past cleanup points
+        ctx.db.save_cleanup_passes(char["lodestone_id"], fight["id"], cleanup_passes.from_state(doc, state), None,
+                                   full=False)
     if _window_pulls(state, start, end):
         ctx.db.finish_prog_job(job["id"], "done", ctx.now())
         return
