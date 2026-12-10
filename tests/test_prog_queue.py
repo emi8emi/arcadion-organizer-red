@@ -177,8 +177,17 @@ def test_relink_inside_cache_makes_no_job(ctx, scans):
     assert ctx.db.prog_job_counts() == {} and ctx.db.character_scan(char["lodestone_id"])["unlinked_utc"] is None
 
 
+def test_no_scheduled_refresh_by_default(ctx):
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=1, name="Ann Tank", fflogs_id=901)
+    ctx.db.save_scan(char_named(ctx, "Ann Tank")["lodestone_id"], 901, None, NOW - timedelta(days=60))
+    assert prog_queue.queue_refreshes(ctx) == 0 and ctx.db.prog_job_counts() == {}
+
+
 def test_refreshes_are_queued_weekly_and_run_incrementally(ctx, scans, clock):
     synced(ctx)
+    ctx.cfg["prog_refresh_days"] = 7
     ctx.fflogs = Logs(NOW, ctx)
     add_char(ctx, uid=1, name="Ann Tank", fflogs_id=901)
     add_char(ctx, uid=2, name="Bo Heal", fflogs_id=902)
