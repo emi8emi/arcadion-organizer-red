@@ -1,14 +1,10 @@
-"""Prog scoring glue: prog point files, stored scorer state per character, and the two cleanup modes.
+"""Prog scoring glue: prog point files and stored scorer state per character.
 
 No Discord imports. The scorer itself (prog_scorer.py, progpoints.py, fflogs_api.py) is a standalone,
 stdlib-only package that is copied here unchanged.
 
-Modes for points tagged `cleanup` (see `effective_highest`):
-  normal       the tag is ignored: the highest point reached in any pull counts.
-  consistent   a cleanup point only counts when the tag check passed for it (reached in at least `min` of the
-               most recent `of` pulls, 3 of 5 unless the prog point file says otherwise), or when the next
-               non-cleanup point was reached that consistently. A failed cleanup point blocks itself and everything
-               after it, but only for a character whose current prog is below it.
+Points tagged `cleanup` do not change the reached prog; how often a character got past them is counted in
+cleanup_passes.py and used for seating (trust.py).
 """
 import json
 import logging
@@ -20,8 +16,6 @@ from .config import ROOT
 from .db import iso
 from .fflogs_api import FFLogsError
 
-MODES = ("normal", "consistent")
-CLEANUP_TAG = "cleanup"
 
 log = logging.getLogger("raidbot")
 ProgPointError, ScorerError = progpoints.ProgPointError, prog_scorer.ScorerError
@@ -193,70 +187,6 @@ def save_state(db, char_id, encounter, state, now):
 
 # ------------------------------------------------------------------ the two modes
 
-def _next_point(doc, pt, tag):
-    """idx of the first point after `pt` that does not carry `tag`, or None."""
-    return min((q["idx"] for q in doc["points"] if q["idx"] > pt["idx"] and tag not in q["tags"]), default=None)
-
-
-def cleanup_report(doc, state, tag=CLEANUP_TAG, default_rule=(3, 5)):
-    """Per tagged point: is it consistent? -> {'consistent', 'points': [{idx, name, phase, reached, of, need, ok, via_next}]}
-    or None when nothing carries the tag.
-
-    A point is ok when it was reached in at least `min` of the most recent `of` pulls, OR when the next
-    non-tagged point was reached that consistently (moving on for good means the cleanup was done). Passing to
-    the next point only once or twice does not count: the player may have been lucky, or everyone was dead."""
-    pulls = sorted((p for p in state["pulls"].values() if "reached" in p), key=lambda p: p.get("at") or 0, reverse=True)
-    out = {"consistent": True, "points": []}
-    for pt in doc["points"]:
-        if tag not in pt["tags"]:
-            continue
-        rule = doc.get("tag_rules", {}).get(tag) or {"min": default_rule[0], "of": default_rule[1]}
-        window = pulls[:rule["of"]]
-        own = sum(1 for p in window if pt["idx"] in p["reached"])
-        nxt = _next_point(doc, pt, tag)
-        via = sum(1 for p in window if nxt is not None and max(p["reached"], default=-1) >= nxt)
-        ok = own >= rule["min"] or via >= rule["min"]
-        out["points"].append({"idx": pt["idx"], "name": pt["name"], "phase": pt["phase"], "reached": own,
-                              "of": len(window), "need": rule["min"], "ok": ok, "via_next": via})
-        out["consistent"] = out["consistent"] and ok
-    return out if out["points"] else None
-
-
-def failed_cleanup_points(doc, state, tag=CLEANUP_TAG):
-    """idx of the tagged points whose consistency check failed."""
-    rep = cleanup_report(doc, state, tag)
-    return {p["idx"] for p in rep["points"] if not p["ok"]} if rep else set()
-
-
-def effective_highest(doc, state, mode="normal", current=None):
-    """{'idx', 'phase', 'name', 'pull'} of the player's highest point under `mode`, or None if none was reached.
-
-    'consistent': a cleanup point that failed its check blocks itself and everything after it, so the result
-    is the highest point reached before it. This only applies while the character's current prog (`current`,
-    a checkpoint idx or None) is below that cleanup point; someone already past it has proven it before."""
-    if mode not in MODES:
-        raise ValueError(f"mode must be one of {', '.join(MODES)}")
-    if mode == "normal":
-        return state.get("highest")
-    blocking = [i for i in failed_cleanup_points(doc, state) if current is None or current < i]
-    cap = min(blocking, default=None)
-    info = {p["idx"]: p for p in doc["points"]}
-    best = None
-    for key, pull in state["pulls"].items():
-        for idx in pull.get("reached", []):
-            if (cap is None or idx < cap) and (best is None or idx > best["idx"]):
-                best = {"idx": idx, "phase": info[idx]["phase"], "name": info[idx]["name"], "pull": key}
-    return best
-
-
-def cleanup_lines(doc, state):
-    """Human-readable consistency of the cleanup points, one per line (empty when none are tagged)."""
-    rep = cleanup_report(doc, state)
-    return [f"{'✅' if p['ok'] else '❌'} {p['phase']} {p['name']}: reached in {p['reached']} of the last "
-            f"{p['of']} pulls (needs {p['need']}), went on to the next point in {p['via_next']}"
-            for p in rep["points"]] if rep else []
-
-
 # ------------------------------------------------------------------ confirmed prog (never goes down)
 
 def get_scores(db, char_id, encounter):
@@ -284,8 +214,8 @@ def record_result(db, char_id, encounter, chosen, mode, state, now, replace=Fals
     return get_scores(db, char_id, encounter), raised
 
 
-def store_reached(ctx, char, doc, state, mode=None, replace=False):
-    """Store the highest point `state` shows under `mode` as this character's reached prog (it only ever goes up,
+def store_reached(ctx, char, doc, state, replace=False):
+    """Store the highest point `state` shows as this character's reached prog (it only ever goes up,
     unless `replace`: see record_result). Returns (prog_scores row, raised). The prog the player selected when
     signing up is never touched."""
     enc = doc["encounter_id"]
@@ -295,10 +225,7 @@ def store_reached(ctx, char, doc, state, mode=None, replace=False):
             ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc) VALUES (?, ?, ?, ?) "
                                 "ON CONFLICT DO NOTHING", (char["id"], enc, json.dumps(state), iso(ctx.now())))
         stored = get_scores(ctx.db, char["id"], enc)
-    chosen = effective_highest(doc, state, mode or ctx.cfg.get("prog_mode", "normal"),
-                               None if replace else stored["confirmed_idx"])
-    return record_result(ctx.db, char["id"], enc, chosen, mode or ctx.cfg.get("prog_mode", "normal"), state, ctx.now(),
-                         replace=replace)
+    return record_result(ctx.db, char["id"], enc, state.get("highest"), "normal", state, ctx.now(), replace=replace)
 
 
 # ------------------------------------------------------------------ scoring

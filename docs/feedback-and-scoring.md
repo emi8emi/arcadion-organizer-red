@@ -194,10 +194,11 @@ direction would need an aggregated pair format and a small solver change. That i
 A fight's checkpoints live in `prog_points/<SHORT>.json` (written by the prog point editor) and the bot syncs them
 into the database on every start, moving stored numbers (players' prog, snapshots, party targets, scorer results) to
 the new numbering by phase and name. Every fight gets a final `Clear` point automatically. The scorer reads a
-player's FFLogs reports, works out which prog points they reached and stores the highest. Points tagged `cleanup`
-have two modes: `normal` ignores the tag, `consistent` only counts a cleanup point reached in enough of the recent
-pulls (3 of 5 unless the file says otherwise). Setting `DEBUG_COMMANDS=1` adds the organizer testing commands
-`/debug score` (run the scorer for a member and store the highest prog they reached; their selected prog is not changed), `/debug setprog`, `/debug sync_checkpoints` (re-read
+player's FFLogs reports, works out which prog points they reached and stores the highest. A point tagged `cleanup`
+does not change the reached prog; it is a mechanic players have to clear reliably, checked for seating (see cleanup
+passes below). Setting `DEBUG_COMMANDS=1` adds the organizer testing commands
+`/debug score` (run the scorer for a member and store the highest prog they reached, and show how often they got past
+each cleanup point; their selected prog is not changed), `/debug setprog`, `/debug sync_checkpoints` (re-read
 the file now) and `/debug complete` (mark approved slots as ended so voting can start); the party-thread
 testing commands (`/debug parties`, `/debug clear_day`, `/debug cleanup`) are in [running-events.md](running-events.md).
 
@@ -221,9 +222,23 @@ events). A claim at or below `L` stands.
 | medium | `L+1` | `L+2` |
 | high (≥ 0.7) | `L+1` | `L+2`, cheaper |
 
-Never above the claim. For low and medium, every checkpoint tagged `cleanup` passed on the way (`L <= cleanup < seat`)
-costs one step: a normal seat becomes a try, a try is not allowed. High trust ignores cleanup, and its tries cost the
-solver less: the export adds `scores.unready_scale` (`trust_high_unready_scale`, 0.5), which multiplies `unready`.
+Never above the claim. For low and medium, every unproven checkpoint tagged `cleanup` passed on the way
+(`L <= cleanup < seat`) costs one step: a normal seat becomes a try, a try is not allowed. High trust ignores cleanup,
+and its tries cost the solver less: the export adds `scores.unready_scale` (`trust_high_unready_scale`, 0.5), which
+multiplies `unready`.
+
+**Cleanup passes** (`bot/cleanup_passes.py`; design `docs/superpowers/specs/2026-12-10-cleanup-passes-design.md`).
+A cleanup is **proven** when the player has cleared the fight, when their FFLogs logs (before rust) are at least
+`cleanup_proven_distance` (3) checkpoints past it, or when they got past it `cleanup_passes_needed` (3) times (pulls
+they were in that reached any later checkpoint, a later phase or a kill; failures do not count and passes never
+expire; party-level, so a player carried through counts). For low and medium, the first cleanup below `L` that is not
+proven caps `L` at it (seated as still progging it; the `Trust:` line says e.g. "Nails passed 1/3"), and proven
+cleanups cost no step. Passes are counted by the FFLogs scan: pulls that ended in a later phase count free; pulls that
+ended in the cleanup's own phase are scored (casts), furthest first, until enough passed, one did not, or
+`cleanup_score_cap` (10) were scored. The party-end lookup adds passes from the pulls it scores. A pull is stored once
+(`cleanup_passes` table). Counts are valid for one version of the prog point file and its cleanup tags: until a full
+read has counted them (a signup recheck), or after the file changes, the player is seated as without counts. The scan
+reads at most 500 reports, so older passes are not seen.
 
 - **Grace:** until a player has finished `trust_grace_parties` (3) parties on the fight as non-helper, the claim is
   never capped (max = claim), but ready is the table's, so the solver still prefers the normal seat. One finished party

@@ -78,7 +78,6 @@ DEFAULTS = {
     "prog_register_budget_share": 0.5,  # registrations and refreshes run only under this share of the hourly points
     "prog_party_budget_share": 0.9,     # party-end lookups run only under this share
     "prog_best_pull_candidates": 25,    # reports whose players are read (1 point each) to find the furthest pull the character was in
-    "prog_mode": "normal",              # cleanup-tag handling for reached prog (see progscore.MODES)
     # Prog trust (docs/feedback-and-scoring.md): where the export says a player is ready to be seated
     "trust_band_low": 0.4,              # trust below this is low
     "trust_band_high": 0.7,             # at or above this is high

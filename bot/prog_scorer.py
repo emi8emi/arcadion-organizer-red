@@ -11,7 +11,6 @@ Script (blocking client)::
     prog_scorer.score_player(fflogs_api.Client(cid, secret), doc, state, "Emi Lune", doc["encounter_id"],
                              server="Cactuar", region="NA", count=20)
     state["highest"]   # {'idx': 12, 'phase': ..., 'name': ..., 'pull': 'CODE#3', 't': 412.5}
-    state["tags"]      # per-tag consistency, see progpoints.tag_report
 
 Discord bot (asyncio; FFLogs calls run in a worker thread so the event loop is never blocked)::
 
@@ -212,11 +211,10 @@ def record_pull(state, code, fight, result, at=0):
 # ---------------- scoring ----------------
 
 def score_player(client, doc, state, name, encounter, reports=None, count=10, server=None, region=None,
-                 fflogs_id=None, rule=(3, 5), progress=None, checkpoint=None):
+                 fflogs_id=None, progress=None, checkpoint=None):
     """Score up to `count` of the player's recent reports (or the explicit `reports` codes) into `state`.
 
-    Pulls already in `state` are skipped, so repeat calls only download what is new. `rule` = default
-    (min, of) consistency for tags without their own tag_rules entry. `progress(event_dict)` is told about each
+    Pulls already in `state` are skipped, so repeat calls only download what is new. `progress(event_dict)` is told about each
     report and pull; `checkpoint(state)` is called after every report. Returns `state` (also updated in place).
     """
     check_state(state, doc, name, encounter)
@@ -233,10 +231,8 @@ def score_player(client, doc, state, name, encounter, reports=None, count=10, se
             state["encounter_name"] = state.get("encounter_name") or f.get("name") or ""
             if progress:
                 progress({"event": "pull", "code": code, "fight": f["id"], "key": key, **state["pulls"][key]})
-        state["tags"] = pp.tag_report(doc, state["pulls"].values(), rule)
         if checkpoint:
             checkpoint(state)
-    state["tags"] = pp.tag_report(doc, state["pulls"].values(), rule)
     return state
 
 

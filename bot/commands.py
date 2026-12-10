@@ -192,19 +192,17 @@ class DebugGroup(app_commands.Group):
         await handlers.debug_setprog(self.ctx, interaction, member, checkpoint, content)
 
     @app_commands.command(name="score", description="Testing: score a player's FFLogs and store the highest prog they reached")
-    @app_commands.describe(member="Whose logs", mode="normal ignores the cleanup tag; consistent requires cleanup points to pass the check",
+    @app_commands.describe(member="Whose logs",
                            count="Most reports to read (default 10)",
                            hours="Only reports from the last N hours (default 48, 0 = no limit)",
                            character="Which character, if they have several",
                            reset="Throw away stored scores and start over",
                            content="The fight (optional while there is only one)")
-    @app_commands.choices(mode=[app_commands.Choice(name="Normal (ignore cleanup tag)", value="normal"),
-                                app_commands.Choice(name="Consistent (check cleanup tag)", value="consistent")])
     async def score(self, interaction: discord.Interaction, member: discord.Member,
-                    mode: app_commands.Choice[str], count: int = 10, character: Optional[str] = None,
+                    count: int = 10, character: Optional[str] = None,
                     reset: bool = False, content: Optional[str] = None,
                     hours: Optional[int] = None):
-        await handlers.debug_score(self.ctx, interaction, member, mode.value, count, character, reset, content, hours)
+        await handlers.debug_score(self.ctx, interaction, member, count, character, reset, content, hours)
 
     @app_commands.command(name="recheck", description="Testing: queue FFLogs rechecks of stale prog, and say why or why not")
     @app_commands.describe(member="One player (leave empty: everyone signed up to an open run)",
