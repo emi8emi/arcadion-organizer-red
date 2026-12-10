@@ -420,7 +420,10 @@ class LimitsModal(discord.ui.Modal):
             )
 
         reachable = [c for c in view.checkpoints if c["idx"] <= prog][-25:]
-        current_min = max(prog - lim["drop_checkpoints"], reachable[0]["idx"])
+        # Nothing saved yet: offer the lowest checkpoint. Once saved, show the saved choice (even "no lower"),
+        # so opening the form to change only the per-day limit does not change it.
+        current_min = (reachable[0]["idx"] if lim["is_default"]
+                       else max(prog - lim["drop_checkpoints"], reachable[0]["idx"]))
 
         self.min_select = discord.ui.Select(
             min_values=1,
