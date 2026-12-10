@@ -1338,6 +1338,24 @@ class DB:
             (fight_id, before, [str(i) for i in ids])).fetchall()
         return {r["discord_id"]: r["ended"] for r in rows}
 
+    def grace_inputs(self, ids, fight_id, before, reasons, min_reporters):
+        """{discord_id: {"parties", "reported", "reached"}} over parties of runs of this fight that ended before `before`
+        (ISO) with the player seated as a non-helper: how many, whether in one of them at least `min_reporters`
+        different other players made a not-dismissed report with one of `reasons`, and the furthest checkpoint their
+        party-end FFLogs check reached (None if none was checked). Players without such a party are left out."""
+        rows = self.conn.execute(
+            "SELECT m.discord_id, COUNT(*) AS parties, MAX(f.reached_idx) AS reached, "
+            "COALESCE(BOOL_OR((SELECT COUNT(DISTINCT h.reporter_id) FROM party_holdbacks h WHERE h.party_id = p.id "
+            "AND h.target_id = m.discord_id AND h.reporter_id <> m.discord_id AND h.reason = ANY(?) "
+            "AND h.dismissed_utc IS NULL AND h.created_utc < ?) >= ?), FALSE) AS reported "
+            "FROM parties p JOIN runs r ON r.id = p.run_id JOIN party_members m ON m.party_id = p.id "
+            "LEFT JOIN party_fflogs f ON f.party_id = p.id "
+            "WHERE r.fight_id = ? AND p.ended_utc IS NOT NULL AND p.ended_utc < ? AND m.is_helper = 0 "
+            "AND m.discord_id = ANY(?) GROUP BY m.discord_id",
+            (list(reasons), before, min_reporters, fight_id, before, [str(i) for i in ids])).fetchall()
+        return {r["discord_id"]: {"parties": r["parties"], "reported": bool(r["reported"]), "reached": r["reached"]}
+                for r in rows}
+
     def trust_inputs(self, ids, before):
         """Everything trust is computed from, for every fight, as known before `before` (ISO):
         claims: one per (run, player), the run's latest snapshot day; parties: ended parties with an FFLogs check;

@@ -33,25 +33,30 @@ def test_bands():
     assert [band_of(v, CFG) for v in (0.1, 0.4, 0.69, 0.7, 1.0)] == ["low", "medium", "medium", "high", "high"]
 
 
-@pytest.mark.parametrize("band,claim,ready,mx", [
-    ("low", 7, 6, 6), ("medium", 7, 7, 7), ("high", 7, 7, 7),          # small gap from 6
-    ("low", 8, 5, 5), ("medium", 8, 5, 5), ("high", 8, 5, 8),          # stretch from Nails (5) to Titan fresh
+@pytest.mark.parametrize("band,shown,claim,ready,mx", [
+    ("low", 2, 9, 2, 3), ("medium", 2, 9, 3, 4), ("high", 2, 9, 3, 4),      # no cleanup on the way
+    ("low", 6, 7, 6, 7), ("medium", 6, 7, 7, 7),                              # claim = L+1
+    ("low", 5, 9, 5, 5), ("medium", 5, 9, 5, 6), ("high", 5, 9, 6, 7),      # L is Nails: low/medium pay a step
+    ("low", 4, 9, 4, 5), ("medium", 4, 9, 5, 5), ("high", 4, 9, 5, 6),      # Nails is L+1: passing it to L+2 costs
+    ("medium", 11, 12, 12, 12), ("high", 12, 12, 12, 12),                    # clipped at the last checkpoint / claim
 ])
-def test_the_table(band, claim, ready, mx):
-    shown = 6 if claim == 7 else 5
+def test_the_table(band, shown, claim, ready, mx):
     p = place(CPS, claim, fresh(shown), band, AT, CFG)
     assert (p.ready, p.max) == (ready, mx)
 
 
-def test_far_with_low_or_medium_trust_is_what_they_showed():
-    for band in ("low", "medium"):
-        p = place(CPS, 12, fresh(1), band, AT, CFG)
-        assert (p.ready, p.max) == (1, 1)
+def test_high_trust_pays_less_for_a_try():
+    assert place(CPS, 9, fresh(2), "high", AT, CFG).unready_scale == 0.5
+    assert place(CPS, 9, fresh(2), "medium", AT, CFG).unready_scale == 1.0
 
 
-def test_high_trust_far_goes_to_the_phase_after_what_they_showed():
-    p = place(CPS, 12, fresh(1), "high", AT, CFG)
-    assert (p.ready, p.max) == (4, 7)
+def test_grace_never_caps_the_claim_but_keeps_the_normal_seat():
+    p = place(CPS, 12, fresh(1), "medium", AT, CFG, grace=True)
+    assert (p.ready, p.max) == (2, 12) and "grace" in p.why
+
+
+def test_grace_does_not_touch_a_backed_claim():
+    assert place(CPS, 6, fresh(9), "medium", AT, CFG, grace=True) == place(CPS, 6, fresh(9), "medium", AT, CFG)
 
 
 def test_a_backed_claim_stands_and_says_nothing():
@@ -66,7 +71,7 @@ def test_unknown_shown_keeps_the_claim():
 
 def test_momentum_lowers_the_band():                       # 25 days: no rust yet (under 30), momentum at 20
     p = place(CPS, 7, Evidence(6, AT - timedelta(days=25), AT, 0), "medium", AT, {**CFG, "trust_momentum_days": 20})
-    assert (p.ready, p.max) == (6, 6)
+    assert (p.ready, p.max) == (6, 7)                    # judged as low: the claim is only a try
 
 
 @pytest.mark.parametrize("days,inactive,kills,steps", [
@@ -78,16 +83,18 @@ def test_rust_steps(days, inactive, kills, steps):
     assert rust_steps(Evidence(9, ago(days), ago(inactive), kills), AT, CFG) == steps
 
 
-def test_rust_beats_trust_but_high_trust_may_try_at_what_they_reached():
-    ev = Evidence(12, AT - timedelta(days=400), AT - timedelta(days=400), 30)      # 30 clears, a year away
-    med, high = place(CPS, 12, ev, "medium", AT, CFG), place(CPS, 12, ev, "high", AT, CFG)
-    assert (med.ready, med.max) == (11, 11) and (high.ready, high.max) == (11, 12)
-    assert "rust" in med.why
+def test_rust_lowers_the_logs_the_table_starts_from():   # away 30+ days also drops medium to low (momentum)
+    ev = Evidence(12, AT - timedelta(days=400), AT - timedelta(days=400), 30)    # 30 clears: rust capped at 1, L = 11
+    p = place(CPS, 12, ev, "medium", AT, CFG)
+    assert (p.ready, p.max) == (11, 12)
+    ev2 = Evidence(12, AT - timedelta(days=100), AT - timedelta(days=1), 0)      # rust 2: L = 10
+    p = place(CPS, 12, ev2, "medium", AT, CFG)
+    assert (p.ready, p.max) == (10, 11) and "rust" in p.why
 
 
 def test_rust_never_goes_below_the_first_checkpoint():
     p = place(CPS, 1, Evidence(1, AT - timedelta(days=400), AT - timedelta(days=400), 0), "medium", AT, CFG)
-    assert (p.ready, p.max) == (0, 0)
+    assert (p.ready, p.max) == (0, 1)
 
 
 def test_helpers_keep_their_claim():
@@ -95,5 +102,12 @@ def test_helpers_keep_their_claim():
     assert (p.ready, p.max) == (9, 9)
 
 
-def test_why_names_the_roadblock_and_the_band():
-    assert place(CPS, 8, fresh(5), "medium", AT, CFG).why == "stretch past Nails, medium trust"
+def test_why_names_the_cleanup_and_the_band():
+    assert place(CPS, 9, fresh(5), "medium", AT, CFG).why == "past Nails, medium trust"
+    assert place(CPS, 9, fresh(2), "high", AT, CFG).why == "high trust"
+
+
+def test_why_names_only_a_cleanup_that_held_them_back():
+    # L = 3, claim 6: medium sits at 4 and may try 5 either way; Nails (5) is past the furthest seat, so it is not why
+    p = place(CPS, 6, fresh(3), "medium", AT, CFG)
+    assert (p.ready, p.max) == (4, 5) and p.why == "medium trust"
