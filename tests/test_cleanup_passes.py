@@ -153,3 +153,29 @@ def test_from_state_skips_the_map_placeholder_pull(ctx, tmp_path):
     uwu = real(ctx, tmp_path, "UWU").doc
     state = {"pulls": {"fflogs-map#0": {"highest": 6, "kill": False}}}   # written by the prog map, not a real pull
     assert cp.from_state(uwu, state) == {}
+
+
+def test_fru_p2_pulls_are_scored_though_no_p2_point_has_a_phase_condition(ctx, tmp_path, full):
+    fru = real(ctx, tmp_path, "FRU")                      # P2 points are casts only: a P2 pull's summary is P1 Fresh
+    scored, calls = full
+    scored.update({("R1", 1): 6, ("R1", 2): 6})           # both got past Light Rampant (5)
+    cands = [("R1", 1000, fpull(i, 1079, 1, 10.0 * i)) for i in (1, 2)]
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), fru, cands, {5: 3})
+    assert sorted(got[5]) == [("R1", 1), ("R1", 2)]
+
+
+def test_a_point_listed_out_of_phase_order_keeps_its_cleanup_scored(ctx, tmp_path, full):
+    dsr = real(ctx, tmp_path, "DSR")                      # Wroth Flames (11, P6); P7 Fresh is 12, Wyrmsbreath 2 (P6) is 13
+    scored, calls = full
+    scored[("R1", 1)] = 13
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), dsr, [("R1", 1000, fpull(1, 1076, 6, 30.0))], {11: 3})
+    assert got == {11: [("R1", 1)]}
+
+
+def test_an_already_scored_pull_is_not_scored_again(ctx, tmp_path, full):
+    uwu = real(ctx, tmp_path, "UWU")
+    scored, calls = full
+    ctx.fflogs = logs = ScriptedLogs(actors={"R1": ANN})
+    got = run_async(cp.count(prog_map.CostMeter(logs), ctx, ann(ctx), uwu, [("R1", 1000, fpull(1, 1074, 2, 20.0))],
+                             {5: 3}, {}, {}, scored={("R1", 1): 6}))
+    assert got == {5: [("R1", 1)]} and scored_count(calls) == 0

@@ -327,23 +327,25 @@ def _mirror(ctx, char, target, idx, code, f, start, replace=False):
     progscore.store_reached(ctx, char, doc, state, replace=replace)
 
 
-async def _count_passes(meter, ctx, char, target, cands, row, incremental, cache):
-    """({cleanup idx: [(code, fight id)]}, counted): new passes of the cleanup points only passes can prove
-    (cleanup_passes); `counted` is False when nothing could be counted, so the fight must not read as counted."""
+async def _count_passes(meter, ctx, char, target, cands, row, incremental, cache, scored):
+    """{cleanup idx: [(code, fight id)]}: new passes of the cleanup points only passes can prove (cleanup_passes).
+    `scored`: pulls this scan already scored in full ({(code, fight id): idx})."""
     stored = ctx.db.progress_of(char["lodestone_id"]).get(target.fight_id)
+    if stored and not incremental and stored["points_hash"] != progpoints.fingerprint(target.doc):
+        stored = None                                   # scored with other points: this read's logs replace it
     logs = max((i for i in (row.get("checkpoint_idx"), stored["checkpoint_idx"] if stored else None) if i is not None),
                default=None)
     todo = cleanup_passes.to_count(target.doc, logs, row.get("kills") or 0, ctx.cfg)
     if not todo:
-        return {}, True
+        return {}
     have_hash, have = ctx.db.pass_pulls(char["lodestone_id"], target.fight_id)
     if not incremental and have_hash != cleanup_passes.counted_with(target.doc):
         have = {}                                       # counted with other prog points: this full read starts over
     needed = ctx.cfg.get("cleanup_passes_needed", 3)
     need = {c: needed - len(have.get(c, ())) for c in todo if needed - len(have.get(c, ())) > 0}
     if not need:
-        return {}, True
-    return await cleanup_passes.count(meter, ctx, char, target, cands, need, have, cache), True
+        return {}
+    return await cleanup_passes.count(meter, ctx, char, target, cands, need, have, cache, scored)
 
 
 async def scan_character(ctx, char, *, persist=True, incremental=False):
@@ -406,6 +408,7 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
                 continue
             code, start, f = hit
             row = rows[t.fight_id]
+            scored = {}
             row.update({"best_report": code, "best_fight_id": f["id"], "best_encounter": f["encounterID"],
                         "best_phase": f.get("lastPhase"), "best_phase_abs": f.get("lastPhaseAsAbsoluteIndex") or 0,
                         "best_intermission": int(bool(f.get("lastPhaseIsIntermission"))),
@@ -417,14 +420,15 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
             else:
                 idx = summary_checkpoint(t, f)                     # the full scorer can only add to it
                 full_idx = await _full_checkpoint(meter, ctx, char, t, code, f)
+                scored[(code, f["id"])] = full_idx
                 idx = max(i for i in (idx, full_idx, -1) if i is not None)
                 if idx is not None and idx >= 0:
                     row["checkpoint_idx"] = max(row.get("checkpoint_idx") or 0, idx)
             best[t.fight_id] = (code, f, start)
             if char.get("lodestone_id"):
-                passes[t.fight_id], ok = await _count_passes(meter, ctx, char, t, cands, row, incremental, cache)
-                if ok:
-                    counted.add(t.fight_id)
+                passes[t.fight_id] = await _count_passes(meter, ctx, char, t, cands, row, incremental, cache,
+                                                         scored)
+                counted.add(t.fight_id)
     result.per_fight = rows
     result.points, result.by_kind = meter.total, dict(meter.by_kind)
     if persist:

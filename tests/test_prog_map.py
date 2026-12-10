@@ -516,3 +516,10 @@ def test_a_full_read_that_finds_no_pull_leaves_the_passes_uncounted(ctx, tmp_pat
     scan(ctx, logs)
     assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {}   # not "0 passes"
     assert ctx.db.pass_pulls("LANN", uwu.fight_id) == ("old points", {5: {("OLD", 1)}})                # nor wiped
+
+
+def test_counting_after_a_prog_point_change_uses_the_new_logs(ctx, tmp_path, full):
+    uwu = shipped_uwu(ctx, tmp_path)
+    ctx.db.upsert_progress("LANN", uwu.fight_id, {"checkpoint_idx": 9}, NOW, points_hash="old points")
+    scan(ctx, titan_logs(full))                           # rescored with the new points: Mario kart (6)
+    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {"LANN": {5: 3}}

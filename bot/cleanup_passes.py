@@ -34,24 +34,44 @@ def _phase(doc, idx):
     return next((p["phase"] for p in doc["points"] if p["idx"] == idx), None)
 
 
+def _summary_sees(doc, point):
+    """Can a pull's summary alone (phase reached, duration, kill; boss % in a fight without phases) show this point?
+    The same fields prog_map._summary_pull builds."""
+    kinds = {"phase", "time", "kill"}
+    if not any(c["type"] == "phase" for p in doc["points"] for c in p["conditions"]):
+        kinds.add("hp")
+    seen = [c["type"] in kinds for c in point["conditions"]]
+    return bool(seen) and (any(seen) if point.get("mode") == "any" else all(seen))
+
+
+def _base(doc, idx):
+    """The furthest point at or before `idx` a summary can show (-1: none): a pull that ended between it and `idx`
+    has exactly this summary, whatever phase it ended in."""
+    return max((p["idx"] for p in doc["points"] if p["idx"] <= idx and _summary_sees(doc, p)), default=-1)
+
+
 def _summary_decides(doc, idx):
-    """True when the point after `idx` starts a new phase by a phase condition: a pull's summary shows reaching it."""
-    nxt = min((p for p in doc["points"] if p["idx"] > idx), key=lambda p: p["idx"], default=None)
-    return (nxt is not None and nxt["phase"] != _phase(doc, idx)
-            and any(c["type"] == "phase" for c in nxt["conditions"]))
+    """True when a pull's summary alone shows whether it got past `idx`: the next point is one a summary can show,
+    and no point after `idx` that only casts can show belongs to `idx`'s phase (the files are not always in phase
+    order: DSR lists a P6 point after P7 Fresh)."""
+    after = sorted((p for p in doc["points"] if p["idx"] > idx), key=lambda p: p["idx"])
+    phase = _phase(doc, idx)
+    return (bool(after) and _summary_sees(doc, after[0])
+            and not any(p["phase"] == phase and not _summary_sees(doc, p) for p in after))
 
 
-async def count(meter, ctx, char, target, cands, need, known, cache):
+async def count(meter, ctx, char, target, cands, need, known, cache, scored=None):
     """{cleanup idx: [(code, fight id)]}: up to need[idx] pulls the character was in that got past it, leaving out
     the pulls already stored for it (`known`: {idx: {(code, fight id)}}). Pulls whose summary is already past it count free; then pulls that ended in the cleanup's own phase
     (or that the summary cannot place) are scored, furthest first, until enough passed, one did not (the rest got less far), or `cleanup_score_cap`
-    pulls were scored in this call (one fight of a scan). A cleanup whose next point starts a new phase is never
+    pulls were scored in this call (one fight of a scan; `scored`: {(code, fight id): idx} of pulls already scored,
+    such as the scan's best pull, which cost nothing again). A cleanup whose next point starts a new phase is never
     scored: the summary already shows whether a pull got there. New player-list lookups stop at
     `prog_best_pull_candidates` reports, as for the best pull."""
     from . import prog_map
     budget = ctx.cfg.get("cleanup_score_cap", 10)
     lookups = ctx.cfg.get("prog_best_pull_candidates", 25)
-    scored, summ, inside = {}, {}, {}
+    scored, summ, inside = dict(scored or {}), {}, {}
     looked = set()
 
     def summary(f):
@@ -84,13 +104,12 @@ async def count(meter, ctx, char, target, cands, need, known, cache):
                 break
             if await was_in(code, f):
                 got.append((code, f["id"]))
-        phase = _phase(target.doc, c)
         if _summary_decides(target.doc, c):
             out[c] = got
             continue
-        # ended in the cleanup's phase, or the summary cannot place the pull (a file with no phase conditions)
-        same = sorted((p for p in cands if (p[0], p[2]["id"]) not in mine and (
-                           summary(p[2]) < 0 or (summary(p[2]) <= c and _phase(target.doc, summary(p[2])) == phase))),
+        base = _base(target.doc, c)
+        # ended after the last point a summary shows before the cleanup, or the summary cannot place the pull
+        same = sorted((p for p in cands if (p[0], p[2]["id"]) not in mine and summary(p[2]) in (base, -1)),
                       key=lambda p: prog_map.rank_key(p[2], target), reverse=True)
         for code, _, f in same:
             if len(got) >= need[c]:
