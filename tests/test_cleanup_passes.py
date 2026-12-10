@@ -116,3 +116,11 @@ def test_from_state_counts_pulls_past_each_cleanup(ctx, tmp_path):
     got = cp.from_state(uwu, state)
     assert sorted(got[2]) == [("A", 2), ("B", 7), ("C", 3)]
     assert sorted(got[5]) == [("B", 7), ("C", 3)]
+
+
+def test_tagging_another_cleanup_changes_what_the_counts_were_made_with(ctx, tmp_path):
+    from bot import progpoints
+    uwu = real(ctx, tmp_path, "UWU").doc
+    retagged = {**uwu, "points": [{**p, "tags": [*p["tags"], "cleanup"]} if p["idx"] == 6 else p for p in uwu["points"]]}
+    assert progpoints.fingerprint(retagged) == progpoints.fingerprint(uwu)        # scoring did not change
+    assert cp.counted_with(retagged) != cp.counted_with(uwu)

@@ -3,7 +3,7 @@ import shutil
 
 import pytest
 
-from bot import prog_map, progpoints, progscore
+from bot import cleanup_passes, prog_map, progpoints, progscore
 from test_progscore import REAL_POINTS_DIR
 
 
@@ -482,7 +482,7 @@ def test_the_scan_stores_cleanup_passes(ctx, tmp_path, full):
     uwu = shipped_uwu(ctx, tmp_path)
     scan(ctx, titan_logs(full))
     assert ctx.db.progress_of("LANN")[uwu.fight_id]["checkpoint_idx"] == 6
-    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, progpoints.fingerprint(uwu.doc)) == {"LANN": {5: 3}}
+    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {"LANN": {5: 3}}
 
 
 def test_a_rescan_does_not_double_count(ctx, tmp_path, full):
@@ -492,7 +492,7 @@ def test_a_rescan_does_not_double_count(ctx, tmp_path, full):
     ctx.fflogs = titan_logs(full)
     run_async(prog_map.scan_character(ctx, ctx.db.conn.execute("SELECT * FROM characters WHERE lodestone_id = 'LANN'")
                                       .fetchone()))
-    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, progpoints.fingerprint(uwu.doc)) == {"LANN": {5: 3}}
+    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {"LANN": {5: 3}}
 
 
 def test_no_cleanup_to_count_costs_nothing_extra(ctx, tmp_path, monkeypatch):
@@ -504,4 +504,4 @@ def test_no_cleanup_to_count_costs_nothing_extra(ctx, tmp_path, monkeypatch):
     monkeypatch.setattr(cleanup_passes, "count", boom)
     logs = ScriptedLogs(reports=[("R1", 3000, 59)], fights={"R1": [fpull(1, 1074, 4, 50.0, diff=0)]}, actors={"R1": ANN})
     scan(ctx, logs)                                       # Ultima Weapon: both cleanups 3+ below the logs
-    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, progpoints.fingerprint(uwu.doc)) == {"LANN": {}}
+    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {"LANN": {}}

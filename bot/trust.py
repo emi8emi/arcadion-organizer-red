@@ -8,6 +8,8 @@ docs/superpowers/specs/2026-12-10-trust-seating-v2-design.md.
 from dataclasses import dataclass
 from datetime import datetime
 
+from . import cleanup_passes
+
 BANDS = ("low", "medium", "high")
 ROADBLOCK = "cleanup"
 
@@ -18,6 +20,7 @@ class Evidence:
     last_played: datetime | None      # newest sign of playing this fight (pull, kill, ended bot party)
     last_active: datetime | None      # newest report of any content
     kills: int
+    passes: dict | None = None        # {cleanup idx: times got past it}; None = not counted (seated as before)
 
 
 @dataclass(frozen=True)
@@ -102,19 +105,30 @@ def place(cps, claim, ev, band, at, cfg, helper=False, grace=False):
     first = min(c["idx"] for c in cps)
     last = max(c["idx"] for c in cps)
     steps = rust_steps(ev, at, cfg)
-    logs = max(first, s - steps)
-    if claim <= logs:
-        return Placement(claim, claim, "")
+    rusted = logs = max(first, s - steps)
     eff = band
     away = _days(at, ev.last_played)
     if (away is None or away >= cfg.get("trust_momentum_days", 30)) and band != "low":
         eff = BANDS[BANDS.index(band) - 1]
+    counted = ev.passes is not None and eff != "high"
+
+    def holds(c):                                   # a cleanup that still costs a step (and, below the logs, caps)
+        return not counted or not cleanup_passes.proven(c["idx"], s, ev.kills, ev.passes.get(c["idx"], 0), cfg)
+
+    capped = None
+    if counted:
+        capped = next((c for c in sorted(cps, key=lambda c: c["idx"]) if ROADBLOCK in (c.get("tags") or [])
+                       and c["idx"] < logs and holds(c)), None)
+        if capped is not None:
+            logs = capped["idx"]                    # seated as still progging it
+    if claim <= logs:
+        return Placement(claim, claim, "")
     normal, tentative = STEPS[eff]
     ready = mx = logs
     for seat in range(logs + 1, min(claim, last) + 1):
         k = seat - logs
         if eff != "high":
-            k += len(_roadblocks(cps, logs, seat))
+            k += len([c for c in _roadblocks(cps, logs, seat) if holds(c)])
         if k <= normal:
             ready = mx = seat
         elif k <= tentative:
@@ -126,9 +140,11 @@ def place(cps, claim, ev, band, at, cfg, helper=False, grace=False):
         return Placement(claim, claim, "", scale)
     # only cleanups before the furthest seat the table alone would give can have cost a step
     reach = min(claim, last, logs + tentative)
-    blocks = _roadblocks(cps, logs, reach) if eff != "high" else []
-    why = (f"past {blocks[0]['name']}, " if blocks else "") + f"{eff} trust" + (" (not played lately)" if eff != band else "")
-    if steps and logs < s:
+    blocks = [c for c in _roadblocks(cps, logs, reach) if holds(c) and c is not capped] if eff != "high" else []
+    why = ((f"{capped['name']} passed {ev.passes.get(capped['idx'], 0)}/{cfg.get('cleanup_passes_needed', 3)}, "
+            if capped is not None else "") + (f"past {blocks[0]['name']}, " if blocks else "")
+           + f"{eff} trust" + (" (not played lately)" if eff != band else ""))
+    if steps and rusted < s:
         idle = _days(at, ev.last_active)
         why += ("; rust: " + (f"{int(away)} days away" if away is not None and away >= cfg.get("rust_days", [30])[0]
                               else f"no logs for {int(idle)} days"))
@@ -273,13 +289,15 @@ def placements(db, cfg, run, claims, chars, helpers, shown, at):
     from . import progscore
     from .db import iso
     try:
-        cps = progscore.load_doc(cfg, db.fight(run["fight_id"]))["points"]
+        doc = progscore.load_doc(cfg, db.fight(run["fight_id"]))
     except progscore.ProgPointError:
         return {}
+    cps = doc["points"]
     ids = list(claims)
     trust = trust_of(db, cfg, ids, run["fight_id"], at)
     lids = {did: c["lodestone_id"] for did, c in chars.items() if c and c["lodestone_id"]}
     dates = db.fight_dates(list(lids.values()), run["fight_id"]) if lids else {}
+    passes = db.cleanup_passes(list(lids.values()), run["fight_id"], cleanup_passes.counted_with(doc)) if lids else {}
     party_end = db.last_party_end(ids, run["fight_id"], iso(at))
     seen = db.grace_inputs(ids, run["fight_id"], iso(at), cfg.get("demote_reasons", ["not_ready", "early_wipes"]),
                            cfg.get("holdback_min_reporters", 2))
@@ -299,6 +317,7 @@ def placements(db, cfg, run, claims, chars, helpers, shown, at):
         logs = shown.get(did)
         if logs is None and g:
             logs = g["reached"]                         # nothing on FFLogs: what their bot parties reached
-        ev = Evidence(logs, max(played, default=None), active, d.get("kills") or 0)
+        counts = passes.get(lids.get(did)) if c and shown.get(did) is not None else None   # FFLogs logs only
+        ev = Evidence(logs, max(played, default=None), active, d.get("kills") or 0, counts)
         out[did] = place(cps, claims[did], ev, trust[did].band, at, cfg, helper=did in helpers, grace=grace)
     return out

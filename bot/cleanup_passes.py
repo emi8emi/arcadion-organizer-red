@@ -4,6 +4,14 @@ they have not proven. Design: docs/superpowers/specs/2026-12-10-cleanup-passes-d
 TAG = "cleanup"
 
 
+def counted_with(doc):
+    """What stored counts are valid for: the scoring fingerprint plus which points are cleanups (the fingerprint leaves
+    tags out, and a newly tagged cleanup must read as not counted rather than as 0 passes)."""
+    from . import progpoints
+    tagged = ",".join(str(p["idx"]) for p in doc["points"] if TAG in (p.get("tags") or []))
+    return f"{progpoints.fingerprint(doc)}:{tagged}"
+
+
 def proven(idx, shown, kills, count, cfg):
     """Is the cleanup at `idx` proven? A clear proves every cleanup; so do logs (`shown`, before rust) far enough
     past it, or enough passes (`count`; None = not counted, which proves nothing)."""

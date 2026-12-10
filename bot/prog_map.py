@@ -13,7 +13,7 @@ import json
 import logging
 from dataclasses import dataclass
 
-from . import progpoints, progscore
+from . import cleanup_passes, progpoints, progscore
 
 log = logging.getLogger("raidbot")
 
@@ -329,7 +329,6 @@ def _mirror(ctx, char, target, idx, code, f, start, replace=False):
 
 async def _count_passes(meter, ctx, char, target, cands, row, incremental, cache):
     """{cleanup idx: [(code, fight id)]}: new passes of the cleanup points only passes can prove (cleanup_passes)."""
-    from . import cleanup_passes
     stored = ctx.db.progress_of(char["lodestone_id"]).get(target.fight_id)
     logs = max((i for i in (row.get("checkpoint_idx"), stored["checkpoint_idx"] if stored else None) if i is not None),
                default=None)
@@ -337,7 +336,7 @@ async def _count_passes(meter, ctx, char, target, cands, row, incremental, cache
     if not todo:
         return {}
     have_hash, have = ctx.db.pass_pulls(char["lodestone_id"], target.fight_id)
-    if not incremental and have_hash != progpoints.fingerprint(target.doc):
+    if not incremental and have_hash != cleanup_passes.counted_with(target.doc):
         have = {}                                       # counted with other prog points: this full read starts over
     needed = ctx.cfg.get("cleanup_passes_needed", 3)
     need = {c: needed - len(have.get(c, ())) for c in todo if needed - len(have.get(c, ())) > 0}
@@ -440,7 +439,7 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
                 code, f, start = best.get(t.fight_id, (None, None, None))
                 _mirror(ctx, char, t, row["checkpoint_idx"], code, f, start, replace=replaced)
             ctx.db.save_cleanup_passes(char["lodestone_id"], t.fight_id, passes.get(t.fight_id, {}),
-                                       progpoints.fingerprint(t.doc), full=not incremental)
+                                       cleanup_passes.counted_with(t.doc), full=not incremental)
         ctx.db.save_scan(char["lodestone_id"], fflogs_id, newest, now)
     return result
 
