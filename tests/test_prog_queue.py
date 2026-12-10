@@ -798,3 +798,34 @@ def test_debug_recheck_is_for_organizers_only(ctx, make_run):
     it = player(5)
     run_async(handlers.debug_recheck(ctx, it, None, None))
     assert "Only organizers" in it.text and ctx.db.conn.execute("SELECT count(*) AS n FROM prog_jobs").fetchone()["n"] == 0
+
+
+def test_older_points_are_seen_on_the_map_row_even_after_a_refresh_rewrote_the_scores(ctx, scans, clock):
+    """A refresh (or any lookup) rebuilds prog_scores' state with the current points; the map row keeps the points its
+    checkpoint was scored with, so the inflated reach still gets its full read."""
+    from bot.prog_check import recheck_plan
+    from bot import progpoints
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
+    ann = char_named(ctx, "Ann Tank")
+    fight = ctx.db.fights()[0]
+    doc = progscore.load_doc(ctx.cfg, fight)
+    progscore.save_state(ctx.db, ann["id"], doc["encounter_id"], make_state(doc, [[0, 1]]), NOW - timedelta(hours=2))
+    ctx.db.upsert_progress(ann["lodestone_id"], fight["id"], {"checkpoint_idx": 7}, NOW, points_hash="older", full=True)
+    [(_, reason, why)] = recheck_plan(ctx, 7, fight)
+    assert (reason, why) == ("register", "scored with older prog points")
+    ctx.db.upsert_progress(ann["lodestone_id"], fight["id"], {"kills": 0}, NOW, points_hash=progpoints.fingerprint(doc),
+                           full=True)
+    [(_, reason, _)] = recheck_plan(ctx, 7, fight)
+    assert reason is None
+
+
+def test_a_failing_recheck_never_blocks_the_feedback_prog_report(ctx, make_run, monkeypatch):
+    from bot import handlers, prog_check
+    from conftest import organizer
+    make_run()
+    monkeypatch.setattr(prog_check, "queue_rechecks", lambda *a, **k: 1 / 0)
+    it = organizer()
+    run_async(handlers.prog_check(ctx, it, type("M", (), {"id": 7})(), None))
+    assert "Selected:" in it.text

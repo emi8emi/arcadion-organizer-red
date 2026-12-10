@@ -68,7 +68,11 @@ the database for pair-compatibility work later, but nobody is asked for them and
       `/feedback prog` and the demotion rule work as before. The one exception: each row remembers which prog points
       its checkpoint was scored with (`points_hash`), and a **full** read (registration, or the one `/feedback prog`
       queues) made with changed points replaces the checkpoint, in the map and in `prog_scores`, even when it is
-      lower, so a reach inflated by older points can drop. A weekly (incremental) refresh only sees new reports, so it
+      lower, so a reach inflated by older points can drop, but only if it re-read the report the old best pull came
+      from; a best pull older than the newest 500 reports, or in an archived report, cannot be rescored and is kept.
+      Either way the full read marks the row with the current points, so it is not asked about again. "Scored with
+      older prog points" is judged from this mark (prog_scores' own record is rewritten by every lookup, so it is only
+      the fallback for rows with no mark yet). A weekly (incremental) refresh only sees new reports, so it
       keeps the max and leaves the row due a full read. A player's reach is read only through the characters they
       have linked **now**: removing a character takes its progress away from the player at once. The rows stay cached
       for `prog_cache_days` (30); linking the character again within that time (by anyone) costs no FFLogs points; its

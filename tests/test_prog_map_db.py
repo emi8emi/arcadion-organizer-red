@@ -145,3 +145,27 @@ def test_rows_from_before_the_mark_are_replaced_by_the_next_full_read(ctx):
     assert ctx.db.progress_of("L1")[FIGHT]["points_hash"] is None
     assert ctx.db.upsert_progress("L1", FIGHT, row(checkpoint_idx=5), NOW, points_hash="new", full=True) is True
     assert ctx.db.progress_of("L1")[FIGHT]["checkpoint_idx"] == 5
+
+
+def test_a_full_read_lowers_only_when_it_re_read_the_old_best_report(ctx):
+    """The 500 newest reports may not reach an old best pull (or it is archived): then the old reach is kept, and the
+    row is marked as looked at with the new points so it is not asked about again."""
+    db = ctx.db
+    db.upsert_progress("L1", FIGHT, row(checkpoint_idx=7, best_report="OLD", best_phase_abs=3, best_boss_pct=10.0), NOW,
+                       points_hash="old", full=True)
+    assert db.upsert_progress("L1", FIGHT, row(checkpoint_idx=4), NOW, points_hash="new", full=True,
+                              seen_reports={"NEWER"}) is False
+    r = db.progress_of("L1")[FIGHT]
+    assert (r["checkpoint_idx"], r["points_hash"]) == (7, "new")
+    db.upsert_progress("L2", FIGHT, row(checkpoint_idx=7, best_report="OLD", best_phase_abs=3, best_boss_pct=10.0), NOW,
+                       points_hash="old", full=True)
+    assert db.upsert_progress("L2", FIGHT, row(checkpoint_idx=4), NOW, points_hash="new", full=True,
+                              seen_reports={"OLD", "NEWER"}) is True
+    assert db.progress_of("L2")[FIGHT]["checkpoint_idx"] == 4
+
+
+def test_a_full_read_that_found_no_pull_still_marks_the_row_with_the_new_points(ctx):
+    ctx.db.upsert_progress("L1", FIGHT, row(checkpoint_idx=7), NOW, points_hash="old", full=True)
+    ctx.db.upsert_progress("L1", FIGHT, {"kills": 0, "cleared": 0}, NOW, points_hash="new", full=True)
+    r = ctx.db.progress_of("L1")[FIGHT]
+    assert (r["checkpoint_idx"], r["points_hash"]) == (7, "new")
