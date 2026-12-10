@@ -50,6 +50,7 @@ tr.click:hover td{background:#1f2430;cursor:pointer}
 #tlinner{position:relative}
 #cv,#ov{position:absolute;top:0;left:0}
 #ov{pointer-events:none}
+.gate{border-left:2px solid #ffb74d;padding-left:6px;margin-top:4px}
 .prog{height:6px;background:#2a2e38;border-radius:3px;width:200px;display:inline-block;vertical-align:middle}
 .prog i{display:block;height:6px;background:#81c784;border-radius:3px}
 </style></head><body>
@@ -67,7 +68,7 @@ tr.click:hover td{background:#1f2430;cursor:pointer}
     <div id="newcond">
     <h3>New condition</h3>
     <div id="builder" class="card muted">Pick a cast or aura in the Casts / Auras tabs, or click the timeline (a cast, an enemy's HP line, the time axis or a phase line).</div>
-    <div class="row"><button id="addkill">＋ kill condition</button></div>
+    <div class="row"><button id="addkill">＋ kill condition</button><select id="addphase" title="the pull entered this phase"></select></div>
     </div>
     <h3>Prog points <span id="count" class="muted"></span></h3>
     <div class="row"><label>HP of</label><select id="enemy"></select><label>groups</label><select id="by"></select></div>
@@ -92,11 +93,11 @@ tr.click:hover td{background:#1f2430;cursor:pointer}
       <div class="row"><input id="url" type="text" size="60" placeholder="or paste a report link (…/reports/CODE#fight=9, or the whole report)"><button id="addurl">Download</button></div>
       <div class="row" id="job"></div>
       <h3>Cached pulls <span id="pcount" class="muted"></span></h3>
-      <div class="row"><button id="drop">Drop selected</button></div>
+      <div class="row"><button id="drop">Drop selected</button><button id="redl" title="download the selected pulls again (pulls cached before the editor knew each caster's in-game id need this to show helpers as one row)">Re-download selected</button></div>
       <div id="cached"></div>
     </div>
-    <div id="t-casts" class="tab"><div class="row"><select id="c-phase" class="phasesel"></select><input id="c-text" type="text" size="24" placeholder="filter ability / source"><span class="muted">sorted by how differently each cast shows up in the two groups</span></div><div id="casts"></div></div>
-    <div id="t-auras" class="tab"><div class="row"><select id="a-phase" class="phasesel"></select><input id="a-text" type="text" size="24" placeholder="filter aura / target"><span class="muted">buffs and debuffs on enemies (not the ones players put there)</span></div><div id="auras"></div></div>
+    <div id="t-casts" class="tab"><div class="row"><select id="c-phase" class="phasesel"></select><input id="c-text" type="text" size="24" placeholder="filter ability / source"><label title="one row per name: the game picks between ids of the same ability cast by cast (DSR Great Wyrmsbreath 27956/27957); conditions then match by name, nth counts every variant"><input id="c-merge" type="checkbox" class="mergesel"> merge same-name ids</label><span class="muted">sorted by how differently each cast shows up in the two groups</span></div><div id="casts"></div></div>
+    <div id="t-auras" class="tab"><div class="row"><select id="a-phase" class="phasesel"></select><input id="a-text" type="text" size="24" placeholder="filter aura / target"><label title="one row per name: the game picks between ids of the same ability cast by cast (DSR Great Wyrmsbreath 27956/27957); conditions then match by name, nth counts every variant"><input id="a-merge" type="checkbox" class="mergesel"> merge same-name ids</label><span class="muted">buffs and debuffs on enemies (not the ones players put there), and buffs/debuffs enemies put on the party (one "party" row each, counted in waves)</span><span id="a-stale" class="bad"></span></div><div id="auras"></div></div>
     <div id="t-grid" class="tab"><div id="grid"></div></div>
     <div id="t-timeline" class="tab">
       <div id="tlhead"><label>pull <input id="tl-pfilter" type="text" size="12" placeholder="filter pulls" title="words must all match, e.g. wipe p2; ✓ / ✗ match pulls that reach / miss the selected point"> <select id="tl-pull"></select></label><button id="tl-prev" title="previous pull in the list">◀</button><button id="tl-next" title="next pull in the list">▶</button><label title="only pulls the selected point (or the waiting condition) fires in"><input id="tl-only" type="checkbox"> only ✓</label><span id="tl-hits" class="muted"></span><label>zoom <input id="zoom" type="range" min="2" max="80" value="14"></label>
@@ -131,14 +132,15 @@ const say=t=>{$("msg").textContent=t;};
 function debounce(f,ms){let t;return(...a)=>{clearTimeout(t);t=setTimeout(()=>f(...a),ms);};}
 
 // ------------------------------------------------------------------ state
-const S={short:"",doc:null,pulls:[],enemies:[],sel:-1,pending:null,res:null,dirty:false,by:"",enemy:"",tab:"logs",
+const S={short:"",doc:null,pulls:[],enemies:[],vague:new Set(),sel:-1,pending:null,res:null,dirty:false,by:"",enemy:"",tab:"logs",
          pullCache:new Map(),tl:{key:null,pull:null,zoom:14,filter:"",pfilter:"",only:false},found:[],phases:{}};
 const LS=()=>"progpoint-editor:"+S.short;
 function editedDoc(){
   const d=S.doc,rules={};
   for(const t in (d.tag_rules||{})){const r=d.tag_rules[t];if(r&&r.min>=1&&r.of>=r.min&&usedTags().includes(t))rules[t]={min:+r.min,of:+r.of};}
   return {encounter:d.encounter,encounter_id:d.encounter_id,encounter_name:d.encounter_name,tag_rules:rules,
-          points:d.points.map(p=>({phase:p.phase||"",name:p.name||"",mode:p.mode||"all",tags:p.tags||[],conditions:p.conditions}))};
+          points:d.points.map(p=>({phase:p.phase||"",name:p.name||"",mode:p.mode||"all",tags:p.tags||[],conditions:p.conditions,
+            gate:p.gate&&p.gate.conditions&&p.gate.conditions.length?p.gate:null}))};
 }
 const usedTags=()=>[...new Set(S.doc.points.flatMap(p=>p.tags||[]))].sort();
 function changed(){
@@ -151,15 +153,15 @@ function changed(){
 function phaseName(id){return S.phases[id]||null;}
 function describe(c){
   if(c.type==="cast")return (c.kind==="begincast"?"begins casting ":"casts ")+(c.ability||"#"+c.aid)+(c.nth>1?" (#"+c.nth+")":"")+(c.source?" ["+c.source+"]":"")+(c.phase!=null?" in P"+c.phase:"");
-  if(c.type==="buff")return (c.aura||"#"+c.aid)+(c.kind==="remove"?" removed from ":" applied to ")+(c.target||"any enemy")+(c.nth>1?" (#"+c.nth+")":"")+(c.phase!=null?" in P"+c.phase:"");
-  if(c.type==="hp")return (c.enemy||"main boss")+" HP ≤ "+c.lte+"%";
+  if(c.type==="buff")return (c.aura||"#"+c.aid)+(c.kind==="remove"?" removed from ":" applied to ")+(c.party?"the party":c.target||"any enemy")+(c.nth>1?" (#"+c.nth+")":"")+(c.phase!=null?" in P"+c.phase:"");
+  if(c.type==="hp")return (c.enemy||"main boss")+" HP ≤ "+c.lte+"%"+(c.phase!=null?" in P"+c.phase:"");
   if(c.type==="phase")return "enters phase "+c.id+(phaseName(c.id)?" ("+phaseName(c.id)+")":"");
   if(c.type==="kill")return "the pull is a kill";
   return "≥ "+c.gte+"s "+(c.since_phase==null?"into the pull":"into phase "+c.since_phase);
 }
 function suggestName(c){
   if(c.type==="cast")return (c.ability||"#"+c.aid)+(c.nth>1?" #"+c.nth:"");
-  if(c.type==="buff")return (c.target?c.target+" ":"")+(c.aura||"#"+c.aid);
+  if(c.type==="buff")return (!c.party&&c.target?c.target+" ":"")+(c.aura||"#"+c.aid);
   if(c.type==="hp")return (c.enemy||"Boss")+" ≤ "+c.lte+"%";
   if(c.type==="phase")return phaseName(c.id)||"Phase "+c.id;
   if(c.type==="kill")return "Clear";
@@ -173,11 +175,15 @@ function condEditor(c,onchange){
   if(c.type==="cast")return h("div",{class:"row"},txt("ability",16),h("span",{class:"muted"},c.aid!=null?"id "+c.aid:""),sel("kind",["cast","begincast"]),
     h("label",{},"nth"),num("nth",50,1),h("label",{},"source"),txt("source",10,"any"),h("label",{},"phase"),num("phase",50,1,"any"));
   if(c.type==="buff")return h("div",{class:"row"},txt("aura",14),h("span",{class:"muted"},c.aid!=null?"id "+c.aid:""),sel("kind",["apply","remove"]),
-    h("label",{},"nth"),num("nth",50,1),h("label",{},"on"),txt("target",10,"any enemy"),h("label",{},"phase"),num("phase",50,1,"any"));
+    h("label",{},"nth"),num("nth",50,1),h("label",{},"on"),
+    h("label",{title:"an aura enemies put on players (nth counts waves: every player hit by one mechanic is one)"},h("input",{type:"checkbox",checked:!!c.party,
+      on:{change:e=>{if(e.target.checked){c.party=true;c.target=null;}else delete c.party;onchange();}}})," party"),
+    c.party?null:txt("target",10,"any enemy"),h("label",{},"phase"),num("phase",50,1,"any"));
   if(c.type==="hp")return h("div",{class:"row"},h("select",{on:{change:e=>{c.enemy=e.target.value||null;onchange();}}},
       h("option",{value:""},"main boss"),...[...new Set([...S.enemies,c.enemy].filter(Boolean))].map(n=>h("option",{value:n,selected:n===c.enemy},n))),
-    h("label",{},"HP ≤"),num("lte",70,0.1),"%");
-  if(c.type==="phase")return h("div",{class:"row"},h("label",{},"phase id"),num("id",60,1));
+    h("label",{},"HP ≤"),num("lte",70,0.1),"%",h("label",{},"phase"),num("phase",50,1,"any"));
+  if(c.type==="phase")return h("div",{class:"row"},h("label",{},"reached"),h("select",{on:{change:e=>{c.id=+e.target.value;onchange();}}},
+      ...phaseIds(c.id).map(k=>h("option",{value:k,selected:k===c.id},phaseLabel(k)))));
   if(c.type==="kill")return h("div",{class:"row muted"},"reached at the end of a kill");
   return h("div",{class:"row"},h("label",{},"≥ seconds"),num("gte",70,0.1),h("label",{},"since phase"),num("since_phase",60,1,"pull"));
 }
@@ -212,14 +218,16 @@ function renderBuilder(){
   if(!p){b.append("Pick a cast or aura in the Casts / Auras tabs, or click the timeline (a cast, an enemy's HP line, the time axis or a phase line).");return;}
   const nHit=p.times?Object.keys(p.times).length:null;
   b.append(h("div",{},h("b",{},describe(p.cond)),p.t!=null?"  @ "+fmt(p.t)+" in the open pull":""),
-    nHit!=null?h("div",{class:"muted"},"fires in "+nHit+"/"+S.pulls.length+" pulls"):null,
+    nHit!=null?h("div",{class:"muted"},"fires in "+nHit+"/"+counted().length+" pulls"):null,
     condEditor(p.cond,()=>{p.times=null;p.t=null;renderBuilder();locatePending();}),
     h("div",{class:"row"},h("button",{on:{click:()=>addPoint(true)}},"＋ New prog point"),
       h("button",{disabled:S.sel<0,on:{click:()=>addPoint(false)}},"＋ Add to selected point"),
+      h("button",{disabled:S.sel<0,title:"a puzzle the fight needs solved before the selected point (it never changes prog; party logs flag pulls that went past it unsolved)",
+        on:{click:()=>addPoint(false,true)}},"🧩 Add to selected point's gate"),
       h("button",{disabled:!nHit,title:"open the timeline where this fires",on:{click:showPendingOnTimeline}},"⇢ Timeline"),
       h("button",{on:{click:()=>{S.pending=null;renderBuilder();drawOverlay();renderPullSelect();}}},"✕")));
 }
-function addPoint(isNew){
+function addPoint(isNew,gate){
   const p=S.pending;if(!p)return;const c=JSON.parse(JSON.stringify(p.cond));
   if(isNew){
     const pts=S.doc.points;let at=pts.length;
@@ -229,7 +237,8 @@ function addPoint(isNew){
     const sc=S.res&&S.res.scores&&S.tl.key?S.res.scores[S.tl.key]:null;
     if(p.t!=null&&sc)for(let i=0;i<pts.length;i++){const t=sc[i];if(t!=null&&t>p.t){at=i;break;}}
     pts.splice(at,0,pt);S.sel=at;
-  }else if(S.sel>=0)S.doc.points[S.sel].conditions.push(c);
+  }else if(S.sel>=0&&gate){const pt=S.doc.points[S.sel];pt.gate=pt.gate||{name:"",mode:"all",conditions:[]};pt.gate.conditions.push(c);}
+  else if(S.sel>=0)S.doc.points[S.sel].conditions.push(c);
   S.pending=null;renderBuilder();changed();renderPullSelect();
 }
 
@@ -263,11 +272,13 @@ function pullMarks(){
   const times={};for(const k in sc)if(sc[k][i]!=null)times[k]=sc[k][i];
   return {times,what:"#"+i};
 }
+function counted(){return S.pulls.filter(p=>!p.ignored);}   // pulls without phase data are left out (server side too)
+function result(p){return p.ignored?"⚠ no phase data":p.kill?"clear":"wipe P"+(p.lastPhase??"?");}
 function shownPulls(){
   const m=pullMarks(),words=norm(S.tl.pfilter).split(" ").filter(Boolean);
   return S.pulls.map(p=>{
     const t=m?m.times[p.key]:null,hit=t!=null;
-    return {p,t,hit,label:(m?(hit?"✓ "+fmt(t)+" · ":"✗ · "):"")+(p.kill?"clear":"wipe P"+(p.lastPhase??"?"))+" · "+fmt(p.duration)+" · "+p.label};
+    return {p,t,hit,label:(m?(hit?"✓ "+fmt(t)+" · ":"✗ · "):"")+result(p)+" · "+fmt(p.duration)+" · "+p.label};
   }).filter(x=>(!S.tl.only||!m||x.hit)&&words.every(w=>norm(x.label).includes(w)));
 }
 function renderPullSelect(){
@@ -280,8 +291,8 @@ function renderPullSelect(){
   list.forEach(x=>ps.append(h("option",{value:x.p.key,selected:x.p.key===S.tl.key,class:m?(x.hit?"hit":"miss"):null},x.label)));
   const hit=!!(m&&S.tl.key&&m.times[S.tl.key]!=null);
   ps.classList.toggle("hit",!!m&&hit);ps.classList.toggle("miss",!!m&&!!S.tl.key&&!hit);
-  const n=m?Object.keys(m.times).filter(k=>S.pulls.some(p=>p.key===k)).length:0;
-  $("tl-hits").textContent=(m?n+"/"+S.pulls.length+" pulls reach "+m.what:"")+(list.length<S.pulls.length?"  ·  showing "+list.length:"");
+  const n=m?Object.keys(m.times).filter(k=>counted().some(p=>p.key===k)).length:0;
+  $("tl-hits").textContent=(m?n+"/"+counted().length+" pulls reach "+m.what:"")+(list.length<S.pulls.length?"  ·  showing "+list.length:"");
 }
 function stepPull(d){
   const list=shownPulls();if(!list.length)return;
@@ -314,7 +325,7 @@ function renderList(){
       ...p.conditions.map((c,ci)=>h("div",{class:"cond"},h("div",{class:"row"},h("span",{},describe(c)),
           p.conditions.length>1?h("button",{title:"remove condition",on:{click:()=>{p.conditions.splice(ci,1);changed();}}},"✕"):null),
         condEditor(c,changed))),
-      covLine(i),hpLine(i)));
+      gateBox(p,i),covLine(i),hpLine(i)));
   });
   if(!pts.length)L.append(h("div",{class:"muted"},"No prog points yet."));
   const tr=$("tagrules");tr.textContent="";S.doc.tag_rules=S.doc.tag_rules||{};
@@ -322,6 +333,19 @@ function renderList(){
     tr.append(h("div",{class:"row"},h("b",{},t),h("label",{},"in at least"),h("input",{type:"number",min:1,style:"width:52px",placeholder:"3",value:r.min??"",on:{change:e=>set("min",+e.target.value||undefined)}}),
       h("label",{},"of the last"),h("input",{type:"number",min:1,style:"width:52px",placeholder:"5",value:r.of??"",on:{change:e=>set("of",+e.target.value||undefined)}}),h("label",{},"pulls")));});
   $("tagrules-h").hidden=!usedTags().length;
+}
+// A point's gate: the puzzle the fight needs solved before it. It never changes prog; it only flags pulls.
+function gateBox(p,i){
+  const g=p.gate;if(!g||!g.conditions||!g.conditions.length)return null;
+  const s=S.res&&!S.res.error&&S.res.summary[i]?S.res.summary[i].gate:null;
+  return h("div",{class:"gate"},
+    h("div",{class:"row"},h("b",{},"🧩 gate"),h("input",{type:"text",size:18,placeholder:"Puzzle before "+p.name,value:g.name||"",on:{change:e=>{g.name=e.target.value;changed();}}}),
+      h("select",{on:{change:e=>{g.mode=e.target.value;changed();}}},...["all","any"].map(m=>h("option",{value:m,selected:m===(g.mode||"all")},m+" of"))),
+      h("button",{title:"remove the gate",on:{click:()=>{p.gate=null;changed();}}},"🗑")),
+    ...g.conditions.map((c,ci)=>h("div",{class:"cond"},h("div",{class:"row"},h("span",{},describe(c)),
+        h("button",{title:"remove condition",on:{click:()=>{g.conditions.splice(ci,1);if(!g.conditions.length)p.gate=null;changed();}}},"✕")),
+      condEditor(c,changed))),
+    s?h("div",{class:"cov "+(s[1]&&s[0]<s[1]?"warn":"")},"solved in "+s[0]+"/"+s[1]+" pulls that got here"):null);
 }
 function renderBySelect(){
   const s=$("by"),keep=S.by;s.textContent="";
@@ -354,10 +378,14 @@ function renderBudget(b){
   if(!b)return;$("budget").textContent="FFLogs: editor "+b.spent+(b.ignore_bot?"":" / "+b.limit)+" pts this hour"+(b.fflogs?" · client "+b.fflogs[0]+" / "+b.fflogs[1]:"");
   $("banner").style.display=b.ignore_bot?"block":"none";
 }
+function phaseIds(also){return [...new Set([...Object.keys(S.phases).map(Number),...(also!=null?[also]:[])])].sort((a,b)=>a-b);}
+function phaseLabel(k){return "P"+k+(phaseName(k)?" "+phaseName(k):"");}
 function renderPhaseSelect(){
+  const ap=$("addphase");ap.textContent="";ap.append(h("option",{value:""},"＋ phase reached…"));
+  phaseIds().forEach(k=>ap.append(h("option",{value:k},phaseLabel(k))));ap.disabled=!phaseIds().length;
   for(const [id,label] of [["f-ended","any phase"],["c-phase","all phases"],["a-phase","all phases"]]){
     const s=$(id),keep=s.value;s.textContent="";s.append(h("option",{value:""},label));
-    Object.keys(S.phases).sort((a,b)=>a-b).forEach(k=>s.append(h("option",{value:k,selected:k===keep},"P"+k+" "+S.phases[k])));
+    Object.keys(S.phases).sort((a,b)=>a-b).forEach(k=>s.append(h("option",{value:k,selected:k===keep},phaseLabel(+k))));
   }
 }
 async function find(){
@@ -385,15 +413,17 @@ async function pollJob(){
   if(j.running||j.error||j.total){
     J.append(h("span",{class:"prog"},h("i",{style:"width:"+(j.total?100*j.done/j.total:0)+"%"})),
       " "+j.done+"/"+j.total+(j.current?" · "+j.current:""),j.running?h("button",{on:{click:()=>api("cancel",{})}},"Cancel"):null,
+      (j.skipped||[]).length?h("span",{class:"muted",title:j.skipped.join(", ")}," · skipped "+j.skipped.length+" archived"):null,
       j.error?h("span",{class:"bad"}," "+j.error):null);
   }
-  if(j.running)setTimeout(pollJob,700);else{await loadState(false);S.found=S.found.filter(f=>!S.pulls.some(p=>p.key===f.key));renderFound();}
+  const gone=new Set(j.skipped||[]);
+  if(j.running)setTimeout(pollJob,700);else{await loadState(false);S.found=S.found.filter(f=>!gone.has(f.key)&&!S.pulls.some(p=>p.key===f.key));renderFound();}
 }
 function renderCached(){
-  const C=$("cached");C.textContent="";$("pcount").textContent="("+S.pulls.length+")";
+  const C=$("cached");C.textContent="";const ign=S.pulls.length-counted().length;$("pcount").textContent="("+S.pulls.length+(ign?", "+ign+" without phase data, ignored":"")+")";
   C.append(h("table",{},h("tr",{},h("th",{},""),h("th",{},"result"),h("th",{},"last phase"),h("th",{},"fight %"),h("th",{},"length"),h("th",{},"pull"),h("th",{},"")),
     ...S.pulls.map(p=>h("tr",{class:"click",on:{click:e=>{if(e.target.closest("input,a"))return;S.tl.key=p.key;showTab("timeline");}}},
-      h("td",{},h("input",{type:"checkbox",on:{change:e=>{p.drop=e.target.checked;}}})),h("td",{},p.kill?"clear":"wipe"),h("td",{},"P"+(p.lastPhase??"?")),
+      h("td",{},h("input",{type:"checkbox",on:{change:e=>{p.drop=e.target.checked;}}})),h("td",{},p.kill?"clear":"wipe"),h("td",p.ignored?{class:"bad",title:"FFLogs found no phase changes in this pull although it reached a later boss: left out of every count"}:{},p.ignored?"⚠ no phase data":"P"+(p.lastPhase??"?")),
       h("td",{},p.kill?"":pct(p.fightPercentage)),h("td",{},fmt(p.duration)),h("td",{},p.label),h("td",{},h("a",{href:p.url,target:"_blank"},"FFLogs"))))));
 }
 
@@ -402,12 +432,13 @@ let tableSeq=0;
 async function loadTable(){
   const kind=S.tab==="auras"?"auras":"casts",seq=++tableSeq,box=$(kind);
   try{
-    const r=await api("casts",{kind,doc:editedDoc(),by:S.by===""?null:+S.by,text:$(kind==="auras"?"a-text":"c-text").value});
+    const r=await api("casts",{kind,doc:editedDoc(),by:S.by===""?null:+S.by,text:$(kind==="auras"?"a-text":"c-text").value,merge:S.merge});
     if(seq!==tableSeq)return;
     const ph=$(kind==="auras"?"a-phase":"c-phase").value;
     let rows=r.rows;
     if(ph!==""){rows=rows.map(x=>({...x,occ:x.occ.filter(o=>String(o.phase)===ph)})).filter(x=>x.occ.length);}
     renderTable(box,rows,Object.keys(r.groups));
+    if(kind==="auras")$("a-stale").textContent=r.no_party?" ⚠ "+r.no_party+" cached pull"+(r.no_party>1?"s were":" was")+" downloaded before the party's auras were: Re-download them in the Logs tab":"";
   }catch(e){box.textContent="⚠ "+e.message;}
 }
 function renderTable(box,rows,groups){
@@ -415,7 +446,7 @@ function renderTable(box,rows,groups){
   if(!rows.length){box.append(h("div",{class:"muted"},S.pulls.length?"Nothing matches.":"No cached pulls yet: get some in the Logs tab."));return;}
   const shown=rows.slice(0,300);
   box.append(h("table",{},h("tr",{},h("th",{},"by / on"),h("th",{},"name"),h("th",{},"kind"),h("th",{},groups.join(" vs ")),h("th",{},"max/pull"),h("th",{},"occurrences (phase, nth, time since phase start ± spread, pulls)")),
-    ...shown.map(r=>h("tr",{},h("td",{},r.who||"–"),h("td",{},r.name,h("span",{class:"muted"}," "+(r.aid??""))),h("td",{},r.kind),
+    ...shown.map(r=>h("tr",{},h("td",{title:r.vague?"an invisible helper: FFLogs names it differently in each report, so conditions on it name no caster":""},r.who||"–"),h("td",{},r.name,h("span",{class:"muted"}," "+(r.aid??(r.aids.length>1?"ids "+r.aids.join(", "):r.aids.join(""))))),h("td",{},r.kind),
       h("td",{},h("div",{class:"bars"},...groups.map((g,gi)=>{const [n,of]=r.in[g];return h("div",{class:"bar g"+gi,title:g},h("span",{class:"cov"},g+" "+n+"/"+of),h("i",{style:"width:"+(of?100*n/of:0)+"%"}));}))),
       h("td",{},r.max_per_pull),
       h("td",{style:"white-space:normal"},...r.occ.slice(0,40).map(o=>h("span",{class:"occ",title:"click: use this as a condition · double-click: show it on the timeline",
@@ -424,7 +455,8 @@ function renderTable(box,rows,groups){
   if(rows.length>300)box.append(h("div",{class:"muted"},(rows.length-300)+" more rows: use the filter"));
 }
 function condFor(r,o){
-  return r.type==="cast"?{type:"cast",ability:r.name,aid:r.aid,source:r.who,kind:r.kind,nth:o.nth,phase:o.phase}
+  return r.type==="cast"?{type:"cast",ability:r.name,aid:r.aid,source:r.vague?null:r.who,kind:r.kind,nth:o.nth,phase:o.phase}
+                        :r.party?{type:"buff",aura:r.name,aid:r.aid,party:true,target:null,kind:r.kind,nth:o.nth,phase:o.phase}
                         :{type:"buff",aura:r.name,aid:r.aid,target:r.who,kind:r.kind,nth:o.nth,phase:o.phase};
 }
 
@@ -437,10 +469,10 @@ function renderGrid(){
   const rows=[];
   for(const g of Object.keys(r.groups)){
     rows.push(h("tr",{},h("td",{colspan:pts.length+1,class:"phase"},g+" ("+r.groups[g].length+")")));
-    for(const k of r.groups[g]){const p=byKey.get(k),sc=r.scores[k]||{},hp=(r.hp||{})[k]||{};
+    for(const k of r.groups[g]){const p=byKey.get(k),sc=r.scores[k]||{},hp=(r.hp||{})[k]||{},un=(r.unsolved||{})[k]||[];
       rows.push(h("tr",{},h("td",{},h("a",{href:p?p.url:"#",target:"_blank"},k)," ",h("span",{class:"muted"},p?(p.kill?"clear":"P"+(p.lastPhase??"?")):"")),
         ...pts.map((_,i)=>{const t=sc[i];return h("td",{class:"cell "+(t!=null?"hit":"miss"),on:{click:()=>{S.tl.key=k;showTab("timeline");if(t!=null)setTimeout(()=>scrollToTime(t),50);}}},
-          t!=null?fmt(t)+(hp[i]!=null?" · "+pct(hp[i]):""):"·");})));}
+          t!=null?fmt(t)+(hp[i]!=null?" · "+pct(hp[i]):""):"·",un.includes(i)?h("span",{class:"warn",title:"went past this point without solving its gate"}," 🧩✗"):null);})));}
   }
   G.append(h("table",{},head,...rows));
 }
@@ -458,13 +490,17 @@ async function openPull(key){
   const pe=S.pending;if(pe&&pe.times){pe.t=pe.times[key]??null;renderBuilder();}   // its marker follows the open pull
   $("tl-link").href=p.url||"#";layout();drawTimeline();renderList();
 }
+// The fight's invisible helpers carry a different leftover name in each report: show them as "helper".
+function isHelper(m){return m.gid!=null&&S.vague.has(m.gid);}
+function casterName(m){return isHelper(m)?"helper":m.src;}
 function layout(){
   const p=S.tl.pull;if(!p){geo=null;return;}
   const f=norm(S.tl.filter),rows=[],idx={};
   for(const m of p.casts||[]){
-    if(f&&!norm(m.ability).includes(f)&&!norm(m.src).includes(f))continue;
-    const key=m.src+"|"+(m.aid??m.ability);
-    if(!(key in idx)){idx[key]=rows.length;rows.push({label:m.src+" – "+m.ability,marks:[]});}
+    const who=casterName(m);
+    if(f&&!norm(m.ability).includes(f)&&!norm(who).includes(f))continue;
+    const key=who+"|"+(m.aid??m.ability);
+    if(!(key in idx)){idx[key]=rows.length;rows.push({label:who+" – "+m.ability,marks:[]});}
     rows[idx[key]].marks.push(m);
   }
   const sx=S.tl.zoom,W=LAB+Math.round(p.duration*sx)+40,top={ax:TOP,hp:TOP+AX,rows:TOP+AX+HPH+PAD};
@@ -528,7 +564,7 @@ $("tlinner").addEventListener("mousemove",e=>{
   if(!geo)return;const {x,y}=pointer(e);if(x-$("tlscroll").scrollLeft<LAB){hover=null;drawOverlay();return;}
   const t=Math.max(0,Math.min(geo.p.duration,tOf(x)));hover=t;
   let txt="t = "+fmt(t)+(activePhase(t)?"  (P"+activePhase(t).id+" +"+(t-activePhase(t).t).toFixed(1)+"s)":"")+"\n"+(geo.p.hp||[]).filter(s=>!s.add).map(s=>s.name+": "+pct(hpAt(s,t))).join("   ")+"\n";
-  const k=nearHit(x,y);if(k)txt+=k.m.type+" "+k.m.ability+" ["+k.m.src+"] @ "+fmt(k.m.t)+(k.m.dur?"  (cast time "+k.m.dur+"s)":"");
+  const k=nearHit(x,y);if(k)txt+=k.m.type+" "+k.m.ability+" ["+casterName(k.m)+"] @ "+fmt(k.m.t)+(k.m.dur?"  (cast time "+k.m.dur+"s)":"");
   else if(y>=geo.top.hp&&y<geo.top.rows){const n=nearSeries(t,y);if(n)txt+="click: "+n.s.name+" HP ≤ "+pct(n.v);}
   $("readout").textContent=txt;drawOverlay();
 });
@@ -540,8 +576,9 @@ $("tlinner").addEventListener("click",e=>{
   if(k&&y>=top.rows){
     const m=k.m,ap=activePhase(m.t);
     // nth = position of this very cast among the same source's casts of it in its phase (how the scorer counts)
-    const same=(p.casts||[]).filter(c=>c.type===m.type&&(c.aid??c.ability)===(m.aid??m.ability)&&c.src===m.src&&(!ap||activePhase(c.t)===ap));
-    return setPending({type:"cast",ability:m.ability,aid:m.aid??null,source:m.src,kind:m.type,nth:same.indexOf(m)+1,phase:ap?ap.id:null},m.t);
+    // a helper's condition names no caster, so its nth counts every caster of the ability, as the scorer will
+    const any=isHelper(m),same=(p.casts||[]).filter(c=>c.type===m.type&&(c.aid??c.ability)===(m.aid??m.ability)&&(any||c.src===m.src)&&(!ap||activePhase(c.t)===ap));
+    return setPending({type:"cast",ability:m.ability,aid:m.aid??null,source:any?null:m.src,kind:m.type,nth:same.indexOf(m)+1,phase:ap?ap.id:null},m.t);
   }
   if(y<top.hp){
     const ph=(p.phases||[]).find(q=>Math.abs(xOf(q.t)-x)<8);
@@ -555,8 +592,8 @@ window.addEventListener("resize",debounce(()=>{if(S.tab==="timeline")drawTimelin
 // ------------------------------------------------------------------ load / save
 async function loadState(first){
   const st=await api("state");
-  S.short=st.short;S.pulls=st.pulls;S.enemies=st.enemies;renderBudget(st.budget);
-  S.phases={};for(const p of st.pulls)for(const ph of p.phases||[])if(ph.name&&!S.phases[ph.id])S.phases[ph.id]=ph.name;
+  S.short=st.short;S.pulls=st.pulls;S.enemies=st.enemies;S.vague=new Set(st.vague_casters||[]);renderBudget(st.budget);
+  S.phases={};for(const p of st.pulls)for(const ph of p.phases||[])if(!S.phases[ph.id])S.phases[ph.id]=ph.name||"";
   if(first){
     S.doc={...st.doc,points:st.doc.points.map(p=>({phase:p.phase,name:p.name,mode:p.mode||"all",tags:p.tags||[],conditions:p.conditions}))};
     S.fileDoc=JSON.stringify(editedDoc());
@@ -579,11 +616,19 @@ $("save").onclick=async()=>{
 };
 window.addEventListener("beforeunload",e=>{if(S.dirty){e.preventDefault();e.returnValue="";}});
 $("addkill").onclick=()=>setPending({type:"kill"},null);
+$("addphase").onchange=e=>{const v=e.target.value;e.target.value="";if(v!=="")setPending({type:"phase",id:+v},null);};
 $("enemy").onchange=e=>{S.enemy=e.target.value;evaluate();};
 $("by").onchange=e=>{S.by=e.target.value;evaluate();};
 $("find").onclick=find;
 $("addurl").onclick=()=>{const u=$("url").value.trim();if(u)download({url:u});};
+$("redl").onclick=async()=>{const keys=S.pulls.filter(p=>p.drop).map(p=>p.key);if(!keys.length)return;
+  keys.forEach(k=>S.pullCache.delete(k));download({keys,refresh:true});};
 $("drop").onclick=async()=>{const keys=S.pulls.filter(p=>p.drop).map(p=>p.key);if(!keys.length)return;await api("drop",{keys});keys.forEach(k=>S.pullCache.delete(k));loadState(false);};
+// merge same-name ids: one setting for both tabs, remembered in this browser (on by default)
+S.merge=localStorage.getItem("progpoint-editor:merge")!=="0";
+document.querySelectorAll(".mergesel").forEach(cb=>{cb.checked=S.merge;cb.onchange=e=>{S.merge=e.target.checked;
+  try{localStorage.setItem("progpoint-editor:merge",S.merge?"1":"0");}catch(err){}
+  document.querySelectorAll(".mergesel").forEach(x=>x.checked=S.merge);loadTable();};});
 $("c-text").oninput=debounce(loadTable,250);$("a-text").oninput=debounce(loadTable,250);
 $("c-phase").onchange=loadTable;$("a-phase").onchange=loadTable;
 $("tl-pull").onchange=e=>{const m=pullMarks(),t=m?m.times[e.target.value]:null;openPull(e.target.value).then(()=>{if(t!=null)scrollToTime(t);});};

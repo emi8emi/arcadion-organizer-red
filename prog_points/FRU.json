@@ -20,29 +20,132 @@
       "mode": "all",
       "conditions": [
         {
-          "type": "time",
-          "gte": 0
+          "type": "phase",
+          "id": 1
         }
       ],
       "tags": [],
       "idx": 0
     },
     {
-      "phase": "P2: Usurper of Frost",
-      "name": "Fresh",
+      "phase": "P1: Fatebreaker",
+      "name": "Fall of Faith",
       "mode": "all",
       "conditions": [
         {
-          "type": "phase",
-          "id": 2
+          "type": "cast",
+          "ability": "Fall of Faith",
+          "aid": null,
+          "source": "Fatebreaker",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 1
         }
       ],
-      "tags": [],
+      "tags": [
+        "cleanup"
+      ],
       "idx": 1
     },
     {
+      "phase": "P1: Fatebreaker",
+      "name": "Enrage",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Burnished Glory",
+          "aid": null,
+          "source": "Fatebreaker",
+          "kind": "begincast",
+          "nth": 3,
+          "phase": 1
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 2
+    },
+    {
+      "phase": "P2: Usurper of Frost",
+      "name": "Diamond Dust",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Diamond Dust",
+          "aid": 40197,
+          "source": "Usurper of Frost",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 2
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 3
+    },
+    {
+      "phase": "P2: Usurper of Frost",
+      "name": "Mirror, Mirror",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Mirror, Mirror",
+          "aid": 40179,
+          "source": "Usurper of Frost",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 2
+        }
+      ],
+      "tags": [],
+      "idx": 4
+    },
+    {
+      "phase": "P2: Usurper of Frost",
+      "name": "Light Rampant",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Light Rampant",
+          "aid": 40212,
+          "source": "Usurper of Frost",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 2
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 5
+    },
+    {
+      "phase": "P2: Usurper of Frost",
+      "name": "Enrage",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Absolute Zero",
+          "aid": null,
+          "source": "Usurper of Frost",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 2
+        }
+      ],
+      "tags": [],
+      "idx": 6
+    },
+    {
       "phase": "P3: Oracle of Darkness",
-      "name": "Fresh",
+      "name": "Ultimate Relativity",
       "mode": "all",
       "conditions": [
         {
@@ -50,21 +153,93 @@
           "id": 3
         }
       ],
-      "tags": [],
-      "idx": 2
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 7
     },
     {
-      "phase": "P4: Enter the Dragon",
-      "name": "Fresh",
+      "phase": "P3: Oracle of Darkness",
+      "name": "Sextuple Apocalypse",
       "mode": "all",
       "conditions": [
         {
-          "type": "phase",
-          "id": 4
+          "type": "cast",
+          "ability": "Apocalypse",
+          "aid": 40296,
+          "source": "Oracle of Darkness",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 3
         }
       ],
       "tags": [],
-      "idx": 3
+      "idx": 8
+    },
+    {
+      "phase": "P3: Oracle of Darkness",
+      "name": "Darkest Dance",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Darkest Dance",
+          "aid": 40181,
+          "source": "Oracle of Darkness",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 3
+        }
+      ],
+      "tags": [],
+      "idx": 9
+    },
+    {
+      "phase": "P4: Enter the Dragon",
+      "name": "Darklit Dragonsong",
+      "mode": "any",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Darklit Dragonsong",
+          "aid": 40239,
+          "source": "Usurper of Frost",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 4
+        },
+        {
+          "type": "cast",
+          "ability": "Darklit Dragonsong",
+          "aid": 40239,
+          "source": "Usurper of Frost",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 4
+        }
+      ],
+      "tags": [],
+      "idx": 10
+    },
+    {
+      "phase": "P4: Enter the Dragon",
+      "name": "Crystallize Time",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Crystallize Time",
+          "aid": 40298,
+          "source": "Oracle of Darkness",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 4
+        }
+      ],
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 11
     },
     {
       "phase": "P5: Pandora",
@@ -77,7 +252,25 @@
         }
       ],
       "tags": [],
-      "idx": 4
+      "idx": 12
+    },
+    {
+      "phase": "P5: Pandora",
+      "name": "Enrage",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Paradise Lost",
+          "aid": 40328,
+          "source": "Pandora",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 5
+        }
+      ],
+      "tags": [],
+      "idx": 13
     }
   ]
 }

@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from bot import progpoints as pp
-from bot import fflogs_api
+from bot import fflogs_api, progscore
 from bot.fflogs_api import FFLogsError
 
 from . import analysis, files, logs
@@ -39,7 +39,8 @@ class App:
         return files.load_raw(self.points_path) if self.points_path.is_file() else {"points": []}
 
     def ordered(self):
-        return analysis.order(list(self.pulls.values()))
+        """The pulls the editor counts: all cached ones but those FFLogs has no phase data for."""
+        return analysis.order([p for p in self.pulls.values() if not analysis.phases_missing(p)])
 
     def _doc(self, edited):
         """Validated, normalized doc for the edited points (idx = list order)."""
@@ -57,7 +58,9 @@ class App:
         except pp.ProgPointError:
             doc = {**raw, "points": raw.get("points") or []}
         summary = [{k: p.get(k) for k in ("key", "kill", "lastPhase", "fightPercentage", "duration", "url", "label",
-                                          "encounterID")} | {"phases": p.get("phases") or []} for p in self.ordered()]
+                                          "encounterID")} | {"phases": p.get("phases") or [],
+                                                             "ignored": analysis.phases_missing(p)}
+                   for p in analysis.order(list(self.pulls.values()))]
         seen = {}
         for p in self.pulls.values():
             for sr in p.get("hp") or []:
@@ -66,6 +69,7 @@ class App:
         return {"short": self.short, "doc": doc, "display_name": raw.get("display_name") or "",
                 "encounters": [e for e, _ in logs.targets_of(raw)], "pulls": summary,
                 "enemies": sorted(seen, key=lambda n: (-seen[n], n)),
+                "vague_casters": sorted(analysis.vague_casters(self.pulls.values())),
                 "budget": self.budget.as_dict(), "job": dict(self.job)}
 
     def evaluate(self, q, body):
@@ -80,8 +84,9 @@ class App:
         if enemy is not None:
             for p in pulls:
                 hp[p["key"]] = {i: analysis.hp_at(p, enemy or None, t) for i, t in scores[p["key"]].items()}
-        return {"scores": scores, "groups": grps, "summary": analysis.point_summary(doc, pulls, scores, grps),
-                "hp": hp, "order": [p["key"] for p in pulls]}
+        unsolved = analysis.unsolved(doc, self.raw(), pulls, scores)
+        return {"scores": scores, "groups": grps, "summary": analysis.point_summary(doc, pulls, scores, grps, unsolved),
+                "hp": hp, "order": [p["key"] for p in pulls], "unsolved": unsolved}
 
     def casts(self, q, body):
         pulls = self.ordered()
@@ -94,7 +99,8 @@ class App:
         by = body.get("by") if doc else None
         _, grps = self._groups(doc, pulls, by)
         table = analysis.aura_table if body.get("kind") == "auras" else analysis.cast_table
-        return {"rows": table(pulls, grps, body.get("text") or ""), "groups": grps}
+        return {"rows": table(pulls, grps, body.get("text") or "", merge=bool(body.get("merge"))), "groups": grps,
+                "no_party": sum(1 for p in pulls if "party_auras" not in p)}     # cached before party debuffs existed
 
     def locate(self, q, body):
         """When one condition (e.g. the one waiting in the page's builder) fires in each pull: {key: t}."""
@@ -127,7 +133,7 @@ class App:
         with self.lock:
             if self.job["running"]:
                 raise ApiError(409, "A download is already running.")
-            self.job = {"running": True, "done": 0, "total": 0, "current": None, "error": None}
+            self.job = {"running": True, "done": 0, "total": 0, "current": None, "error": None, "skipped": []}
         try:
             targets = self._targets(body)
         except Exception as e:
@@ -152,7 +158,8 @@ class App:
             keys = [logs.pull_key(code, f) for f in fights]
         else:
             keys = list(body.get("keys") or [])
-        return [k for k in dict.fromkeys(keys) if k not in self.pulls]
+        keys = list(dict.fromkeys(keys))
+        return keys if body.get("refresh") else [k for k in keys if k not in self.pulls]   # refresh: download again
 
     def _run(self, targets):
         try:
@@ -162,7 +169,14 @@ class App:
                 with self.lock:
                     self.job["current"] = key
                 code, fight = key.rsplit("#", 1)
-                p = self.downloader(self.client, code, int(fight), self.metas)
+                try:
+                    p = self.downloader(self.client, code, int(fight), self.metas)
+                except FFLogsError as e:            # archived (subscribers only): skip that pull, go on
+                    if not progscore.is_unreadable_report(e):
+                        raise
+                    p = None
+                    with self.lock:
+                        self.job["skipped"].append(key)
                 if p:
                     self.cache.put(p)
                     self.pulls[p["key"]] = p

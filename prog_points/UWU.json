@@ -32,71 +32,12 @@
       "mode": "all",
       "conditions": [
         {
-          "type": "cast",
-          "ability": "Slipstream",
-          "aid": 11091,
-          "source": null,
-          "kind": "begincast",
-          "nth": 1,
-          "phase": 1
+          "type": "phase",
+          "id": 1
         }
       ],
       "tags": [],
       "idx": 0
-    },
-    {
-      "phase": "Garuda",
-      "name": "Cleanse",
-      "mode": "all",
-      "conditions": [
-        {
-          "type": "cast",
-          "ability": "Aerial Blast",
-          "aid": 11093,
-          "source": "Garuda",
-          "kind": "begincast",
-          "nth": 1,
-          "phase": 1
-        }
-      ],
-      "tags": [],
-      "idx": 1
-    },
-    {
-      "phase": "Garuda",
-      "name": "Twins bait",
-      "mode": "all",
-      "conditions": [
-        {
-          "type": "cast",
-          "ability": "Eye of the Storm",
-          "aid": 11090,
-          "source": "Garuda",
-          "kind": "begincast",
-          "nth": 1,
-          "phase": 1
-        }
-      ],
-      "tags": [],
-      "idx": 2
-    },
-    {
-      "phase": "Garuda",
-      "name": "Meso cleanse",
-      "mode": "all",
-      "conditions": [
-        {
-          "type": "cast",
-          "ability": "Mesohigh",
-          "aid": 11081,
-          "source": null,
-          "kind": "cast",
-          "nth": 2,
-          "phase": 1
-        }
-      ],
-      "tags": [],
-      "idx": 3
     },
     {
       "phase": "Ifrit",
@@ -104,17 +45,12 @@
       "mode": "all",
       "conditions": [
         {
-          "type": "cast",
-          "ability": "Hellfire",
-          "aid": 11102,
-          "source": "Ifrit",
-          "kind": "begincast",
-          "nth": 1,
-          "phase": 2
+          "type": "phase",
+          "id": 2
         }
       ],
       "tags": [],
-      "idx": 4
+      "idx": 1
     },
     {
       "phase": "Ifrit",
@@ -134,25 +70,7 @@
       "tags": [
         "cleanup"
       ],
-      "idx": 5
-    },
-    {
-      "phase": "Ifrit",
-      "name": "Eruption baits",
-      "mode": "all",
-      "conditions": [
-        {
-          "type": "cast",
-          "ability": "Eruption",
-          "aid": 11098,
-          "source": null,
-          "kind": "begincast",
-          "nth": 10,
-          "phase": 2
-        }
-      ],
-      "tags": [],
-      "idx": 6
+      "idx": 2
     },
     {
       "phase": "Ifrit",
@@ -175,7 +93,7 @@
         }
       ],
       "tags": [],
-      "idx": 7
+      "idx": 3
     },
     {
       "phase": "Titan",
@@ -183,17 +101,12 @@
       "mode": "all",
       "conditions": [
         {
-          "type": "cast",
-          "ability": "Earthen Fury",
-          "aid": 11152,
-          "source": null,
-          "kind": "begincast",
-          "nth": 1,
-          "phase": 3
+          "type": "phase",
+          "id": 3
         }
       ],
       "tags": [],
-      "idx": 8
+      "idx": 4
     },
     {
       "phase": "Titan",
@@ -213,25 +126,7 @@
       "tags": [
         "cleanup"
       ],
-      "idx": 9
-    },
-    {
-      "phase": "Titan",
-      "name": "Healer gaol",
-      "mode": "all",
-      "conditions": [
-        {
-          "type": "cast",
-          "ability": "Rock Throw",
-          "aid": 11115,
-          "source": null,
-          "kind": "cast",
-          "nth": 2,
-          "phase": 3
-        }
-      ],
-      "tags": [],
-      "idx": 10
+      "idx": 5
     },
     {
       "phase": "Titan",
@@ -249,7 +144,7 @@
         }
       ],
       "tags": [],
-      "idx": 11
+      "idx": 6
     },
     {
       "phase": "Titan",
@@ -272,7 +167,7 @@
         }
       ],
       "tags": [],
-      "idx": 12
+      "idx": 7
     },
     {
       "phase": "Magitek Bits",
@@ -280,17 +175,45 @@
       "mode": "all",
       "conditions": [
         {
-          "type": "cast",
-          "ability": "Self-Detonate",
-          "aid": 11122,
-          "source": null,
-          "kind": "begincast",
-          "nth": 6,
-          "phase": null
+          "type": "phase",
+          "id": 4
         }
       ],
       "tags": [],
-      "idx": 13
+      "idx": 8,
+      "gate": {
+        "name": "Puzzle before Intermission",
+        "mode": "all",
+        "conditions": [
+          {
+            "type": "buff",
+            "aura": "Woken",
+            "aid": 1001529,
+            "target": "Garuda",
+            "kind": "apply",
+            "nth": 1,
+            "phase": 1
+          },
+          {
+            "type": "buff",
+            "aura": "Woken",
+            "aid": 1001529,
+            "target": "Ifrit",
+            "kind": "apply",
+            "nth": 1,
+            "phase": 2
+          },
+          {
+            "type": "buff",
+            "aura": "Woken",
+            "aid": 1001529,
+            "target": "Titan",
+            "kind": "apply",
+            "nth": 1,
+            "phase": 3
+          }
+        ]
+      }
     },
     {
       "phase": "The Ultima Weapon",
@@ -298,17 +221,12 @@
       "mode": "all",
       "conditions": [
         {
-          "type": "cast",
-          "ability": "Tank Purge",
-          "aid": 11143,
-          "source": null,
-          "kind": "begincast",
-          "nth": 1,
-          "phase": 5
+          "type": "phase",
+          "id": 5
         }
       ],
       "tags": [],
-      "idx": 14
+      "idx": 9
     },
     {
       "phase": "The Ultima Weapon",
@@ -326,7 +244,7 @@
         }
       ],
       "tags": [],
-      "idx": 15
+      "idx": 10
     },
     {
       "phase": "The Ultima Weapon",
@@ -344,7 +262,7 @@
         }
       ],
       "tags": [],
-      "idx": 16
+      "idx": 11
     },
     {
       "phase": "The Ultima Weapon",
@@ -362,7 +280,7 @@
         }
       ],
       "tags": [],
-      "idx": 17
+      "idx": 12
     },
     {
       "phase": "The Ultima Weapon",
@@ -380,7 +298,7 @@
         }
       ],
       "tags": [],
-      "idx": 18
+      "idx": 13
     },
     {
       "phase": "The Ultima Weapon",
@@ -398,7 +316,7 @@
         }
       ],
       "tags": [],
-      "idx": 19
+      "idx": 14
     }
   ]
 }

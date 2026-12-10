@@ -14,7 +14,7 @@ REPORTS_QUERY = """
 query ($zone: Int!, $page: Int!) {
   reportData { reports(zoneID: $zone, limit: 25, page: $page) {
     has_more_pages
-    data { code fights { id encounterID difficulty kill lastPhase fightPercentage bossPercentage startTime endTime } }
+    data { code archiveStatus { isAccessible } fights { id encounterID difficulty kill lastPhase fightPercentage bossPercentage startTime endTime } }
   } }
 }"""
 BOT_SHARE = 0.75          # stop when FFLogs says this much of the hourly limit is spent (the bot needs the rest)
@@ -153,13 +153,16 @@ def _matches(raw, f):
 
 def find_pulls(client, raw, spec, skip):
     """Pulls of this fight in recent public reports, newest reports first: [{key, code, fight, encounterID, kill,
-    lastPhase, fightPercentage, seconds, url}]. About 26 points per page of 25 reports."""
+    lastPhase, fightPercentage, seconds, url}]. About 26 points per page of 25 reports. Archived reports are left
+    out: FFLogs shows them only to subscribers, so they cannot be downloaded."""
     out = []
     zones = list(dict.fromkeys(z for _, z in targets_of(raw)))
     for zone in zones:
         for page in range(1, spec.max_pages + 1):
             rep = client.query(REPORTS_QUERY, {"zone": zone, "page": page})["reportData"]["reports"]
             for r in rep.get("data") or []:
+                if (r.get("archiveStatus") or {}).get("isAccessible") is False:
+                    continue
                 taken = 0
                 for f in r.get("fights") or []:
                     if taken >= spec.per_report or len(out) >= spec.want:
@@ -201,14 +204,16 @@ def pulls_in_report(meta, raw):
 # ---------------------------------------------------------------- downloading
 
 def download_pull(client, code, fight_id, metas):
-    """One pull with everything the editor shows: casts, every enemy's HP, auras, deaths, phases."""
+    """One pull with everything the editor shows: casts, every enemy's HP, auras (on enemies, and on the party from non-players),
+    deaths, phases."""
     meta = metas.get(code) or fflogs_api.fetch_meta(client, code)
     metas[code] = meta
     f = next((x for x in meta.get("fights") or [] if x["id"] == fight_id), None)
     if f is None:
         raise FFLogsError(f"Report {code} has no fight {fight_id}.")
     phases = prog_scorer.fetch_phases(client, code, f)
-    d = fflogs_api.build_fight(client, code, meta, f, all_enemies=True, need_auras=True, need_deaths=True)
+    d = fflogs_api.build_fight(client, code, meta, f, all_enemies=True, need_auras=True, need_deaths=True,
+                                 need_party_auras=True)
     d.update(key=pull_key(code, fight_id), phases=phases, lastPhase=phases[-1]["id"] if phases else None,
              fightPercentage=f.get("fightPercentage"), url=report_url(code, fight_id),
              label=f"{code} #{fight_id}")

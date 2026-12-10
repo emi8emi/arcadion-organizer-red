@@ -28,9 +28,14 @@ def build(raw, edited):
     out.pop("tag_rules", None)
     if rules:
         out["tag_rules"] = rules
+    for p, e in zip(points, edited.get("points") or []):
+        if e.get("gate"):
+            p["gate"] = e["gate"]
     norm = pp.load_points(out)                               # validates; raises ProgPointError
     for p, n in zip(points, norm["points"]):
         p["conditions"], p["tags"] = n["conditions"], n["tags"]
+        if n["gate"]:
+            p["gate"] = n["gate"]
     return out
 
 

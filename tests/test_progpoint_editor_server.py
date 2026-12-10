@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from bot.fflogs_api import FFLogsError
+
 from tools.progpoint_editor import logs, server
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,11 +92,26 @@ def test_evaluate_returns_group_summary_and_hp(app):
     assert split["groups"] == {"reached #1": ["A#1"], "not #1": ["B#2"]}
 
 
+def test_evaluate_shows_which_pulls_went_past_a_gate_without_solving_it(app):
+    doc = {"points": [{"name": "Gaols", "conditions": [{"type": "cast", "aid": 11115}],
+                       "gate": {"name": "Landslide first", "conditions": [{"type": "cast", "aid": 11121}]}}]}
+    st, body = call(app, "/api/evaluate", {"doc": doc})
+    assert body["scores"]["B#2"] == {"0": 10.0}                  # the gate does not change the score
+    assert body["unsolved"] == {"A#1": [], "B#2": [0]}
+    assert body["summary"][0]["gate"] == [1, 2]                  # solved in 1 of the 2 pulls that got there
+
+
+def test_casts_table_can_merge_same_name_variants(app):
+    st, rows = call(app, "/api/casts", {"kind": "casts", "merge": True})
+    assert st == 200 and all(r["aid"] is None and r["aids"] for r in rows["rows"])
+
+
 def test_casts_table_and_pull(app):
     st, rows = call(app, "/api/casts", {"kind": "casts"})
     assert st == 200 and rows["rows"][0]["name"] == "Landslide"
     st, auras = call(app, "/api/casts", {"kind": "auras"})
     assert auras["rows"] == []
+    assert auras["no_party"] == 2                                # both cached without the party's debuffs
     st, p = call(app, "/api/pull?key=A%231")
     assert st == 200 and p["key"] == "A#1"
     assert call(app, "/api/pull?key=nope")[0] == 404
@@ -132,6 +149,47 @@ def test_download_stops_with_the_budget_reason(app):
             break
         time.sleep(0.02)
     assert "--budget" in prog["error"]
+
+
+def test_download_skips_archived_reports_and_goes_on(app):
+    def download(client, code, fight, metas):
+        if code == "X":
+            raise FFLogsError("This report is archived. Only subscribers can view archived reports.")
+        return pull(logs.pull_key(code, fight), False)
+    app.downloader = download
+    call(app, "/api/download", {"keys": ["X#1", "C#3"]})
+    for _ in range(100):
+        prog = call(app, "/api/progress")[1]
+        if not prog["running"]:
+            break
+        time.sleep(0.02)
+    assert prog["error"] is None and prog["done"] == 2 and prog["skipped"] == ["X#1"]
+    assert "C#3" in [p["key"] for p in call(app, "/api/state")[1]["pulls"]]
+
+
+def test_refresh_downloads_cached_pulls_again(app):
+    app.gate.set()
+    st, body = call(app, "/api/download", {"keys": ["A#1", "C#3"], "refresh": True})
+    assert st == 200 and body["total"] == 2
+    for _ in range(100):
+        if not call(app, "/api/progress")[1]["running"]:
+            break
+        time.sleep(0.02)
+    assert app.downloaded == [("A", 1), ("C", 3)]
+
+
+def test_pulls_without_phase_data_are_listed_but_left_out_of_the_counts(app):
+    broken = pull("Z#9", False)
+    broken["phases"] = [{"id": 1, "t": 0.0}]
+    broken["hp"] = [{"name": "Twintania", "max": 1, "add": False, "points": [[0.0, 100.0], [150.0, 0.0]]},
+                    {"name": "Nael Deus Darnus", "max": 1, "add": False, "points": [[170.0, 100.0], [240.0, 60.0]]}]
+    app.cache.put(broken)
+    app.pulls[broken["key"]] = broken
+    st = call(app, "/api/state")[1]
+    assert {p["key"]: p["ignored"] for p in st["pulls"]} == {"A#1": False, "B#2": False, "Z#9": True}
+    ev = call(app, "/api/evaluate", {"doc": st["doc"]})[1]
+    assert "Z#9" not in ev["scores"] and "Z#9" not in ev["order"]
+    assert all("Z#9" not in keys for keys in ev["groups"].values())
 
 
 def test_save_writes_file_and_rejects_invalid(app):

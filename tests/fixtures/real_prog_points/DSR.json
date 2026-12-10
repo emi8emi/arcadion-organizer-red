@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "encounter": "DSR",
+  "display_name": "Dragonsong's Reprise (Ultimate)",
+  "encounter_id": 1076,
+  "encounter_name": "Dragonsong's Reprise",
+  "fflogs": {
+    "encounters": [
+      {
+        "id": 1076,
+        "zone": 59
+      },
+      {
+        "id": 1065,
+        "zone": 45
+      }
+    ],
+    "difficulty": 0
+  },
+  "points": [
+    {
+      "phase": "P1: Adelphel, Grinnaux and Charibert",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "time",
+          "gte": 0
+        }
+      ],
+      "tags": [],
+      "idx": 0
+    },
+    {
+      "phase": "P2: King Thordan",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 2
+        }
+      ],
+      "tags": [],
+      "idx": 1
+    },
+    {
+      "phase": "P3: Nidhogg",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 3
+        }
+      ],
+      "tags": [],
+      "idx": 2
+    },
+    {
+      "phase": "P4: The Eyes",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 4
+        }
+      ],
+      "tags": [],
+      "idx": 3
+    },
+    {
+      "phase": "Intermission: Rewind!",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 5
+        }
+      ],
+      "tags": [],
+      "idx": 4
+    },
+    {
+      "phase": "P5: King Thordan II",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 6
+        }
+      ],
+      "tags": [],
+      "idx": 5
+    },
+    {
+      "phase": "P6: Nidhogg and Hraesvelgr",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 7
+        }
+      ],
+      "tags": [],
+      "idx": 6
+    },
+    {
+      "phase": "P7: The Dragon King",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 8
+        }
+      ],
+      "tags": [],
+      "idx": 7
+    }
+  ]
+}

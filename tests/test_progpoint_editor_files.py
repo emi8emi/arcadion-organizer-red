@@ -83,3 +83,13 @@ def test_saving_a_real_file_unchanged_gives_the_same_text(tmp_path):
     files.save_points(copy, {k: raw.get(k) for k in ("encounter", "encounter_id", "encounter_name", "points",
                                                      "tag_rules")}, tmp_path / "bk", NOW)
     assert copy.read_text(encoding="utf-8") == real.read_text(encoding="utf-8")
+
+
+def test_save_keeps_a_gate_and_drops_an_empty_one(path, tmp_path):
+    gate = {"name": "Titan woken", "conditions": [{"type": "buff", "aura": "Woken", "target": "Titan"}]}
+    files.save_points(path, edited([point("Gaols", "Rock Throw", gate=gate), point("Enrage", "Flaming Crush", gate=None)]),
+                      tmp_path / "bk", NOW)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert doc["points"][0]["gate"] == {"name": "Titan woken", "mode": "all", "conditions": [
+        {"type": "buff", "aura": "Woken", "aid": None, "target": "Titan", "kind": "apply", "nth": 1, "phase": None}]}
+    assert "gate" not in doc["points"][1]

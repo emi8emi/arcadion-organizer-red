@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "encounter": "M12S",
+  "display_name": "Lindwurm (M12S)",
+  "encounter_id": 105,
+  "encounter_name": "Lindwurm II",
+  "fflogs": {
+    "encounters": [
+      {
+        "id": 104,
+        "zone": 73,
+        "part": "Lindwurm"
+      },
+      {
+        "id": 105,
+        "zone": 73,
+        "part": "Lindwurm II"
+      }
+    ],
+    "difficulty": 101
+  },
+  "points": [
+    {
+      "phase": "Lindwurm",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "time",
+          "gte": 0
+        }
+      ],
+      "tags": [],
+      "idx": 0
+    },
+    {
+      "phase": "Lindwurm",
+      "name": "Boss < 75%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 75
+        }
+      ],
+      "tags": [],
+      "idx": 1
+    },
+    {
+      "phase": "Lindwurm",
+      "name": "Boss < 50%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 50
+        }
+      ],
+      "tags": [],
+      "idx": 2
+    },
+    {
+      "phase": "Lindwurm",
+      "name": "Boss < 25%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 25
+        }
+      ],
+      "tags": [],
+      "idx": 3
+    },
+    {
+      "phase": "Lindwurm II",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "time",
+          "gte": 0
+        }
+      ],
+      "tags": [],
+      "idx": 4
+    },
+    {
+      "phase": "Lindwurm II",
+      "name": "Boss < 75%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 75
+        }
+      ],
+      "tags": [],
+      "idx": 5
+    },
+    {
+      "phase": "Lindwurm II",
+      "name": "Boss < 50%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 50
+        }
+      ],
+      "tags": [],
+      "idx": 6
+    },
+    {
+      "phase": "Lindwurm II",
+      "name": "Boss < 25%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 25
+        }
+      ],
+      "tags": [],
+      "idx": 7
+    }
+  ]
+}

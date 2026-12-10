@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "encounter": "UCoB",
+  "display_name": "The Unending Coil of Bahamut (Ultimate)",
+  "encounter_id": 1073,
+  "encounter_name": "The Unending Coil of Bahamut",
+  "fflogs": {
+    "encounters": [
+      {
+        "id": 1073,
+        "zone": 59
+      },
+      {
+        "id": 1060,
+        "zone": 43
+      },
+      {
+        "id": 1047,
+        "zone": 30
+      },
+      {
+        "id": 1039,
+        "zone": 19
+      }
+    ],
+    "difficulty": 0
+  },
+  "points": [
+    {
+      "phase": "P1: Twintania",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "time",
+          "gte": 0
+        }
+      ],
+      "tags": [],
+      "idx": 0
+    },
+    {
+      "phase": "P2: Nael deus Darnus",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 2
+        }
+      ],
+      "tags": [],
+      "idx": 1
+    },
+    {
+      "phase": "P3: Bahamut Prime",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 3
+        }
+      ],
+      "tags": [],
+      "idx": 2
+    },
+    {
+      "phase": "P4: Triple Threat",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 4
+        }
+      ],
+      "tags": [],
+      "idx": 3
+    },
+    {
+      "phase": "P5: Reborn!",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "phase",
+          "id": 5
+        }
+      ],
+      "tags": [],
+      "idx": 4
+    }
+  ]
+}

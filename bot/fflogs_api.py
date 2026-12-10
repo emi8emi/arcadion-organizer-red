@@ -22,7 +22,7 @@ query ($code: String!) {
   reportData { report(code: $code) {
     startTime
     fights { id name startTime endTime kill fightPercentage bossPercentage encounterID }
-    masterData { actors { id name type subType } abilities { gameID name } }
+    masterData { actors { id name type subType gameID } abilities { gameID name } }
   } }
 }"""
 
@@ -139,11 +139,13 @@ def fetch_meta(client, code):
 
 AURA_KINDS = {"applybuff": "apply", "applydebuff": "apply", "removebuff": "remove", "removedebuff": "remove"}
 PLAYER_TYPES = {"Player", "Pet"}
+PARTY_WAVE_S = 2.0      # party auras of one id and kind this close to the first one are the same mechanic (one event)
 
 
 def build_fight(client, code, meta, fight, keep_autos=False, all_enemies=False, need_casts=True, need_hp=True,
-                windows=None, need_auras=False, need_deaths=False):
-    """Fetch one fight's enemy casts and enemy HP series (plus, when asked, enemy auras and party deaths).
+                windows=None, need_auras=False, need_deaths=False, need_party_auras=False):
+    """Fetch one fight's enemy casts and enemy HP series (plus, when asked, enemy auras, party deaths and the
+    buffs/debuffs enemies or the fight put on the party).
     `meta` comes from fetch_meta. `windows` ([(start_ms, end_ms)]) limits the event download; times stay relative
     to the pull start. With `all_enemies`, small enemies are kept too and flagged `add`."""
     actors = {a["id"]: a for a in meta["masterData"]["actors"]}
@@ -162,6 +164,7 @@ def build_fight(client, code, meta, fight, keep_autos=False, all_enemies=False, 
         if not keep_autos and ability.lower() in AUTO_ATTACK_NAMES:
             continue
         casts.append({"t": round((ev["timestamp"] - t0) / 1000, 2), "src": name(ev.get("sourceID")),
+                      "gid": actors.get(ev.get("sourceID"), {}).get("gameID"),     # in-game id: the same in every report
                       "ability": ability, "aid": ev.get("abilityGameID"), "type": ev["type"],
                       "dur": round((ev.get("duration") or 0) / 1000, 2)})
     casts.sort(key=lambda c: c["t"])
@@ -201,6 +204,23 @@ def build_fight(client, code, meta, fight, keep_autos=False, all_enemies=False, 
                               "aura": abilities.get(aid) or f"Unknown {aid}", "aid": aid,
                               "target": name(ev.get("targetID")), "kind": kind})
         extra["auras"] = sorted(auras, key=lambda a: a["t"])
+    if need_party_auras:   # auras enemies (or the fight itself) put on players: one event per wave, not per player
+        waves, last = [], {}
+        events = [ev for dt in ("Buffs", "Debuffs") for ev in fetch_windows(client, code, fight, dt, "Friendlies", windows)]
+        for ev in sorted(events, key=lambda e: e["timestamp"]):
+            kind = AURA_KINDS.get(ev.get("type"))
+            if kind is None or actors.get(ev.get("sourceID"), {}).get("type") in PLAYER_TYPES:
+                continue
+            aid, t = ev.get("abilityGameID"), round((ev["timestamp"] - t0) / 1000, 2)
+            w = last.get((aid, kind))
+            if w is None or t - w["t"] > PARTY_WAVE_S:
+                w = {"t": t, "aura": abilities.get(aid) or f"Unknown {aid}", "aid": aid, "target": "party",
+                     "kind": kind, "_who": set()}
+                waves.append(w)
+                last[(aid, kind)] = w
+            w["_who"].add(ev.get("targetID"))
+        extra["party_auras"] = [{**{k: v for k, v in w.items() if k != "_who"}, "players": len(w["_who"])}
+                                for w in waves]
     if need_deaths:
         extra["deaths"] = [{"t": round((ev["timestamp"] - t0) / 1000, 2), "name": name(ev.get("targetID"))}
                            for ev in fetch_windows(client, code, fight, "Deaths", "Friendlies", windows)

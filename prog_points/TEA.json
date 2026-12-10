@@ -28,12 +28,30 @@
       "mode": "all",
       "conditions": [
         {
-          "type": "time",
-          "gte": 0
+          "type": "phase",
+          "id": 1
         }
       ],
       "tags": [],
       "idx": 0
+    },
+    {
+      "phase": "P1: Living Liquid",
+      "name": "Cleanup",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Hand of Pain",
+          "aid": 18477,
+          "source": null,
+          "kind": "begincast",
+          "nth": 2,
+          "phase": 1
+        }
+      ],
+      "tags": [],
+      "idx": 1
     },
     {
       "phase": "Intermission: Limit Cut",
@@ -45,8 +63,10 @@
           "id": 2
         }
       ],
-      "tags": [],
-      "idx": 1
+      "tags": [
+        "cleanup"
+      ],
+      "idx": 2
     },
     {
       "phase": "P2: Brute Justice and Cruise Chaser",
@@ -59,7 +79,25 @@
         }
       ],
       "tags": [],
-      "idx": 2
+      "idx": 3
+    },
+    {
+      "phase": "P2: Brute Justice and Cruise Chaser",
+      "name": "Gavel",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Gavel",
+          "aid": 18492,
+          "source": "Brute Justice",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 3
+        }
+      ],
+      "tags": [],
+      "idx": 4
     },
     {
       "phase": "Intermission: Temporal Stasis",
@@ -72,7 +110,7 @@
         }
       ],
       "tags": [],
-      "idx": 3
+      "idx": 5
     },
     {
       "phase": "P3: Alexander Prime",
@@ -85,20 +123,115 @@
         }
       ],
       "tags": [],
-      "idx": 4
+      "idx": 6
     },
     {
-      "phase": "P4: Perfect Alexander",
-      "name": "Fresh",
+      "phase": "P3: Alexander Prime",
+      "name": "Inception",
       "mode": "all",
       "conditions": [
         {
-          "type": "phase",
-          "id": 6
+          "type": "cast",
+          "ability": "Inception Formation",
+          "aid": 18543,
+          "source": "Alexander Prime",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 5
         }
       ],
       "tags": [],
-      "idx": 5
+      "idx": 7
+    },
+    {
+      "phase": "P3: Alexander Prime",
+      "name": "Wormhole",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Wormhole Formation",
+          "aid": 18542,
+          "source": "Alexander Prime",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 5
+        }
+      ],
+      "tags": [],
+      "idx": 8
+    },
+    {
+      "phase": "P3: Alexander Prime",
+      "name": "Enrage",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Divine Judgment",
+          "aid": 18552,
+          "source": "Alexander Prime",
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 5
+        }
+      ],
+      "tags": [],
+      "idx": 9
+    },
+    {
+      "phase": "P4: Perfect Alexander",
+      "name": "Fate Calibration α (alpha)",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Fate Calibration α",
+          "aid": 18556,
+          "source": null,
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 6
+        }
+      ],
+      "tags": [],
+      "idx": 10
+    },
+    {
+      "phase": "P4: Perfect Alexander",
+      "name": "Fate Calibration β (beta)",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Fate Calibration β",
+          "aid": 19220,
+          "source": null,
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 6
+        }
+      ],
+      "tags": [],
+      "idx": 11
+    },
+    {
+      "phase": "P4: Perfect Alexander",
+      "name": "Enrage",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "cast",
+          "ability": "Temporal Prison",
+          "aid": 18583,
+          "source": null,
+          "kind": "begincast",
+          "nth": 1,
+          "phase": 6
+        }
+      ],
+      "tags": [],
+      "idx": 12
     }
   ]
 }

@@ -11,13 +11,18 @@ A prog point file is JSON:
 Condition types (times are seconds from pull start):
   cast   {ability | aid, source?, kind: "cast"|"begincast" (default cast), nth (default 1), phase?}
          with `phase`, only casts inside that phase count (and nth counts within it)
-  hp     {enemy: name|null, lte}   first time that enemy's HP% <= lte (null = the main boss HP series)
+  hp     {enemy: name|null, lte, phase?}   first time that enemy's HP% <= lte (null = the main boss HP series);
+         with `phase`, only HP samples inside that phase count
   phase  {id}                      the pull entered that phase
   time   {gte, since_phase?}       the pull lasted at least gte seconds (from pull start or a phase start)
   kill   {}                        the pull was a kill (reached at the end of the pull)
   buff   {aura | aid, target?, kind: "apply"|"remove" (default apply), nth (default 1), phase?}
          an aura (buff or debuff) put on / taken off an enemy, counted like casts; e.g. Titan's "Woken".
          Pulls carry these as `auras`; auras that players put on enemies (DoTs, raid debuffs) are not in it.
+         With `"party": true` it is an aura enemies (or the fight) put on players instead (TOP's "Critical Error",
+         "Quickening Dynamis"); `target` is
+         then ignored, and nth counts waves (every player hit by one mechanic is one event). Pulls carry these as
+         `party_auras`, downloaded only for files that use them.
 
 A point with mode "all" (default) is reached when every condition fired; "any" when at least one did.
 `idx` matches checkpoints(fight_id, idx, phase, name) / players.prog_index in the bot schema.
@@ -27,6 +32,12 @@ clears it was built from; `encounter` is a free-form short label (e.g. "UWU"). T
 when --encounter is not given, and refuses a mismatch.
 
 `display_name` (optional) is the fight's name in the Discord bot when it creates the fight from this file.
+
+Gates (fight puzzles): a point may carry `"gate": {"name", "mode", "conditions"}`, the puzzle that has to be solved
+for the fight to be beatable from that point on (UCoB: Bahamut below 60% in P3, or P5 enrages). A gate never
+changes a score: getting there without solving the puzzle is still experience. `evaluate` lists the gates a pull
+went past without solving (`unsolved`), so a party's logs can say "puzzle not solved". Gates are not part of the
+fingerprint; their conditions are downloaded like the points' are.
 
 Tags: a point may carry `"tags": ["cleanup"]`. The scorer reports, per tag, whether the player reached every tagged
 point in at least `min` of their most recent `of` pulls (default 3 of 5). Per-tag overrides go in the file:
@@ -72,7 +83,10 @@ def normalize_condition(c):
         lte = float(c["lte"])
         if not 0 <= lte <= 100:
             raise ProgPointError("hp 'lte' must be between 0 and 100.")
-        return {"type": "hp", "enemy": c.get("enemy") or None, "lte": lte}
+        out = {"type": "hp", "enemy": c.get("enemy") or None, "lte": lte}
+        if c.get("phase") is not None:                     # only when set: older files keep their fingerprint
+            out["phase"] = int(c["phase"])
+        return out
     if t == "phase":
         if c.get("id") is None:
             raise ProgPointError("A phase condition needs 'id'.")
@@ -93,9 +107,27 @@ def normalize_condition(c):
         nth = int(c.get("nth", 1))
         if nth < 1:
             raise ProgPointError("Buff 'nth' must be >= 1.")
-        return {"type": "buff", "aura": c.get("aura") or None, "aid": c.get("aid"), "target": c.get("target") or None,
-                "kind": kind, "nth": nth, "phase": None if c.get("phase") is None else int(c["phase"])}
+        out = {"type": "buff", "aura": c.get("aura") or None, "aid": c.get("aid"),
+               "target": None if c.get("party") else c.get("target") or None,
+               "kind": kind, "nth": nth, "phase": None if c.get("phase") is None else int(c["phase"])}
+        if c.get("party"):                      # only when set: enemy-aura conditions keep their shape and fingerprint
+            out["party"] = True
+        return out
     raise ProgPointError(f"Unknown condition type {t!r}.")
+
+
+def normalize_gate(raw, point_name):
+    if not raw:
+        return None
+    if not isinstance(raw, dict):
+        raise ProgPointError(f"The gate of {point_name!r} must be an object.")
+    mode = raw.get("mode", "all")
+    if mode not in MODES:
+        raise ProgPointError(f"The gate of {point_name!r}: mode must be one of {MODES}.")
+    conds = [normalize_condition(c) for c in raw.get("conditions") or []]
+    if not conds:
+        raise ProgPointError(f"The gate of {point_name!r} has no conditions.")
+    return {"name": (raw.get("name") or "").strip() or f"Puzzle before {point_name}", "mode": mode, "conditions": conds}
 
 
 def normalize_tags(raw):
@@ -147,8 +179,9 @@ def load_points(source):
         conds = [normalize_condition(c) for c in p.get("conditions", [])]
         if not conds:
             raise ProgPointError(f"Point {idx} ({p.get('name', '?')}) has no conditions.")
-        pts.append({"idx": idx, "phase": p.get("phase") or "", "name": p.get("name") or f"Point {idx}",
-                    "mode": mode, "conditions": conds, "tags": normalize_tags(p.get("tags"))})
+        name = p.get("name") or f"Point {idx}"
+        pts.append({"idx": idx, "phase": p.get("phase") or "", "name": name, "mode": mode, "conditions": conds,
+                    "tags": normalize_tags(p.get("tags")), "gate": normalize_gate(p.get("gate"), name)})
     pts.sort(key=lambda p: p["idx"])
     rules = {normalize_tags(k)[0]: normalize_rule(k, v) for k, v in (doc.get("tag_rules") or {}).items() if normalize_tags(k)}
     enc_id = doc.get("encounter_id")
@@ -186,11 +219,13 @@ def tag_report(doc, pulls, default_rule=(3, 5)):
 
 def needs(doc):
     """Which data a scoring run has to download: {'casts','hp','phases'} booleans."""
-    types = {c["type"] for p in doc["points"] for c in p["conditions"]}
-    scoped = any(c.get("since_phase") is not None or c.get("phase") is not None
-                 for p in doc["points"] for c in p["conditions"] if c["type"] in ("time", "cast", "buff"))
+    conds = [c for p in doc["points"] for c in p["conditions"] + ((p.get("gate") or {}).get("conditions") or [])]
+    types = {c["type"] for c in conds}
+    scoped = any(c.get("since_phase") is not None or c.get("phase") is not None for c in conds
+                 if c["type"] in ("time", "cast", "buff", "hp"))
     return {"casts": "cast" in types, "hp": "hp" in types, "phases": "phase" in types or scoped,
-            "auras": "buff" in types}
+            "auras": any(c["type"] == "buff" and not c.get("party") for c in conds),
+            "party_auras": any(c["type"] == "buff" and c.get("party") for c in conds)}
 
 
 def _norm(s):
@@ -239,7 +274,8 @@ def condition_time(cond, pull):
         return _nth_event(pull.get("casts"), cond, pull, "type", cond.get("kind", "cast"),
                           "ability", cond.get("ability"), "src", cond.get("source"))
     if t == "buff":
-        return _nth_event(pull.get("auras"), cond, pull, "kind", cond.get("kind", "apply"),
+        return _nth_event(pull.get("party_auras" if cond.get("party") else "auras"), cond, pull, "kind",
+                          cond.get("kind", "apply"),
                           "aura", cond.get("aura"), "target", cond.get("target"))
     if t == "hp":
         if cond.get("enemy"):
@@ -248,8 +284,9 @@ def condition_time(cond, pull):
             series = _main_hp(pull)
         if not series:
             return None
+        wins = phase_windows(pull, cond["phase"]) if cond.get("phase") is not None else None
         for ts, pct in series["points"]:
-            if pct <= cond["lte"]:
+            if pct <= cond["lte"] and (wins is None or any(a <= ts < b for a, b in wins)):
                 return ts
         return None
     if t == "phase":
@@ -276,11 +313,21 @@ def point_time(point, pull):
     return min(hit) if hit else None
 
 
+def unsolved(doc, pull, highest):
+    """[{idx, name}] of the gates on points up to `highest` (idx reached) whose puzzle this pull did not solve."""
+    if highest is None:
+        return []
+    return [{"idx": p["idx"], "name": p["gate"]["name"]} for p in doc["points"]
+            if p.get("gate") and p["idx"] <= highest and point_time(p["gate"], pull) is None]
+
+
 def evaluate(doc, pull):
-    """-> {'reached': [{idx, phase, name, t}, ...], 'highest': {...}|None} (highest = largest idx reached)."""
+    """-> {'reached': [{idx, phase, name, t}, ...], 'highest': {...}|None, 'unsolved': [{idx, name}]}
+    (highest = largest idx reached; unsolved = gates it went past without solving, see the module doc)."""
     reached = []
     for p in doc["points"]:
         t = point_time(p, pull)
         if t is not None:
             reached.append({"idx": p["idx"], "phase": p["phase"], "name": p["name"], "t": t})
-    return {"reached": reached, "highest": max(reached, key=lambda r: r["idx"]) if reached else None}
+    highest = max(reached, key=lambda r: r["idx"]) if reached else None
+    return {"reached": reached, "highest": highest, "unsolved": unsolved(doc, pull, highest and highest["idx"])}

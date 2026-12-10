@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "encounter": "M11S",
+  "display_name": "The Tyrant (M11S)",
+  "encounter_id": 103,
+  "encounter_name": "The Tyrant",
+  "fflogs": {
+    "encounters": [
+      {
+        "id": 103,
+        "zone": 73
+      }
+    ],
+    "difficulty": 101
+  },
+  "points": [
+    {
+      "phase": "The Tyrant",
+      "name": "Fresh",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "time",
+          "gte": 0
+        }
+      ],
+      "tags": [],
+      "idx": 0
+    },
+    {
+      "phase": "The Tyrant",
+      "name": "Boss < 75%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 75
+        }
+      ],
+      "tags": [],
+      "idx": 1
+    },
+    {
+      "phase": "The Tyrant",
+      "name": "Boss < 50%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 50
+        }
+      ],
+      "tags": [],
+      "idx": 2
+    },
+    {
+      "phase": "The Tyrant",
+      "name": "Boss < 25%",
+      "mode": "all",
+      "conditions": [
+        {
+          "type": "hp",
+          "enemy": null,
+          "lte": 25
+        }
+      ],
+      "tags": [],
+      "idx": 3
+    }
+  ]
+}
