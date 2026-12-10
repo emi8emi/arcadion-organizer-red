@@ -1,0 +1,97 @@
+"""Cleanup passes: how often a character got past each prog point tagged `cleanup` (a mechanic people have to clear
+reliably), counted from the pulls a scan already has. Seating (`trust.place`) holds a player at the first cleanup
+they have not proven. Design: docs/superpowers/specs/2026-12-10-cleanup-passes-design.md."""
+TAG = "cleanup"
+
+
+def proven(idx, shown, kills, count, cfg):
+    """Is the cleanup at `idx` proven? A clear proves every cleanup; so do logs (`shown`, before rust) far enough
+    past it, or enough passes (`count`; None = not counted, which proves nothing)."""
+    if kills:
+        return True
+    if shown is not None and shown - idx >= cfg.get("cleanup_proven_distance", 3):
+        return True
+    return count is not None and count >= cfg.get("cleanup_passes_needed", 3)
+
+
+def to_count(doc, logs, kills, cfg):
+    """idxs of the cleanup points below the logs that only passes can prove, ascending."""
+    if logs is None:
+        return []
+    return [p["idx"] for p in doc["points"]
+            if TAG in (p.get("tags") or []) and p["idx"] < logs and not proven(p["idx"], logs, kills, None, cfg)]
+
+
+def _phase(doc, idx):
+    return next((p["phase"] for p in doc["points"] if p["idx"] == idx), None)
+
+
+async def count(meter, ctx, char, target, cands, need, known, cache):
+    """{cleanup idx: [(code, fight id)]}: up to need[idx] pulls the character was in that got past it, leaving out
+    `known` pulls. Pulls whose summary is already past it count free; then pulls that ended in the cleanup's own phase
+    (or that the summary cannot place) are scored, furthest first, until enough passed, one did not (the rest got less far), or `cleanup_score_cap`
+    pulls were scored in this call."""
+    from . import prog_map
+    budget = ctx.cfg.get("cleanup_score_cap", 10)
+    scored, summ, inside = {}, {}, {}
+
+    def summary(f):
+        key = id(f)
+        if key not in summ:
+            if f.get("kill") and f.get("encounterID") in target.final_encounters:
+                summ[key] = prog_map.clear_idx(target)
+            else:
+                s = prog_map.summary_checkpoint(target, f)
+                summ[key] = -1 if s is None else s
+        return summ[key]
+
+    async def was_in(code, f):
+        k = (code, f["id"])
+        if k not in inside:
+            inside[k] = bool(await prog_map._actor_ids(meter, code, char, cache) & set(f.get("friendlyPlayers") or []))
+        return inside[k]
+
+    out = {}
+    for c in sorted(need):
+        got = []
+        free = sorted((p for p in cands if summary(p[2]) > c and (p[0], p[2]["id"]) not in known),
+                      key=lambda p: p[1] + (p[2].get("startTime") or 0), reverse=True)
+        for code, _, f in free:
+            if len(got) >= need[c]:
+                break
+            if await was_in(code, f):
+                got.append((code, f["id"]))
+        phase = _phase(target.doc, c)
+        # ended in the cleanup's phase, or the summary cannot place the pull (a file with no phase conditions)
+        same = sorted((p for p in cands if (p[0], p[2]["id"]) not in known and (
+                           summary(p[2]) < 0 or (summary(p[2]) <= c and _phase(target.doc, summary(p[2])) == phase))),
+                      key=lambda p: prog_map.rank_key(p[2], target), reverse=True)
+        for code, _, f in same:
+            if len(got) >= need[c]:
+                break
+            if not await was_in(code, f):
+                continue
+            k = (code, f["id"])
+            if k not in scored:
+                if budget <= 0:
+                    break
+                budget -= 1
+                scored[k] = await prog_map._full_checkpoint(meter, ctx, char, target, code, f)
+            if scored[k] is None or scored[k] <= c:
+                break
+            got.append(k)
+        out[c] = got
+    return out
+
+
+def from_state(doc, state):
+    """{cleanup idx: [(code, fight id)]} from scored pulls (`state["pulls"]`, keys "CODE#id"): a pull got past a
+    cleanup when its highest point is beyond it, or it was a kill."""
+    cleanups = [p["idx"] for p in doc["points"] if TAG in (p.get("tags") or [])]
+    out = {}
+    for key, pull in state.get("pulls", {}).items():
+        code, _, fid = key.rpartition("#")
+        for c in cleanups:
+            if pull.get("kill") or (pull.get("highest") is not None and pull["highest"] > c):
+                out.setdefault(c, []).append((code, int(fid)))
+    return out

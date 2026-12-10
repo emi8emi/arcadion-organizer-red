@@ -1,0 +1,118 @@
+"""Cleanup passes: which cleanup points need counting, and counting the pulls that got past them."""
+import shutil
+from pathlib import Path
+
+import pytest
+
+from bot import cleanup_passes as cp, prog_map, progscore
+from bot.config import DEFAULTS
+from conftest import run_async
+from test_prog_map import ANN, ScriptedLogs, ann, fpull, full, use_files  # noqa: F401 (full: autouse fixture)
+
+CFG = dict(DEFAULTS)
+REPO_POINTS = Path(__file__).resolve().parent.parent / "prog_points"
+
+
+def scored_count(calls):
+    return sum(1 for c in calls if isinstance(c, list))
+
+
+def do_count(ctx, logs, target, cands, need, known=frozenset(), cfg=None):
+    ctx.fflogs = logs
+    if cfg:
+        ctx.cfg.update(cfg)
+    return run_async(cp.count(prog_map.CostMeter(logs), ctx, ann(ctx), target, cands, need, set(known), {}))
+
+
+def test_proven_by_clear_distance_or_count():
+    assert cp.proven(5, 8, 0, None, CFG)                  # 3 checkpoints past it
+    assert not cp.proven(5, 7, 0, None, CFG)
+    assert cp.proven(5, 6, 1, None, CFG)                  # cleared the fight
+    assert cp.proven(5, 6, 0, 3, CFG)
+    assert not cp.proven(5, 6, 0, 2, CFG)
+
+
+def real(ctx, tmp_path, short):
+    """The prog point file as shipped (phase conditions included), synced as the only fight."""
+    shutil.copy(REPO_POINTS / f"{short}.json", tmp_path / f"{short}.json")
+    progscore.sync_fights(ctx.db, tmp_path)
+    ctx.cfg["prog_points_dir"] = str(tmp_path)
+    return {t.short: t for t in prog_map.load_targets(ctx)}[short]
+
+
+# The shipped UWU: Nails = 2 (Ifrit, cleanup), Titan Fresh = 4 (phase abs 2), Gaols = 5 (cleanup), Intermission = 8.
+
+def test_to_count_skips_cleanups_far_below_or_above_the_logs(ctx, tmp_path):
+    uwu = real(ctx, tmp_path, "UWU").doc
+    assert cp.to_count(uwu, 6, 0, CFG) == [5]             # Nails is 4 below: proven by distance
+    assert cp.to_count(uwu, 4, 0, CFG) == [2]             # Gaols is above the logs
+    assert cp.to_count(uwu, 6, 1, CFG) == []              # cleared
+    assert cp.to_count(uwu, None, 0, CFG) == []
+
+
+def test_a_pull_in_a_later_phase_passes_free(ctx, tmp_path, full):
+    uwu = real(ctx, tmp_path, "UWU")
+    cands = [("R1", 1000, fpull(i, 1074, 2 + i, 50.0)) for i in range(1, 5)]   # intermission or later
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), uwu, cands, {5: 3})
+    assert len(got[5]) == 3 and scored_count(full[1]) == 0
+
+
+def test_a_pull_the_character_was_not_in_does_not_count(ctx, tmp_path):
+    uwu = real(ctx, tmp_path, "UWU")
+    cands = [("R1", 1000, fpull(1, 1074, 3, 50.0, players=(5,)))]
+    assert do_count(ctx, ScriptedLogs(actors={"R1": ANN}), uwu, cands, {5: 3}) == {5: []}
+
+
+def test_same_phase_pulls_are_scored_furthest_first_and_stop_at_a_fail(ctx, tmp_path, full):
+    uwu = real(ctx, tmp_path, "UWU")
+    scored, calls = full
+    cands = [("R1", 1000, fpull(i, 1074, 2, pct)) for i, pct in ((1, 20.0), (2, 30.0), (3, 40.0), (4, 50.0))]
+    scored.update({("R1", 1): 6, ("R1", 2): 6, ("R1", 3): 5, ("R1", 4): 6})
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), uwu, cands, {5: 3})
+    assert sorted(got[5]) == [("R1", 1), ("R1", 2)] and scored_count(calls) == 3
+
+
+def test_earlier_phase_pulls_are_never_scored(ctx, tmp_path, full):
+    uwu = real(ctx, tmp_path, "UWU")
+    cands = [("R1", 1000, fpull(1, 1074, 1, 50.0))]       # died in Ifrit: cannot have passed Gaols
+    assert do_count(ctx, ScriptedLogs(actors={"R1": ANN}), uwu, cands, {5: 3}) == {5: []}
+    assert scored_count(full[1]) == 0
+
+
+def test_a_pull_the_summary_cannot_place_is_scored(ctx, tmp_path, full):
+    uwu = use_files(ctx, tmp_path, "UWU")["UWU"]          # the old fixture file: casts only, no phase conditions
+    scored, calls = full
+    scored[("R1", 1)] = 10                                # past its Gaols (9)
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), uwu, [("R1", 1000, fpull(1, 1074, 2, 30.0))], {9: 3})
+    assert got == {9: [("R1", 1)]} and scored_count(calls) == 1
+
+
+def test_scoring_stops_at_the_cap(ctx, tmp_path, full):
+    uwu = real(ctx, tmp_path, "UWU")
+    scored, calls = full
+    cands = [("R1", 1000, fpull(i, 1074, 2, 10.0 * i)) for i in range(1, 5)]
+    scored.update({("R1", i): 6 for i in range(1, 5)})
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), uwu, cands, {5: 3}, cfg={"cleanup_score_cap": 2})
+    assert len(got[5]) == 2 and scored_count(calls) == 2
+
+
+def test_known_pulls_are_not_counted_again(ctx, tmp_path):
+    uwu = real(ctx, tmp_path, "UWU")
+    cands = [("R1", 1000, fpull(i, 1074, 3, 50.0)) for i in (1, 2)]
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), uwu, cands, {5: 2}, known={("R1", 1)})
+    assert got == {5: [("R1", 2)]}
+
+
+def test_a_kill_passes_every_cleanup(ctx, tmp_path):
+    uwu = real(ctx, tmp_path, "UWU")
+    cands = [("R1", 1000, fpull(1, 1074, 4, 0.0, kill=True))]
+    assert do_count(ctx, ScriptedLogs(actors={"R1": ANN}), uwu, cands, {2: 1, 5: 1}) == {2: [("R1", 1)], 5: [("R1", 1)]}
+
+
+def test_from_state_counts_pulls_past_each_cleanup(ctx, tmp_path):
+    uwu = real(ctx, tmp_path, "UWU").doc
+    state = {"pulls": {"A#1": {"highest": 1, "kill": False}, "A#2": {"highest": 4, "kill": False},
+                       "B#7": {"highest": None, "kill": True}, "C#3": {"highest": 6, "kill": False}}}
+    got = cp.from_state(uwu, state)
+    assert sorted(got[2]) == [("A", 2), ("B", 7), ("C", 3)]
+    assert sorted(got[5]) == [("B", 7), ("C", 3)]

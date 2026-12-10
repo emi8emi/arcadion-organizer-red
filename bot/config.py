@@ -91,6 +91,9 @@ DEFAULTS = {
     "rust_inactive_days": 14,           # no logs of anything for this long: one more checkpoint on every fight
     "rust_cap_experienced": [10, 1],    # this many kills or more: rust is at most this many checkpoints
     "rust_cap_some": 2,                 # 1 kill or more (below the line above): at most this many
+    "cleanup_passes_needed": 3,         # a cleanup prog point is proven after getting past it this many times
+    "cleanup_proven_distance": 3,       # ...or when the logs are this many checkpoints past it (a clear proves them all)
+    "cleanup_score_cap": 10,            # most pulls a scan scores (casts) to count cleanup passes
     "export_votes": False,           # the old like/dislike compatibility is kept but no longer sent to the solver
     "compat_min_parties": 3,         # a like/dislike is inferred for a pair only after this many rated parties together
     "compat_prior": 2,               # shrinks inferred scores towards 0: score = diff * n / (n + prior)
