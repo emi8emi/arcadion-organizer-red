@@ -17,11 +17,11 @@ def scored_count(calls):
     return sum(1 for c in calls if isinstance(c, list))
 
 
-def do_count(ctx, logs, target, cands, need, known=frozenset(), cfg=None):
+def do_count(ctx, logs, target, cands, need, known=None, cfg=None):
     ctx.fflogs = logs
     if cfg:
         ctx.cfg.update(cfg)
-    return run_async(cp.count(prog_map.CostMeter(logs), ctx, ann(ctx), target, cands, need, set(known), {}))
+    return run_async(cp.count(prog_map.CostMeter(logs), ctx, ann(ctx), target, cands, need, known or {}, {}))
 
 
 def test_proven_by_clear_distance_or_count():
@@ -99,7 +99,7 @@ def test_scoring_stops_at_the_cap(ctx, tmp_path, full):
 def test_known_pulls_are_not_counted_again(ctx, tmp_path):
     uwu = real(ctx, tmp_path, "UWU")
     cands = [("R1", 1000, fpull(i, 1074, 3, 50.0)) for i in (1, 2)]
-    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), uwu, cands, {5: 2}, known={("R1", 1)})
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), uwu, cands, {5: 2}, known={5: {("R1", 1)}})
     assert got == {5: [("R1", 2)]}
 
 
@@ -124,3 +124,32 @@ def test_tagging_another_cleanup_changes_what_the_counts_were_made_with(ctx, tmp
     retagged = {**uwu, "points": [{**p, "tags": [*p["tags"], "cleanup"]} if p["idx"] == 6 else p for p in uwu["points"]]}
     assert progpoints.fingerprint(retagged) == progpoints.fingerprint(uwu)        # scoring did not change
     assert cp.counted_with(retagged) != cp.counted_with(uwu)
+
+
+def test_a_pull_known_for_one_cleanup_still_counts_for_another(ctx, tmp_path):
+    uwu = real(ctx, tmp_path, "UWU")
+    cands = [("R1", 1000, fpull(1, 1074, 3, 50.0))]       # past Nails (2) and Gaols (5)
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), uwu, cands, {2: 1, 5: 1}, known={2: {("R1", 1)}})
+    assert got == {2: [], 5: [("R1", 1)]}
+
+
+def test_a_cleanup_before_a_phase_change_is_never_scored(ctx, tmp_path, full):
+    tea = real(ctx, tmp_path, "TEA")                      # Limit Cut (2) is followed by P2 Fresh (a phase start)
+    scored, calls = full
+    scored[("R1", 1)] = 3
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), tea, [("R1", 1000, fpull(1, 1075, 1, 50.0))], {2: 3})
+    assert got == {2: []} and scored_count(calls) == 0    # the summary already showed it did not reach P2
+
+
+def test_player_list_lookups_are_capped(ctx, tmp_path):
+    uwu = real(ctx, tmp_path, "UWU")
+    cands = [(f"R{i}", 1000 + i, fpull(1, 1074, 3, 50.0, players=(5,))) for i in range(6)]   # other groups' pulls
+    logs = ScriptedLogs(actors={f"R{i}": ANN for i in range(6)})
+    do_count(ctx, logs, uwu, cands, {5: 3}, cfg={"prog_best_pull_candidates": 2})
+    assert len(logs.asked("masterData")) == 2
+
+
+def test_from_state_skips_the_map_placeholder_pull(ctx, tmp_path):
+    uwu = real(ctx, tmp_path, "UWU").doc
+    state = {"pulls": {"fflogs-map#0": {"highest": 6, "kill": False}}}   # written by the prog map, not a real pull
+    assert cp.from_state(uwu, state) == {}

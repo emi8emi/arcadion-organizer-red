@@ -34,14 +34,25 @@ def _phase(doc, idx):
     return next((p["phase"] for p in doc["points"] if p["idx"] == idx), None)
 
 
+def _summary_decides(doc, idx):
+    """True when the point after `idx` starts a new phase by a phase condition: a pull's summary shows reaching it."""
+    nxt = min((p for p in doc["points"] if p["idx"] > idx), key=lambda p: p["idx"], default=None)
+    return (nxt is not None and nxt["phase"] != _phase(doc, idx)
+            and any(c["type"] == "phase" for c in nxt["conditions"]))
+
+
 async def count(meter, ctx, char, target, cands, need, known, cache):
     """{cleanup idx: [(code, fight id)]}: up to need[idx] pulls the character was in that got past it, leaving out
-    `known` pulls. Pulls whose summary is already past it count free; then pulls that ended in the cleanup's own phase
+    the pulls already stored for it (`known`: {idx: {(code, fight id)}}). Pulls whose summary is already past it count free; then pulls that ended in the cleanup's own phase
     (or that the summary cannot place) are scored, furthest first, until enough passed, one did not (the rest got less far), or `cleanup_score_cap`
-    pulls were scored in this call."""
+    pulls were scored in this call (one fight of a scan). A cleanup whose next point starts a new phase is never
+    scored: the summary already shows whether a pull got there. New player-list lookups stop at
+    `prog_best_pull_candidates` reports, as for the best pull."""
     from . import prog_map
     budget = ctx.cfg.get("cleanup_score_cap", 10)
+    lookups = ctx.cfg.get("prog_best_pull_candidates", 25)
     scored, summ, inside = {}, {}, {}
+    looked = set()
 
     def summary(f):
         key = id(f)
@@ -56,13 +67,17 @@ async def count(meter, ctx, char, target, cands, need, known, cache):
     async def was_in(code, f):
         k = (code, f["id"])
         if k not in inside:
+            if code not in cache and code not in looked and len(looked) >= lookups:
+                return False                            # out of lookups: not asked, not counted
+            looked.add(code)
             inside[k] = bool(await prog_map._actor_ids(meter, code, char, cache) & set(f.get("friendlyPlayers") or []))
         return inside[k]
 
     out = {}
     for c in sorted(need):
         got = []
-        free = sorted((p for p in cands if summary(p[2]) > c and (p[0], p[2]["id"]) not in known),
+        mine = known.get(c, set())
+        free = sorted((p for p in cands if summary(p[2]) > c and (p[0], p[2]["id"]) not in mine),
                       key=lambda p: p[1] + (p[2].get("startTime") or 0), reverse=True)
         for code, _, f in free:
             if len(got) >= need[c]:
@@ -70,8 +85,11 @@ async def count(meter, ctx, char, target, cands, need, known, cache):
             if await was_in(code, f):
                 got.append((code, f["id"]))
         phase = _phase(target.doc, c)
+        if _summary_decides(target.doc, c):
+            out[c] = got
+            continue
         # ended in the cleanup's phase, or the summary cannot place the pull (a file with no phase conditions)
-        same = sorted((p for p in cands if (p[0], p[2]["id"]) not in known and (
+        same = sorted((p for p in cands if (p[0], p[2]["id"]) not in mine and (
                            summary(p[2]) < 0 or (summary(p[2]) <= c and _phase(target.doc, summary(p[2])) == phase))),
                       key=lambda p: prog_map.rank_key(p[2], target), reverse=True)
         for code, _, f in same:
@@ -99,6 +117,8 @@ def from_state(doc, state):
     out = {}
     for key, pull in state.get("pulls", {}).items():
         code, _, fid = key.rpartition("#")
+        if code == "fflogs-map":                        # the prog map's placeholder, not a pull
+            continue
         for c in cleanups:
             if pull.get("kill") or (pull.get("highest") is not None and pull["highest"] > c):
                 out.setdefault(c, []).append((code, int(fid)))

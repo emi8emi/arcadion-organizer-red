@@ -61,7 +61,8 @@ uncleared target with cleanup points, after the best pull is found:
 1. Free passes: `summary_checkpoint(t, f)` per pull. A pull whose summary checkpoint is past `c` passes `c`.
 2. Scored passes: for a cleanup still below N, the pulls that ended in `c`'s own phase and are not already known to
    pass are scored with the full scorer (`_full_checkpoint`), furthest first (`rank_key`), until N passes are
-   reached, the first pull that does not pass, or `cleanup_score_cap` scored pulls this scan (default 10).
+   reached, the first pull that does not pass, or `cleanup_score_cap` scored pulls for this fight in this scan (default 10). A cleanup whose next point starts a new
+   phase is never scored: the summary already shows whether a pull reached it.
 3. Every counted pass is stored as its pull (report code, fight id), so re-reading a report never counts twice.
 
 Cleared fights need nothing: a clear passed everything.

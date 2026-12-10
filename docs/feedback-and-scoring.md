@@ -235,7 +235,9 @@ expire; party-level, so a player carried through counts). For low and medium, th
 proven caps `L` at it (seated as still progging it; the `Trust:` line says e.g. "Nails passed 1/3"), and proven
 cleanups cost no step. Passes are counted by the FFLogs scan: pulls that ended in a later phase count free; pulls that
 ended in the cleanup's own phase are scored (casts), furthest first, until enough passed, one did not, or
-`cleanup_score_cap` (10) were scored. The party-end lookup adds passes from the pulls it scores. A pull is stored once
+`cleanup_score_cap` (10) were scored for the fight; a cleanup right before a phase change is never scored (the
+summary already shows it), and new player-list lookups stop at `prog_best_pull_candidates` reports. A read that found
+no pull of the character leaves the counts as they were (not counted). The party-end lookup adds passes from the pulls it scores. A pull is stored once
 (`cleanup_passes` table). Counts are valid for one version of the prog point file and its cleanup tags: until a full
 read has counted them (a signup recheck), or after the file changes, the player is seated as without counts. The scan
 reads at most 500 reports, so older passes are not seen.

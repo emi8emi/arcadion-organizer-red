@@ -328,22 +328,22 @@ def _mirror(ctx, char, target, idx, code, f, start, replace=False):
 
 
 async def _count_passes(meter, ctx, char, target, cands, row, incremental, cache):
-    """{cleanup idx: [(code, fight id)]}: new passes of the cleanup points only passes can prove (cleanup_passes)."""
+    """({cleanup idx: [(code, fight id)]}, counted): new passes of the cleanup points only passes can prove
+    (cleanup_passes); `counted` is False when nothing could be counted, so the fight must not read as counted."""
     stored = ctx.db.progress_of(char["lodestone_id"]).get(target.fight_id)
     logs = max((i for i in (row.get("checkpoint_idx"), stored["checkpoint_idx"] if stored else None) if i is not None),
                default=None)
     todo = cleanup_passes.to_count(target.doc, logs, row.get("kills") or 0, ctx.cfg)
     if not todo:
-        return {}
+        return {}, True
     have_hash, have = ctx.db.pass_pulls(char["lodestone_id"], target.fight_id)
     if not incremental and have_hash != cleanup_passes.counted_with(target.doc):
         have = {}                                       # counted with other prog points: this full read starts over
     needed = ctx.cfg.get("cleanup_passes_needed", 3)
     need = {c: needed - len(have.get(c, ())) for c in todo if needed - len(have.get(c, ())) > 0}
     if not need:
-        return {}
-    known = set().union(*have.values()) if have else set()
-    return await cleanup_passes.count(meter, ctx, char, target, cands, need, known, cache)
+        return {}, True
+    return await cleanup_passes.count(meter, ctx, char, target, cands, need, have, cache), True
 
 
 async def scan_character(ctx, char, *, persist=True, incremental=False):
@@ -361,7 +361,7 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
             ctx.db.save_scan(char["lodestone_id"], None, None, ctx.now())
         return result
     fflogs_id = found["id"]
-    rows, best, passes = {}, {}, {}
+    rows, best, passes, counted = {}, {}, {}, set()
     for t in targets:
         kills = sum((found.get(f"e{e}") or {}).get("totalKills") or 0 for e in t.final_encounters)
         row = {"kills": kills, "cleared": int(kills > 0)}
@@ -422,7 +422,9 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
                     row["checkpoint_idx"] = max(row.get("checkpoint_idx") or 0, idx)
             best[t.fight_id] = (code, f, start)
             if char.get("lodestone_id"):
-                passes[t.fight_id] = await _count_passes(meter, ctx, char, t, cands, row, incremental, cache)
+                passes[t.fight_id], ok = await _count_passes(meter, ctx, char, t, cands, row, incremental, cache)
+                if ok:
+                    counted.add(t.fight_id)
     result.per_fight = rows
     result.points, result.by_kind = meter.total, dict(meter.by_kind)
     if persist:
@@ -438,8 +440,10 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
             if row.get("checkpoint_idx") is not None and char.get("id"):
                 code, f, start = best.get(t.fight_id, (None, None, None))
                 _mirror(ctx, char, t, row["checkpoint_idx"], code, f, start, replace=replaced)
+            # only a fight that was cleared or really counted is marked counted; otherwise its counts stay unknown
+            done = row.get("cleared") or t.fight_id in counted
             ctx.db.save_cleanup_passes(char["lodestone_id"], t.fight_id, passes.get(t.fight_id, {}),
-                                       cleanup_passes.counted_with(t.doc), full=not incremental)
+                                       cleanup_passes.counted_with(t.doc), full=bool(done) and not incremental)
         ctx.db.save_scan(char["lodestone_id"], fflogs_id, newest, now)
     return result
 

@@ -505,3 +505,14 @@ def test_no_cleanup_to_count_costs_nothing_extra(ctx, tmp_path, monkeypatch):
     logs = ScriptedLogs(reports=[("R1", 3000, 59)], fights={"R1": [fpull(1, 1074, 4, 50.0, diff=0)]}, actors={"R1": ANN})
     scan(ctx, logs)                                       # Ultima Weapon: both cleanups 3+ below the logs
     assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {"LANN": {}}
+
+
+def test_a_full_read_that_finds_no_pull_leaves_the_passes_uncounted(ctx, tmp_path, full):
+    uwu = shipped_uwu(ctx, tmp_path)
+    ctx.db.upsert_progress("LANN", uwu.fight_id, {"checkpoint_idx": 6}, NOW)
+    ctx.db.save_cleanup_passes("LANN", uwu.fight_id, {5: [("OLD", 1)]}, "old points", full=True)
+    logs = ScriptedLogs(reports=[("R1", 3000, 59)], fights={"R1": [fpull(1, 1074, 2, 10.0, players=(5,), diff=0)]},
+                        actors={"R1": ANN})                # only another group's pull: no best pull found
+    scan(ctx, logs)
+    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {}   # not "0 passes"
+    assert ctx.db.pass_pulls("LANN", uwu.fight_id) == ("old points", {5: {("OLD", 1)}})                # nor wiped
