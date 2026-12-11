@@ -330,7 +330,7 @@ def _mirror(ctx, char, target, idx, code, f, start, replace=False):
 async def scan_character(ctx, char, *, persist=True, incremental=False):
     """Map one character: kills first, then only the reports of the fights they have not cleared.
     Raises FFLogsError when FFLogs fails (the job is retried); for a character FFLogs does not know or hides
-    only the scan time is stored, so it is asked again at the next weekly refresh. With persist=False nothing is written (for /debug apicost)."""
+    only the scan time is stored, so it is asked again at the next recheck. With persist=False nothing is written (for /debug apicost)."""
     char = char if isinstance(char, dict) else {k: char[k] for k in char.keys()}
     meter = CostMeter(ctx.fflogs)
     result = ScanResult()
@@ -338,7 +338,7 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
     found = await _kills(meter, ctx, char, targets) if targets else None
     if not found or found.get("hidden"):
         result.points, result.by_kind = meter.total, dict(meter.by_kind)
-        if persist and targets and char.get("lodestone_id"):         # wait prog_refresh_days before asking again
+        if persist and targets and char.get("lodestone_id"):         # stored, so a recheck waits fflogs_stale_days
             ctx.db.save_scan(char["lodestone_id"], None, None, ctx.now())
         return result
     fflogs_id = found["id"]

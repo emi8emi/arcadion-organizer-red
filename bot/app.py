@@ -175,7 +175,7 @@ class RaidBot(discord.Client):
         except Exception:
             log.exception("FFLogs watch failed")
         try:
-            queue_refreshes(self.ctx)                                            # weekly FFLogs prog map refresh
+            queue_refreshes(self.ctx)                                            # scheduled refresh (off unless prog_refresh_days > 0)
             watch_prog_points(self.ctx)                                          # prog points edited: recheck signed-up players
             purge_cache(self.ctx)                                                # characters unlinked for 30 days
         except Exception:

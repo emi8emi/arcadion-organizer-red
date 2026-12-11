@@ -72,14 +72,16 @@ the database for pair-compatibility work later, but nobody is asked for them and
       from; a best pull older than the newest 500 reports, or in an archived report, cannot be rescored and is kept.
       Either way the full read marks the row with the current points, so it is not asked about again. "Scored with
       older prog points" is judged from this mark (prog_scores' own record is rewritten by every lookup, so it is only
-      the fallback for rows with no mark yet). A weekly (incremental) refresh only sees new reports, so it
+      the fallback for rows with no mark yet). An incremental refresh only sees new reports, so it
       keeps the max and leaves the row due a full read. A player's reach is read only through the characters they
       have linked **now**: removing a character takes its progress away from the player at once. The rows stay cached
       for `prog_cache_days` (30); linking the character again within that time (by anyone) costs no FFLogs points; its
       `prog_scores` are rebuilt from the cache. A character FFLogs does not know (or hides) is asked again only at the
-      weekly refresh.
-    * **Jobs:** a newly verified character gets a `register` job; every linked character gets an incremental `refresh`
-      (only reports newer than the last scan) every `prog_refresh_days` (7); a new prog point file queues `register`
+      next recheck.
+    * **Jobs:** a newly verified character gets a `register` job; there is no scheduled refresh: a character is looked at
+      again (an incremental `refresh`, only reports newer than the last scan) when its player signs up or a prog point
+      file changes while they are signed up (see the stale-prog recheck above). `prog_refresh_days` (0 = off) brings
+      back a scan of every linked character that often; a new prog point file queues `register`
       jobs for characters with nothing mapped on it. `prog_register_per_minute` (1) per minute. **Budget guard:**
       registrations and refreshes run only while this hour's points are under `prog_register_budget_share` (0.5) of
       the limit, party-end lookups under `prog_party_budget_share` (0.9). Each scan logs its cost.
@@ -88,7 +90,7 @@ the database for pair-compatibility work later, but nobody is asked for them and
       unknown); the solver ignores it for now, and it is not part of the draft fingerprint.
     * `/feedback prog member` ends with the player's **FFLogs map**: one line per fight, cleared (×kills), the furthest
       checkpoint with its boss %, date and report link, or no logs. While a lookup for one of the player's characters is still waiting
-      (registration, weekly refresh, or a party-end lookup of that fight) a ⏳ line says so, with how many scans run
+      (registration, refresh, or a party-end lookup of that fight) a ⏳ line says so, with how many scans run
       first and whether it is retrying after an FFLogs error.
   * **`/debug recheck [member] [content]`** (organizers): the stale-prog recheck by hand. With a member it queues what
     `/feedback prog` would and says for each of their characters whether a lookup was queued and why (scored with
