@@ -214,19 +214,6 @@
       "idx": 11
     },
     {
-      "phase": "P7: The Dragon King",
-      "name": "Fresh",
-      "mode": "all",
-      "conditions": [
-        {
-          "type": "phase",
-          "id": 8
-        }
-      ],
-      "tags": [],
-      "idx": 12
-    },
-    {
       "phase": "P6: Nidhogg and Hraesvelgr",
       "name": "Wyrmsbreath 2",
       "mode": "all",
@@ -242,7 +229,7 @@
         }
       ],
       "tags": [],
-      "idx": 13
+      "idx": 12
     },
     {
       "phase": "P7: The Dragon King",
@@ -255,7 +242,7 @@
         }
       ],
       "tags": [],
-      "idx": 14
+      "idx": 13
     },
     {
       "phase": "P7: The Dragon King",
@@ -272,8 +259,10 @@
           "phase": 8
         }
       ],
-      "tags": [],
-      "idx": 15
+      "tags": [
+        "enrage"
+      ],
+      "idx": 14
     }
   ]
 }

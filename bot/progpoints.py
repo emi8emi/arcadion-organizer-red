@@ -42,7 +42,9 @@ fingerprint; their conditions are downloaded like the points' are.
 Tags: a point may carry `"tags": ["cleanup"]`. The scorer reports, per tag, whether the player reached every tagged
 point in at least `min` of their most recent `of` pulls (default 3 of 5). Per-tag overrides go in the file:
     "tag_rules": {"cleanup": {"min": 4, "of": 6}}
-Tags and rules are metadata: changing them does not invalidate stored scores.
+Tags and rules are metadata: changing them does not invalidate stored scores. `enrage` is read by the solver, not the
+scorer: the export passes each point's tags on, and only a point tagged `enrage` lets the solver bump a player into the
+next phase (so a tag change makes an existing draft stale).
 
 The prog point editor (tools/progpoint_editor) scores through this module on its server; it has no copy of it.
 """
@@ -195,26 +197,6 @@ def fingerprint(doc):
     """Stable hash of the scoring-relevant content; stored results are only valid for one hash."""
     body = [{k: p[k] for k in ("idx", "mode", "conditions")} for p in doc["points"]]
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
-
-
-def tag_report(doc, pulls, default_rule=(3, 5)):
-    """Per tag: have all tagged points been reached in >= min of the most recent `of` pulls?
-
-    pulls: stored pull records ({'reached': [idx...], 'at': epoch_ms}); records without 'reached' are ignored.
-    -> {tag: {'consistent': bool, 'points': [{idx, name, phase, reached, of, need, ok}]}}"""
-    recent = sorted((p for p in pulls if "reached" in p), key=lambda p: p.get("at") or 0, reverse=True)
-    out = {}
-    for pt in doc["points"]:
-        for tag in pt.get("tags", []):
-            rule = doc.get("tag_rules", {}).get(tag) or {"min": default_rule[0], "of": default_rule[1]}
-            window = recent[:rule["of"]]
-            n = sum(1 for p in window if pt["idx"] in p["reached"])
-            ok = n >= rule["min"]
-            e = out.setdefault(tag, {"consistent": True, "points": []})
-            e["points"].append({"idx": pt["idx"], "name": pt["name"], "phase": pt["phase"], "reached": n,
-                                "of": len(window), "need": rule["min"], "ok": ok})
-            e["consistent"] = e["consistent"] and ok
-    return out
 
 
 def needs(doc):

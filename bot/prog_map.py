@@ -13,7 +13,7 @@ import json
 import logging
 from dataclasses import dataclass
 
-from . import progpoints, progscore
+from . import cleanup_passes, progpoints, progscore
 
 log = logging.getLogger("raidbot")
 
@@ -327,10 +327,31 @@ def _mirror(ctx, char, target, idx, code, f, start, replace=False):
     progscore.store_reached(ctx, char, doc, state, replace=replace)
 
 
+async def _count_passes(meter, ctx, char, target, cands, row, incremental, cache, scored):
+    """{cleanup idx: [(code, fight id)]}: new passes of the cleanup points only passes can prove (cleanup_passes).
+    `scored`: pulls this scan already scored in full ({(code, fight id): idx})."""
+    stored = ctx.db.progress_of(char["lodestone_id"]).get(target.fight_id)
+    if stored and not incremental and stored["points_hash"] != progpoints.fingerprint(target.doc):
+        stored = None                                   # scored with other points: this read's logs replace it
+    logs = max((i for i in (row.get("checkpoint_idx"), stored["checkpoint_idx"] if stored else None) if i is not None),
+               default=None)
+    todo = cleanup_passes.to_count(target.doc, logs, row.get("kills") or 0, ctx.cfg)
+    if not todo:
+        return {}
+    have_hash, have = ctx.db.pass_pulls(char["lodestone_id"], target.fight_id)
+    if not incremental and have_hash != cleanup_passes.counted_with(target.doc):
+        have = {}                                       # counted with other prog points: this full read starts over
+    needed = ctx.cfg.get("cleanup_passes_needed", 3)
+    need = {c: needed - len(have.get(c, ())) for c in todo if needed - len(have.get(c, ())) > 0}
+    if not need:
+        return {}
+    return await cleanup_passes.count(meter, ctx, char, target, cands, need, have, cache, scored)
+
+
 async def scan_character(ctx, char, *, persist=True, incremental=False):
     """Map one character: kills first, then only the reports of the fights they have not cleared.
     Raises FFLogsError when FFLogs fails (the job is retried); for a character FFLogs does not know or hides
-    only the scan time is stored, so it is asked again at the next weekly refresh. With persist=False nothing is written (for /debug apicost)."""
+    only the scan time is stored, so it is asked again at the next recheck. With persist=False nothing is written (for /debug apicost)."""
     char = char if isinstance(char, dict) else {k: char[k] for k in char.keys()}
     meter = CostMeter(ctx.fflogs)
     result = ScanResult()
@@ -338,11 +359,11 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
     found = await _kills(meter, ctx, char, targets) if targets else None
     if not found or found.get("hidden"):
         result.points, result.by_kind = meter.total, dict(meter.by_kind)
-        if persist and targets and char.get("lodestone_id"):         # wait prog_refresh_days before asking again
+        if persist and targets and char.get("lodestone_id"):         # stored, so a recheck waits fflogs_stale_days
             ctx.db.save_scan(char["lodestone_id"], None, None, ctx.now())
         return result
     fflogs_id = found["id"]
-    rows, best = {}, {}
+    rows, best, passes, counted = {}, {}, {}, set()
     for t in targets:
         kills = sum((found.get(f"e{e}") or {}).get("totalKills") or 0 for e in t.final_encounters)
         row = {"kills": kills, "cleared": int(kills > 0)}
@@ -387,6 +408,7 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
                 continue
             code, start, f = hit
             row = rows[t.fight_id]
+            scored = {}
             row.update({"best_report": code, "best_fight_id": f["id"], "best_encounter": f["encounterID"],
                         "best_phase": f.get("lastPhase"), "best_phase_abs": f.get("lastPhaseAsAbsoluteIndex") or 0,
                         "best_intermission": int(bool(f.get("lastPhaseIsIntermission"))),
@@ -398,10 +420,15 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
             else:
                 idx = summary_checkpoint(t, f)                     # the full scorer can only add to it
                 full_idx = await _full_checkpoint(meter, ctx, char, t, code, f)
+                scored[(code, f["id"])] = full_idx
                 idx = max(i for i in (idx, full_idx, -1) if i is not None)
                 if idx is not None and idx >= 0:
                     row["checkpoint_idx"] = max(row.get("checkpoint_idx") or 0, idx)
             best[t.fight_id] = (code, f, start)
+            if char.get("lodestone_id"):
+                passes[t.fight_id] = await _count_passes(meter, ctx, char, t, cands, row, incremental, cache,
+                                                         scored)
+                counted.add(t.fight_id)
     result.per_fight = rows
     result.points, result.by_kind = meter.total, dict(meter.by_kind)
     if persist:
@@ -417,6 +444,10 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
             if row.get("checkpoint_idx") is not None and char.get("id"):
                 code, f, start = best.get(t.fight_id, (None, None, None))
                 _mirror(ctx, char, t, row["checkpoint_idx"], code, f, start, replace=replaced)
+            # only a fight that was cleared or really counted is marked counted; otherwise its counts stay unknown
+            done = row.get("cleared") or t.fight_id in counted
+            ctx.db.save_cleanup_passes(char["lodestone_id"], t.fight_id, passes.get(t.fight_id, {}),
+                                       cleanup_passes.counted_with(t.doc), full=bool(done) and not incremental)
         ctx.db.save_scan(char["lodestone_id"], fflogs_id, newest, now)
     return result
 

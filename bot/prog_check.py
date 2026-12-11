@@ -62,7 +62,7 @@ def age_days(ctx, iso_text):
     return (ctx.now() - parse_iso(iso_text)).total_seconds() / 86400 if iso_text else None
 
 
-JOB_WORDS = {"register": "full read", "refresh": "weekly refresh", "party_end": "party that ended"}
+JOB_WORDS = {"register": "full read", "refresh": "refresh", "party_end": "party that ended"}
 
 
 def queued_lines(ctx, player_id, fight):

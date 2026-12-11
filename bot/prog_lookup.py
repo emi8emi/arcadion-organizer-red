@@ -84,7 +84,6 @@ def score_selected(client, doc, state, name, encounter, picks, server=None, chec
                 prog_scorer.record_pull(state, code, f, prog_scorer.score_pull(client, code, meta, f, doc),
                                         (meta.get("startTime") or 0) + f["startTime"])
                 state["encounter_name"] = state.get("encounter_name") or f.get("name") or ""
-        state["tags"] = progpoints.tag_report(doc, state["pulls"].values(), (3, 5))
         if checkpoint:
             checkpoint(state)
 

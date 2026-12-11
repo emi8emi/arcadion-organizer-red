@@ -160,7 +160,9 @@
           "phase": 3
         }
       ],
-      "tags": [],
+      "tags": [
+        "enrage"
+      ],
       "idx": 8
     },
     {
@@ -209,7 +211,9 @@
           "phase": 4
         }
       ],
-      "tags": [],
+      "tags": [
+        "enrage"
+      ],
       "idx": 11
     },
     {
@@ -276,7 +280,9 @@
           "phase": 5
         }
       ],
-      "tags": [],
+      "tags": [
+        "enrage"
+      ],
       "idx": 15
     }
   ]

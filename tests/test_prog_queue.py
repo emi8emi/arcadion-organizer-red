@@ -177,8 +177,17 @@ def test_relink_inside_cache_makes_no_job(ctx, scans):
     assert ctx.db.prog_job_counts() == {} and ctx.db.character_scan(char["lodestone_id"])["unlinked_utc"] is None
 
 
+def test_no_scheduled_refresh_by_default(ctx):
+    synced(ctx)
+    ctx.fflogs = Logs(NOW, ctx)
+    add_char(ctx, uid=1, name="Ann Tank", fflogs_id=901)
+    ctx.db.save_scan(char_named(ctx, "Ann Tank")["lodestone_id"], 901, None, NOW - timedelta(days=60))
+    assert prog_queue.queue_refreshes(ctx) == 0 and ctx.db.prog_job_counts() == {}
+
+
 def test_refreshes_are_queued_weekly_and_run_incrementally(ctx, scans, clock):
     synced(ctx)
+    ctx.cfg["prog_refresh_days"] = 7
     ctx.fflogs = Logs(NOW, ctx)
     add_char(ctx, uid=1, name="Ann Tank", fflogs_id=901)
     add_char(ctx, uid=2, name="Bo Heal", fflogs_id=902)
@@ -235,6 +244,23 @@ def test_a_party_that_ended_is_looked_up_after_the_delay_and_its_furthest_checkp
         assert sc["confirmed_idx"] == (5 if i == 1 else 15)             # reached prog is updated for every member
     lodestone = ctx.db.conn.execute("SELECT lodestone_id FROM characters WHERE name = 'Char 1'").fetchone()[0]
     assert ctx.db.progress_of(lodestone)[1]["checkpoint_idx"] == 5       # the prog map follows party-end lookups
+
+
+def test_party_end_adds_passes_from_scored_pulls(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    inside = ms(parse_iso(ctx.db.party(pa)["start_utc"]) + timedelta(minutes=20))
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(inside, UP_TO(4))]
+    pulls["Char 1"] = [(inside, UP_TO(10))]                              # past Nails (5) and Gaols (9)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    clock["now"] = clock["now"] + timedelta(minutes=16)
+    ctx.now = lambda: clock["now"]
+    run_async(prog_queue.run_jobs(ctx))
+    lodestone = ctx.db.conn.execute("SELECT lodestone_id FROM characters WHERE name = 'Char 1'").fetchone()[0]
+    assert ctx.db.pass_pulls(lodestone, 1) == (None, {5: {("R", 0)}, 9: {("R", 0)}})
+    other = ctx.db.conn.execute("SELECT lodestone_id FROM characters WHERE name = 'Char 2'").fetchone()[0]
+    assert ctx.db.pass_pulls(other, 1) == (None, {})
 
 
 def test_no_logs_are_retried_twice_and_then_recorded_as_missing(ctx, make_run, clock, pulls):

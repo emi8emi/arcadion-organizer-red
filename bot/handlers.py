@@ -1153,16 +1153,30 @@ async def debug_sync_checkpoints(ctx, interaction, content=None):
                            f"{rep['remapped']} stored prog number(s) moved to the new numbering.")
 
 
-def _score_summary(doc, state, name, current=None):
+def _score_summary(db, cfg, doc, state, name, char, fight_id):
+    """The stored pulls, the highest point, and per cleanup point how often the character got past it."""
+    from . import cleanup_passes
+
     def show(h):
         return f"{h['phase']} {h['name']} (#{h['idx']})" if h else "nothing reached"
 
-    lines = [f"**{name}**: {len(state['pulls'])} pull(s) stored.",
-             f"Normal (cleanup tag ignored): {show(progscore.effective_highest(doc, state, 'normal'))}",
-             f"Consistent (cleanup points must pass the check): {show(progscore.effective_highest(doc, state, 'consistent', current))}"]
-    cl = progscore.cleanup_lines(doc, state)
-    if cl:
-        lines += ["Cleanup consistency:", *cl]
+    lines = [f"**{name}**: {len(state['pulls'])} pull(s) stored.", f"Highest: {show(state.get('highest'))}"]
+    cleanups = [p for p in doc["points"] if cleanup_passes.TAG in (p.get("tags") or [])]
+    if cleanups and char["lodestone_id"]:
+        prog = db.progress_of(char["lodestone_id"]).get(fight_id)
+        shown, kills = (prog["checkpoint_idx"], prog["kills"] or 0) if prog else (None, 0)
+        counts = db.cleanup_passes([char["lodestone_id"]], fight_id, cleanup_passes.counted_with(doc)).get(
+            char["lodestone_id"])
+        need = cfg.get("cleanup_passes_needed", 3)
+        lines.append("Cleanup points (FFLogs):")
+        for p in cleanups:
+            label = f"{p['phase']} {p['name']}"
+            if cleanup_passes.proven(p["idx"], shown, kills, None, cfg):
+                lines.append(f"{label}: proven (cleared, or the logs are well past it)")
+            elif counts is None:
+                lines.append(f"{label}: not counted yet")
+            else:
+                lines.append(f"{label}: passed {counts.get(p['idx'], 0)}/{need}")
     return "\n".join(lines)
 
 
@@ -1170,20 +1184,17 @@ def _day(iso_text):
     return iso_text[:16].replace("T", " ") + " UTC" if iso_text else "?"
 
 
-async def debug_score(ctx, interaction, member, mode="normal", count=10, character=None, reset=False, content=None,
+async def debug_score(ctx, interaction, member, count=10, character=None, reset=False, content=None,
                       hours=None):
     """Testing aid: score a player's recent FFLogs reports and store the highest point they reached. The prog they
     selected when signing up is never changed.
 
-    mode 'normal' treats cleanup-tagged points like any other; 'consistent' skips cleanup points whose
-    consistency check failed. hours = how far back to read reports (default cfg prog_fetch_hours = 48;
+    hours = how far back to read reports (default cfg prog_fetch_hours = 48;
     0 = no limit). The prog never goes down: the highest confirmed point is stored and only raised."""
     if not await require_organizer(ctx, interaction):
         return
     if ctx.fflogs is None:
         return await say(interaction, "FFLogs is not configured (fflogs_client_id / fflogs_client_secret).")
-    if mode not in progscore.MODES:
-        return await say(interaction, f"Mode must be one of: {', '.join(progscore.MODES)}.")
     hours = ctx.cfg["prog_fetch_hours"] if hours is None else hours
     if not 1 <= count <= 30 or not 0 <= hours <= 24 * 365:
         return await say(interaction, "Count is how many recent reports to read: 1 to 30. Hours is how far back, "
@@ -1214,19 +1225,17 @@ async def debug_score(ctx, interaction, member, mode="normal", count=10, charact
         return await say(interaction, f"FFLogs problem: {e} Progress so far is kept; run it again to continue.")
     except progscore.ProgPointError as e:
         return await say(interaction, f"The prog point file is not usable: {e}")
-    stored = progscore.get_scores(ctx.db, char["id"], doc["encounter_id"])
-    current = stored["confirmed_idx"] if stored else None    # where FFLogs already showed them (never the signup)
-    text = _score_summary(doc, state, ch.label(char), current)
+    text = _score_summary(ctx.db, ctx.cfg, doc, state, ch.label(char), char, fight["id"])
     text += f"\nRead reports from the last {hours} hour(s)." if hours else "\nRead reports with no time limit."
     if restarted:
         text = f"Started over: {restarted}\n" + text
-    chosen = progscore.effective_highest(doc, state, mode, current)
-    row, raised = progscore.record_result(ctx.db, char["id"], doc["encounter_id"], chosen, mode, state, ctx.now())
+    chosen = state.get("highest")
+    row, raised = progscore.record_result(ctx.db, char["id"], doc["encounter_id"], chosen, "normal", state, ctx.now())
     cps = {c["idx"]: c for c in ctx.db.checkpoints(fight["id"])}
 
     def label(idx):
         return f"{cps[idx]['phase']} {cps[idx]['name']} (#{idx})"
-    text += (f"\nLatest highest ({mode}): {label(chosen['idx'])}" if chosen else f"\nLatest highest ({mode}): nothing in this window")
+    text += (f"\nLatest highest: {label(chosen['idx'])}" if chosen else "\nLatest highest: nothing in this window")
     if row["confirmed_idx"] is not None:
         text += f"\nHighest confirmed: {label(row['confirmed_idx'])}, {row['confirmed_mode']}, {_day(row['confirmed_utc'])}" \
                 + (" (new)" if raised else "")

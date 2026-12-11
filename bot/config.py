@@ -74,11 +74,10 @@ DEFAULTS = {
     "prog_party_retry_minutes": [120, 720],   # no logs for the slot yet: try again after these delays, then give up
     "prog_window_margin_minutes": 30,   # pulls this close to the slot's start / end still count as the party's
     "prog_cache_days": 30,              # a character nobody has linked any more keeps its FFLogs progress this long
-    "prog_refresh_days": 7,             # linked characters are scanned again (only new reports) this often
+    "prog_refresh_days": 0,             # scan every linked character again (only new reports) this often; 0 = never
     "prog_register_budget_share": 0.5,  # registrations and refreshes run only under this share of the hourly points
     "prog_party_budget_share": 0.9,     # party-end lookups run only under this share
     "prog_best_pull_candidates": 25,    # reports whose players are read (1 point each) to find the furthest pull the character was in
-    "prog_mode": "normal",              # cleanup-tag handling for reached prog (see progscore.MODES)
     # Prog trust (docs/feedback-and-scoring.md): where the export says a player is ready to be seated
     "trust_band_low": 0.4,              # trust below this is low
     "trust_band_high": 0.7,             # at or above this is high
@@ -91,6 +90,9 @@ DEFAULTS = {
     "rust_inactive_days": 14,           # no logs of anything for this long: one more checkpoint on every fight
     "rust_cap_experienced": [10, 1],    # this many kills or more: rust is at most this many checkpoints
     "rust_cap_some": 2,                 # 1 kill or more (below the line above): at most this many
+    "cleanup_passes_needed": 3,         # a cleanup prog point is proven after getting past it this many times
+    "cleanup_proven_distance": 3,       # ...or when the logs are this many checkpoints past it (a clear proves them all)
+    "cleanup_score_cap": 10,            # most pulls a scan scores (casts) per fight to count cleanup passes
     "export_votes": False,           # the old like/dislike compatibility is kept but no longer sent to the solver
     "compat_min_parties": 3,         # a like/dislike is inferred for a pair only after this many rated parties together
     "compat_prior": 2,               # shrinks inferred scores towards 0: score = diff * n / (n + prior)

@@ -72,14 +72,16 @@ the database for pair-compatibility work later, but nobody is asked for them and
       from; a best pull older than the newest 500 reports, or in an archived report, cannot be rescored and is kept.
       Either way the full read marks the row with the current points, so it is not asked about again. "Scored with
       older prog points" is judged from this mark (prog_scores' own record is rewritten by every lookup, so it is only
-      the fallback for rows with no mark yet). A weekly (incremental) refresh only sees new reports, so it
+      the fallback for rows with no mark yet). An incremental refresh only sees new reports, so it
       keeps the max and leaves the row due a full read. A player's reach is read only through the characters they
       have linked **now**: removing a character takes its progress away from the player at once. The rows stay cached
       for `prog_cache_days` (30); linking the character again within that time (by anyone) costs no FFLogs points; its
       `prog_scores` are rebuilt from the cache. A character FFLogs does not know (or hides) is asked again only at the
-      weekly refresh.
-    * **Jobs:** a newly verified character gets a `register` job; every linked character gets an incremental `refresh`
-      (only reports newer than the last scan) every `prog_refresh_days` (7); a new prog point file queues `register`
+      next recheck.
+    * **Jobs:** a newly verified character gets a `register` job; there is no scheduled refresh: a character is looked at
+      again (an incremental `refresh`, only reports newer than the last scan) when its player signs up or a prog point
+      file changes while they are signed up (see the stale-prog recheck above). `prog_refresh_days` (0 = off) brings
+      back a scan of every linked character that often; a new prog point file queues `register`
       jobs for characters with nothing mapped on it. `prog_register_per_minute` (1) per minute. **Budget guard:**
       registrations and refreshes run only while this hour's points are under `prog_register_budget_share` (0.5) of
       the limit, party-end lookups under `prog_party_budget_share` (0.9). Each scan logs its cost.
@@ -88,7 +90,7 @@ the database for pair-compatibility work later, but nobody is asked for them and
       unknown); the solver ignores it for now, and it is not part of the draft fingerprint.
     * `/feedback prog member` ends with the player's **FFLogs map**: one line per fight, cleared (×kills), the furthest
       checkpoint with its boss %, date and report link, or no logs. While a lookup for one of the player's characters is still waiting
-      (registration, weekly refresh, or a party-end lookup of that fight) a ⏳ line says so, with how many scans run
+      (registration, refresh, or a party-end lookup of that fight) a ⏳ line says so, with how many scans run
       first and whether it is retrying after an FFLogs error.
   * **`/debug recheck [member] [content]`** (organizers): the stale-prog recheck by hand. With a member it queues what
     `/feedback prog` would and says for each of their characters whether a lookup was queued and why (scored with
@@ -194,10 +196,13 @@ direction would need an aggregated pair format and a small solver change. That i
 A fight's checkpoints live in `prog_points/<SHORT>.json` (written by the prog point editor) and the bot syncs them
 into the database on every start, moving stored numbers (players' prog, snapshots, party targets, scorer results) to
 the new numbering by phase and name. Every fight gets a final `Clear` point automatically. The scorer reads a
-player's FFLogs reports, works out which prog points they reached and stores the highest. Points tagged `cleanup`
-have two modes: `normal` ignores the tag, `consistent` only counts a cleanup point reached in enough of the recent
-pulls (3 of 5 unless the file says otherwise). Setting `DEBUG_COMMANDS=1` adds the organizer testing commands
-`/debug score` (run the scorer for a member and store the highest prog they reached; their selected prog is not changed), `/debug setprog`, `/debug sync_checkpoints` (re-read
+player's FFLogs reports, works out which prog points they reached and stores the highest. A point tagged `cleanup`
+does not change the reached prog; it is a mechanic players have to clear reliably, checked for seating (see cleanup
+passes below). Points tagged `enrage` are the only ones the solver may bump a player from, to the first checkpoint of
+the next phase (an untagged phase end gets no bump; the tags go to the solver in the export, so adding one makes an
+existing draft stale). Setting `DEBUG_COMMANDS=1` adds the organizer testing commands
+`/debug score` (run the scorer for a member and store the highest prog they reached, and show how often they got past
+each cleanup point; their selected prog is not changed), `/debug setprog`, `/debug sync_checkpoints` (re-read
 the file now) and `/debug complete` (mark approved slots as ended so voting can start); the party-thread
 testing commands (`/debug parties`, `/debug clear_day`, `/debug cleanup`) are in [running-events.md](running-events.md).
 
@@ -221,9 +226,25 @@ events). A claim at or below `L` stands.
 | medium | `L+1` | `L+2` |
 | high (≥ 0.7) | `L+1` | `L+2`, cheaper |
 
-Never above the claim. For low and medium, every checkpoint tagged `cleanup` passed on the way (`L <= cleanup < seat`)
-costs one step: a normal seat becomes a try, a try is not allowed. High trust ignores cleanup, and its tries cost the
-solver less: the export adds `scores.unready_scale` (`trust_high_unready_scale`, 0.5), which multiplies `unready`.
+Never above the claim. For low and medium, every unproven checkpoint tagged `cleanup` passed on the way
+(`L <= cleanup < seat`) costs one step: a normal seat becomes a try, a try is not allowed. High trust ignores cleanup,
+and its tries cost the solver less: the export adds `scores.unready_scale` (`trust_high_unready_scale`, 0.5), which
+multiplies `unready`.
+
+**Cleanup passes** (`bot/cleanup_passes.py`; design `docs/superpowers/specs/2026-12-10-cleanup-passes-design.md`).
+A cleanup is **proven** when the player has cleared the fight, when their FFLogs logs (before rust) are at least
+`cleanup_proven_distance` (3) checkpoints past it, or when they got past it `cleanup_passes_needed` (3) times (pulls
+they were in that reached any later checkpoint, a later phase or a kill; failures do not count and passes never
+expire; party-level, so a player carried through counts). For low and medium, the first cleanup below `L` that is not
+proven caps `L` at it (seated as still progging it; the `Trust:` line says e.g. "Nails passed 1/3"), and proven
+cleanups cost no step. Passes are counted by the FFLogs scan: pulls that ended in a later phase count free; pulls that
+ended in the cleanup's own phase are scored (casts), furthest first, until enough passed, one did not, or
+`cleanup_score_cap` (10) were scored for the fight; a cleanup right before a phase change is never scored (the
+summary already shows it), and new player-list lookups stop at `prog_best_pull_candidates` reports. A read that found
+no pull of the character leaves the counts as they were (not counted). The party-end lookup adds passes from the pulls it scores. A pull is stored once
+(`cleanup_passes` table). Counts are valid for one version of the prog point file and its cleanup tags: until a full
+read has counted them (a signup recheck), or after the file changes, the player is seated as without counts. The scan
+reads at most 500 reports, so older passes are not seen.
 
 - **Grace:** until a player has finished `trust_grace_parties` (3) parties on the fight as non-helper, the claim is
   never capped (max = claim), but ready is the table's, so the solver still prefers the normal seat. One finished party

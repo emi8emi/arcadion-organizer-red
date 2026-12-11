@@ -42,6 +42,21 @@ def test_export_has_the_shape_the_solver_reads(ctx, world):
     assert p["drop"] == {"opt_in": False, "max_drop": 0}
 
 
+def test_export_carries_checkpoint_tags_from_the_prog_point_file(ctx, world, monkeypatch):
+    from bot import progscore
+    run, ids = world
+    before, _ = build_signups(ctx.db, run, ctx.cfg)
+    doc = {"points": [{"idx": c["idx"], "phase": c["phase"], "name": c["name"],
+                       "tags": ["enrage"] if c["idx"] == 4 else []} for c in ctx.db.checkpoints(run["fight_id"])]}
+    monkeypatch.setattr(progscore, "load_doc", lambda cfg, fight: doc)
+    data, _ = build_signups(ctx.db, run, ctx.cfg)
+    assert data["fight"]["checkpoints"][4] == {"index": 4, "phase": "P1", "name": "Enrage", "tags": ["enrage"]}
+    assert "tags" not in data["fight"]["checkpoints"][3]            # untagged points keep the old shape
+    assert fingerprint(data) != fingerprint(before)                 # a new tag changes what the solver may do
+    doc["points"].pop()                                             # file and checkpoints disagree: no tags at all
+    assert all("tags" not in c for c in build_signups(ctx.db, run, ctx.cfg)[0]["fight"]["checkpoints"])
+
+
 def test_export_is_deterministic_and_fingerprint_follows_the_data(ctx, world):
     run, ids = world
     a, _ = build_signups(ctx.db, run, ctx.cfg)
@@ -290,6 +305,21 @@ def test_after_grace_medium_is_capped_two_past_the_logs(ctx, world):
     ctx.cfg["trust_grace_parties"] = 0
     p1, _ = _p1(ctx, run)
     assert (p1["scores"]["ready_prog"], p1["scores"]["max_prog"]) == (3, 4)
+
+
+@pytest.mark.parametrize("hash_ok, expected", [(True, (5, 6)), (False, (7, 8))])
+def test_counted_cleanup_passes_cap_the_export(ctx, world, hash_ok, expected):
+    """Fixture UWU: Nails (5) is a cleanup. Logs at 6 with 1 pass counted under the current prog points: seated as
+    progging Nails. Counted under other points: not counted, so seated as before."""
+    from bot import cleanup_passes, progscore
+    run, ids = world
+    _lowered_to(ctx, 6)
+    ctx.cfg["trust_grace_parties"] = 0
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fight(1))
+    ctx.db.save_cleanup_passes("L1", 1, {5: [("R1", 1)]}, cleanup_passes.counted_with(doc) if hash_ok else "old",
+                               full=True)
+    p1, _ = _p1(ctx, run)
+    assert (p1["scores"]["ready_prog"], p1["scores"]["max_prog"]) == expected
 
 
 def test_high_trust_exports_a_cheaper_try(ctx, world):

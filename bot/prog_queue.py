@@ -11,7 +11,7 @@ import logging
 from datetime import timedelta
 
 from . import characters as ch
-from . import prog_map, progpoints, progscore
+from . import cleanup_passes, prog_map, progpoints, progscore
 from .db import parse_iso
 from .fflogs_api import FFLogsError
 from .votes import party_end
@@ -43,7 +43,7 @@ def scoreable_fights(ctx):
 def enqueue_registration(ctx, char):
     """A character was just verified: queue one lookup for all fights. Returns the job id or None.
     A character whose progress is still cached (unlinked less than prog_cache_days ago) costs nothing: the cache
-    is linked again and the weekly refresh brings it up to date."""
+    is linked again and the next recheck (signup, prog point change) brings it up to date."""
     if not enabled(ctx):
         return None
     if ctx.db.relink_scan(char["lodestone_id"]):
@@ -53,10 +53,12 @@ def enqueue_registration(ctx, char):
 
 
 def queue_refreshes(ctx):
-    """Queue an incremental scan for every linked character not scanned for prog_refresh_days. Returns the count."""
-    if not enabled(ctx):
+    """Queue an incremental scan for every linked character not scanned for prog_refresh_days. Returns the count.
+    Off by default (0): players are rechecked when they sign up, and when a prog point file changes."""
+    days = ctx.cfg.get("prog_refresh_days") or 0
+    if not enabled(ctx) or days <= 0:
         return 0
-    cutoff = ctx.now() - timedelta(days=ctx.cfg.get("prog_refresh_days", 7))
+    cutoff = ctx.now() - timedelta(days=days)
     return sum(1 for c in ctx.db.characters_due_refresh(cutoff)
                if ctx.db.enqueue_prog_job(c["id"], "refresh", ctx.now(), ctx.now()))
 
@@ -284,6 +286,9 @@ async def _party_end(ctx, job, char):
     row, _ = progscore.store_reached(ctx, char, doc, state)
     if row is not None and row["confirmed_idx"] is not None:              # keep the prog map in step
         ctx.db.upsert_progress(char["lodestone_id"], fight["id"], {"checkpoint_idx": row["confirmed_idx"]}, ctx.now())
+    if char["lodestone_id"]:                                              # scored pulls past cleanup points
+        ctx.db.save_cleanup_passes(char["lodestone_id"], fight["id"], cleanup_passes.from_state(doc, state), None,
+                                   full=False)
     if _window_pulls(state, start, end):
         ctx.db.finish_prog_job(job["id"], "done", ctx.now())
         return
