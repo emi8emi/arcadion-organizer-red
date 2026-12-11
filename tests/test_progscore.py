@@ -25,7 +25,6 @@ def make_state(doc, pulls):
         state["pulls"][f"R#{i}"] = {"highest": hi, "phase": pt["phase"], "name": pt["name"], "t": 1.0, "kill": False,
                                     "at": 1000 - i, "reached": reached}
     prog_scorer.refresh_highest(state)
-    state["tags"] = progpoints.tag_report(doc, state["pulls"].values())
     return state
 
 
@@ -63,38 +62,16 @@ def test_every_bundled_prog_point_file_loads_and_names_its_fflogs_encounters():
         seen |= set(ids)
 
 
-def test_normal_mode_ignores_the_cleanup_tag(ctx):
+def test_the_cleanup_tag_does_not_change_the_reached_prog(ctx):
     doc = doc_of(ctx)
     state = make_state(doc, [UP_TO_GAOLS] + [UP_TO_TITAN] * 4)         # Gaols reached once in five pulls
-    assert progscore.failed_cleanup_points(doc, state) == {9}
-    assert progscore.effective_highest(doc, state, "normal")["idx"] == 9
-
-
-def test_consistent_mode_skips_failed_cleanup_points(ctx):
-    doc = doc_of(ctx)
-    state = make_state(doc, [UP_TO_GAOLS] + [UP_TO_TITAN] * 4)
-    best = progscore.effective_highest(doc, state, "consistent")
-    assert (best["idx"], best["name"]) == (8, "Fresh")
-
-
-def test_consistent_mode_counts_cleanup_points_that_pass(ctx):
-    doc = doc_of(ctx)
-    state = make_state(doc, [UP_TO_GAOLS] * 5)
-    assert progscore.effective_highest(doc, state, "consistent")["idx"] == 9
-
-
-def test_points_past_a_failed_cleanup_point_still_count(ctx):
-    doc = doc_of(ctx)
-    past = [i for i in range(11) if i != 9]                            # reached Healer gaol without ever clearing Gaols
-    state = make_state(doc, [past] * 5)
-    assert progscore.effective_highest(doc, state, "consistent")["idx"] == 10
+    assert state["highest"]["idx"] == 9
 
 
 def test_no_pulls_means_nothing_reached(ctx):
     doc = doc_of(ctx)
     state = prog_scorer.new_state(doc, "Ann Tank", doc["encounter_id"])
-    assert progscore.effective_highest(doc, state, "normal") is None
-    assert progscore.effective_highest(doc, state, "consistent") is None
+    assert state.get("highest") is None
 
 
 def test_remap_matches_by_phase_and_name_then_by_phase_position():
@@ -232,7 +209,7 @@ class FakeLogs:
 def stub_scorer(monkeypatch, reached_lists):
     async def fake(async_query, doc, state, name, encounter, **kw):
         fresh = make_state(doc, reached_lists)
-        state.update(pulls=fresh["pulls"], highest=fresh["highest"], tags=fresh["tags"])
+        state.update(pulls=fresh["pulls"], highest=fresh["highest"])
         return state
     monkeypatch.setattr(prog_scorer, "score_player_async", fake)
 
@@ -245,28 +222,31 @@ def test_score_refuses_until_checkpoints_match(ctx, monkeypatch):
     assert "sync_checkpoints" in it.text
 
 
-def test_score_sets_prog_in_each_mode(ctx, monkeypatch):
+def test_score_sets_reached_prog(ctx, monkeypatch):
     synced(ctx)
     ctx.fflogs = FakeLogs()
     add_char(ctx)
     stub_scorer(monkeypatch, [UP_TO_GAOLS] + [UP_TO_TITAN] * 4)
     it = organizer()
-    run_async(handlers.debug_score(ctx, it, member(), mode="normal"))
+    run_async(handlers.debug_score(ctx, it, member()))
     assert progscore.get_scores(ctx.db, 1, 1074)["confirmed_idx"] == 9 and "Gaols" in it.text
     assert ctx.db.get_player(7)["prog_index"] is None                   # what they selected is never touched
-    it = organizer()
-    run_async(handlers.debug_score(ctx, it, member(), mode="consistent"))
-    assert progscore.get_scores(ctx.db, 1, 1074)["confirmed_idx"] == 9  # never goes down
-    assert "❌" in it.text                                             # the failed cleanup point is shown
 
 
-def test_consistent_mode_alone_stores_the_lower_reached_prog(ctx, monkeypatch):
+def test_debug_score_shows_cleanup_passes(ctx, monkeypatch):
+    from bot import cleanup_passes
     synced(ctx)
     ctx.fflogs = FakeLogs()
     add_char(ctx)
-    stub_scorer(monkeypatch, [UP_TO_GAOLS] + [UP_TO_TITAN] * 4)
-    run_async(handlers.debug_score(ctx, organizer(), member(), mode="consistent"))
-    assert progscore.get_scores(ctx.db, 1, 1074)["confirmed_idx"] == 8
+    lid = "L7Ann Tank"
+    ctx.db.upsert_progress(lid, 1, {"checkpoint_idx": 10}, NOW)
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fight(1))
+    ctx.db.save_cleanup_passes(lid, 1, {9: [("R1", 1), ("R1", 2)]}, cleanup_passes.counted_with(doc), full=True)
+    stub_scorer(monkeypatch, [UP_TO_GAOLS])
+    it = organizer()
+    run_async(handlers.debug_score(ctx, it, member()))
+    assert "Titan Gaols: passed 2/3" in it.text
+    assert "Ifrit Nails: proven" in it.text                                # 5 checkpoints below the logs
 
 
 def test_confirmed_prog_is_kept_and_latest_is_tracked(ctx, monkeypatch):
@@ -313,33 +293,6 @@ def test_no_reports_in_the_window_skips_the_scorer(ctx, monkeypatch):
     it = organizer()
     run_async(handlers.debug_score(ctx, it, member()))
     assert "nothing in this window" in it.text
-
-
-def test_cleanup_point_counts_when_the_next_point_was_reached_consistently(ctx):
-    doc = doc_of(ctx)
-    skipping = [i for i in range(11) if i != 9]                         # Healer gaol (10) in every pull, Gaols (9) never seen
-    state = make_state(doc, [skipping] * 5)
-    assert progscore.failed_cleanup_points(doc, state) == set()
-    assert progscore.effective_highest(doc, state, "consistent")["idx"] == 10
-
-
-def test_passing_on_once_or_twice_does_not_count(ctx):
-    doc = doc_of(ctx)
-    lucky = [i for i in range(11) if i != 9]                            # went past Gaols twice, never cleaned it
-    state = make_state(doc, [lucky] * 2 + [UP_TO_TITAN] * 3)
-    assert progscore.failed_cleanup_points(doc, state) == {9}
-    best = progscore.effective_highest(doc, state, "consistent")
-    assert best["idx"] == 8                                             # not Healer gaol (10)
-    assert progscore.effective_highest(doc, state, "normal")["idx"] == 10
-
-
-def test_failed_cleanup_only_blocks_characters_below_it(ctx):
-    doc = doc_of(ctx)
-    lucky = [i for i in range(11) if i != 9]
-    state = make_state(doc, [lucky] * 2 + [UP_TO_TITAN] * 3)
-    assert progscore.effective_highest(doc, state, "consistent", current=8)["idx"] == 8
-    assert progscore.effective_highest(doc, state, "consistent", current=9)["idx"] == 10   # already past Gaols
-    assert progscore.effective_highest(doc, state, "consistent", current=None)["idx"] == 8
 
 
 def test_the_clear_point_checks_for_a_kill(ctx):

@@ -307,6 +307,21 @@ def test_after_grace_medium_is_capped_two_past_the_logs(ctx, world):
     assert (p1["scores"]["ready_prog"], p1["scores"]["max_prog"]) == (3, 4)
 
 
+@pytest.mark.parametrize("hash_ok, expected", [(True, (5, 6)), (False, (7, 8))])
+def test_counted_cleanup_passes_cap_the_export(ctx, world, hash_ok, expected):
+    """Fixture UWU: Nails (5) is a cleanup. Logs at 6 with 1 pass counted under the current prog points: seated as
+    progging Nails. Counted under other points: not counted, so seated as before."""
+    from bot import cleanup_passes, progscore
+    run, ids = world
+    _lowered_to(ctx, 6)
+    ctx.cfg["trust_grace_parties"] = 0
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fight(1))
+    ctx.db.save_cleanup_passes("L1", 1, {5: [("R1", 1)]}, cleanup_passes.counted_with(doc) if hash_ok else "old",
+                               full=True)
+    p1, _ = _p1(ctx, run)
+    assert (p1["scores"]["ready_prog"], p1["scores"]["max_prog"]) == expected
+
+
 def test_high_trust_exports_a_cheaper_try(ctx, world):
     run, ids = world
     _lowered_to(ctx, 2)

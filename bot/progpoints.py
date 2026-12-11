@@ -199,26 +199,6 @@ def fingerprint(doc):
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def tag_report(doc, pulls, default_rule=(3, 5)):
-    """Per tag: have all tagged points been reached in >= min of the most recent `of` pulls?
-
-    pulls: stored pull records ({'reached': [idx...], 'at': epoch_ms}); records without 'reached' are ignored.
-    -> {tag: {'consistent': bool, 'points': [{idx, name, phase, reached, of, need, ok}]}}"""
-    recent = sorted((p for p in pulls if "reached" in p), key=lambda p: p.get("at") or 0, reverse=True)
-    out = {}
-    for pt in doc["points"]:
-        for tag in pt.get("tags", []):
-            rule = doc.get("tag_rules", {}).get(tag) or {"min": default_rule[0], "of": default_rule[1]}
-            window = recent[:rule["of"]]
-            n = sum(1 for p in window if pt["idx"] in p["reached"])
-            ok = n >= rule["min"]
-            e = out.setdefault(tag, {"consistent": True, "points": []})
-            e["points"].append({"idx": pt["idx"], "name": pt["name"], "phase": pt["phase"], "reached": n,
-                                "of": len(window), "need": rule["min"], "ok": ok})
-            e["consistent"] = e["consistent"] and ok
-    return out
-
-
 def needs(doc):
     """Which data a scoring run has to download: {'casts','hp','phases'} booleans."""
     conds = [c for p in doc["points"] for c in p["conditions"] + ((p.get("gate") or {}).get("conditions") or [])]

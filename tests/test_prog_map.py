@@ -3,7 +3,7 @@ import shutil
 
 import pytest
 
-from bot import prog_map, progscore
+from bot import cleanup_passes, prog_map, progpoints, progscore
 from test_progscore import REAL_POINTS_DIR
 
 
@@ -457,3 +457,69 @@ def test_a_full_read_with_changed_prog_points_lets_an_inflated_reach_drop(ctx, t
     row = ctx.db.progress_of("LANN")[fid]
     assert (row["checkpoint_idx"], row["points_hash"]) == (2, progpoints.fingerprint(doc))
     assert progscore.get_scores(ctx.db, char["id"], doc["encounter_id"])["confirmed_idx"] == 2
+
+
+# ---------------------------------------------------------------- cleanup passes
+
+def shipped_uwu(ctx, tmp_path):
+    """The shipped UWU (phase conditions, Nails = 2 and Gaols = 5 tagged cleanup) as the only fight."""
+    from pathlib import Path
+    shutil.copy(Path(__file__).resolve().parent.parent / "prog_points" / "UWU.json", tmp_path / "UWU.json")
+    progscore.sync_fights(ctx.db, tmp_path)
+    ctx.cfg["prog_points_dir"] = str(tmp_path)
+    return {t.short: t for t in prog_map.load_targets(ctx)}["UWU"]
+
+
+def titan_logs(full):
+    """Three Titan pulls (phase abs 2) that each got to Mario kart (6), one past Gaols (5)."""
+    scored, _ = full
+    scored.update({("R1", i): 6 for i in (1, 2, 3)})
+    return ScriptedLogs(reports=[("R1", 3000, 59)], fights={"R1": [fpull(i, 1074, 2, 10.0 * i, diff=0)
+                                                                   for i in (1, 2, 3)]}, actors={"R1": ANN})
+
+
+def test_the_scan_stores_cleanup_passes(ctx, tmp_path, full):
+    uwu = shipped_uwu(ctx, tmp_path)
+    scan(ctx, titan_logs(full))
+    assert ctx.db.progress_of("LANN")[uwu.fight_id]["checkpoint_idx"] == 6
+    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {"LANN": {5: 3}}
+
+
+def test_a_rescan_does_not_double_count(ctx, tmp_path, full):
+    uwu = shipped_uwu(ctx, tmp_path)
+    ctx.cfg["cleanup_passes_needed"] = 5
+    scan(ctx, titan_logs(full))
+    ctx.fflogs = titan_logs(full)
+    run_async(prog_map.scan_character(ctx, ctx.db.conn.execute("SELECT * FROM characters WHERE lodestone_id = 'LANN'")
+                                      .fetchone()))
+    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {"LANN": {5: 3}}
+
+
+def test_no_cleanup_to_count_costs_nothing_extra(ctx, tmp_path, monkeypatch):
+    from bot import cleanup_passes
+    uwu = shipped_uwu(ctx, tmp_path)
+
+    async def boom(*a, **kw):
+        raise AssertionError("nothing to count, nothing to spend")
+    monkeypatch.setattr(cleanup_passes, "count", boom)
+    logs = ScriptedLogs(reports=[("R1", 3000, 59)], fights={"R1": [fpull(1, 1074, 4, 50.0, diff=0)]}, actors={"R1": ANN})
+    scan(ctx, logs)                                       # Ultima Weapon: both cleanups 3+ below the logs
+    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {"LANN": {}}
+
+
+def test_a_full_read_that_finds_no_pull_leaves_the_passes_uncounted(ctx, tmp_path, full):
+    uwu = shipped_uwu(ctx, tmp_path)
+    ctx.db.upsert_progress("LANN", uwu.fight_id, {"checkpoint_idx": 6}, NOW)
+    ctx.db.save_cleanup_passes("LANN", uwu.fight_id, {5: [("OLD", 1)]}, "old points", full=True)
+    logs = ScriptedLogs(reports=[("R1", 3000, 59)], fights={"R1": [fpull(1, 1074, 2, 10.0, players=(5,), diff=0)]},
+                        actors={"R1": ANN})                # only another group's pull: no best pull found
+    scan(ctx, logs)
+    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {}   # not "0 passes"
+    assert ctx.db.pass_pulls("LANN", uwu.fight_id) == ("old points", {5: {("OLD", 1)}})                # nor wiped
+
+
+def test_counting_after_a_prog_point_change_uses_the_new_logs(ctx, tmp_path, full):
+    uwu = shipped_uwu(ctx, tmp_path)
+    ctx.db.upsert_progress("LANN", uwu.fight_id, {"checkpoint_idx": 9}, NOW, points_hash="old points")
+    scan(ctx, titan_logs(full))                           # rescored with the new points: Mario kart (6)
+    assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {"LANN": {5: 3}}

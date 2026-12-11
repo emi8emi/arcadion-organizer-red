@@ -111,3 +111,45 @@ def test_why_names_only_a_cleanup_that_held_them_back():
     # L = 3, claim 6: medium sits at 4 and may try 5 either way; Nails (5) is past the furthest seat, so it is not why
     p = place(CPS, 6, fresh(3), "medium", AT, CFG)
     assert (p.ready, p.max) == (4, 5) and p.why == "medium trust"
+
+
+# ------------------------------------------------------------------ cleanup passes
+
+def counted(shown, passes, kills=0):
+    return Evidence(shown, AT - timedelta(days=3), AT - timedelta(days=1), kills, passes)
+
+
+def test_an_unproven_cleanup_caps_the_logs():
+    p = place(CPS, 9, counted(6, {5: 1}), "medium", AT, CFG)
+    assert (p.ready, p.max) == (5, 6) and p.why == "Nails passed 1/3, medium trust"
+
+
+def test_a_proven_cleanup_costs_no_step():
+    assert (lambda p: (p.ready, p.max))(place(CPS, 9, counted(4, {5: 3}), "medium", AT, CFG)) == (5, 6)
+    assert (lambda p: (p.ready, p.max))(place(CPS, 9, counted(4, None), "medium", AT, CFG)) == (5, 5)    # v2
+
+
+def test_distance_proves_a_cleanup():
+    p = place(CPS, 9, counted(8, {}), "medium", AT, CFG)
+    assert (p.ready, p.max) == (9, 9)
+
+
+def test_a_clear_proves_every_cleanup():
+    cleared = place(CPS, 9, counted(6, {}, kills=1), "medium", AT, CFG)
+    proven = place(CPS, 9, counted(6, {5: 3}, kills=1), "medium", AT, CFG)
+    assert (cleared.ready, cleared.max) == (proven.ready, proven.max) == (7, 8)
+
+
+def test_high_trust_ignores_the_cap():
+    a, b = place(CPS, 9, counted(6, {5: 0}), "high", AT, CFG), place(CPS, 9, counted(6, None), "high", AT, CFG)
+    assert (a.ready, a.max, a.why) == (b.ready, b.max, b.why)
+
+
+def test_unknown_passes_keep_v2():
+    p = place(CPS, 9, counted(6, None), "medium", AT, CFG)
+    assert (p.ready, p.max) == (7, 8)
+
+
+def test_low_trust_is_capped_too():
+    p = place(CPS, 9, counted(6, {5: 1}), "low", AT, CFG)
+    assert (p.ready, p.max) == (5, 5)

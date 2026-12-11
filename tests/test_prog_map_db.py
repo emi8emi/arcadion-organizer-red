@@ -169,3 +169,37 @@ def test_a_full_read_that_found_no_pull_still_marks_the_row_with_the_new_points(
     ctx.db.upsert_progress("L1", FIGHT, {"kills": 0, "cleared": 0}, NOW, points_hash="new", full=True)
     r = ctx.db.progress_of("L1")[FIGHT]
     assert (r["checkpoint_idx"], r["points_hash"]) == (7, "new")
+
+
+# ---------------------------------------------------------------- cleanup passes
+
+def test_passes_are_stored_once_per_pull(ctx):
+    db = ctx.db
+    db.upsert_progress("L1", FIGHT, row(checkpoint_idx=6), NOW)
+    db.save_cleanup_passes("L1", FIGHT, {5: [("R1", 1), ("R1", 2)]}, "h1", full=True)
+    db.save_cleanup_passes("L1", FIGHT, {5: [("R1", 2), ("R2", 3)]}, "h1", full=False)
+    assert db.cleanup_passes(["L1"], FIGHT, "h1") == {"L1": {5: 3}}
+
+
+def test_passes_are_unknown_until_a_full_count(ctx):
+    db = ctx.db
+    db.upsert_progress("L1", FIGHT, row(checkpoint_idx=6), NOW)
+    db.save_cleanup_passes("L1", FIGHT, {5: [("R1", 1)]}, "h1", full=False)
+    assert db.cleanup_passes(["L1"], FIGHT, "h1") == {}
+    assert db.pass_pulls("L1", FIGHT) == (None, {5: {("R1", 1)}})
+
+
+def test_a_full_count_with_new_points_starts_over(ctx):
+    db = ctx.db
+    db.upsert_progress("L1", FIGHT, row(checkpoint_idx=6), NOW)
+    db.save_cleanup_passes("L1", FIGHT, {5: [("R1", 1), ("R1", 2)]}, "h1", full=True)
+    db.save_cleanup_passes("L1", FIGHT, {5: [("R9", 1)]}, "h2", full=True)
+    assert db.cleanup_passes(["L1"], FIGHT, "h2") == {"L1": {5: 1}}
+    assert db.cleanup_passes(["L1"], FIGHT, "h1") == {}
+
+
+def test_a_full_count_with_nothing_found_still_marks_the_fight_counted(ctx):
+    db = ctx.db
+    db.upsert_progress("L1", FIGHT, row(checkpoint_idx=6), NOW)
+    db.save_cleanup_passes("L1", FIGHT, {}, "h1", full=True)
+    assert db.cleanup_passes(["L1"], FIGHT, "h1") == {"L1": {}}
