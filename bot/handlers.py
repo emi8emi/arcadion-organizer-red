@@ -206,8 +206,8 @@ async def run_close(ctx, interaction, name=None, day=None):
         row = await find_day(ctx, interaction, run, day)
         if row is None:
             return
-        return await say(interaction, run_edit.close_day(ctx, run, row))
-    await say(interaction, run_edit.close_event(ctx, run))
+        return await say(interaction, run_edit.close_day(ctx, run, row, interaction.user.id))
+    await say(interaction, run_edit.close_event(ctx, run, interaction.user.id))
 
 
 async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None):
@@ -221,7 +221,8 @@ async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None
     if row is None:
         return
     await say(interaction, run_edit.move_cutoff(ctx, run, row, new_cutoff, timezone,
-                                                user_tz(ctx, interaction.user.id, interaction.guild_id)))
+                                                user_tz(ctx, interaction.user.id, interaction.guild_id),
+                                                actor_id=interaction.user.id))
 
 
 async def run_status(ctx, interaction, name=None, day=None):
