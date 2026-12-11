@@ -268,10 +268,56 @@ def test_a_lowered_player_is_listed_and_the_fingerprint_does_not_move(ctx, world
     ctx.db.conn.commit()
     data, warnings = build_signups(ctx.db, run, ctx.cfg, now=NOW)
     p1 = next(p for p in data["players"] if p["id"] == "1")
-    assert p1["prog"] == 9 and p1["scores"]["max_prog"] == 2 and p1["scores"]["ready_prog"] == 2
+    assert p1["prog"] == 9 and p1["scores"]["ready_prog"] == 3 and p1["scores"]["max_prog"] == 9    # new: in grace
     note = next(w for w in warnings if w.startswith("Trust:"))
-    assert "Player 1" in note and "medium trust" in note
+    assert "Player 1" in note and "medium trust" in note and "grace" in note
     assert fingerprint(data) == fingerprint(before)
+
+
+def _lowered_to(ctx, shown, claim=9):
+    cid, enc, now = lowered(ctx, claim=claim)
+    _confirm(ctx, cid, enc, shown, NOW)
+
+
+def _p1(ctx, run):
+    data, warnings = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    return next(p for p in data["players"] if p["id"] == "1"), data
+
+
+def test_after_grace_medium_is_capped_two_past_the_logs(ctx, world):
+    run, ids = world
+    _lowered_to(ctx, 2)
+    ctx.cfg["trust_grace_parties"] = 0
+    p1, _ = _p1(ctx, run)
+    assert (p1["scores"]["ready_prog"], p1["scores"]["max_prog"]) == (3, 4)
+
+
+def test_high_trust_exports_a_cheaper_try(ctx, world):
+    run, ids = world
+    _lowered_to(ctx, 2)
+    ctx.db.set_trust_override("1", 1, "high", "500", NOW)
+    p1, data = _p1(ctx, run)
+    assert p1["scores"]["unready_scale"] == 0.5
+    assert all("unready_scale" not in p["scores"] for p in data["players"] if p["id"] != "1")
+
+
+def test_without_fflogs_the_bot_parties_reach_counts(ctx, world, monkeypatch):
+    run, ids = world
+    ctx.db.upsert_player(1, "Player 1", prog_index=9)
+    from datetime import timedelta
+    from bot.db import iso
+    monkeypatch.setattr(ctx.db, "grace_inputs", lambda *a: {"1": {"parties": 3, "reported": False, "reached": 1}})
+    monkeypatch.setattr(ctx.db, "last_party_end", lambda *a: {"1": iso(NOW - timedelta(days=3))})
+    p1, _ = _p1(ctx, run)
+    assert (p1["scores"]["ready_prog"], p1["scores"]["max_prog"]) == (2, 3)     # L = 1, medium, out of grace
+
+
+def test_a_report_ends_grace_after_one_party(ctx, world, monkeypatch):
+    run, ids = world
+    _lowered_to(ctx, 2)
+    monkeypatch.setattr(ctx.db, "grace_inputs", lambda *a: {"1": {"parties": 1, "reported": True, "reached": 2}})
+    p1, _ = _p1(ctx, run)
+    assert (p1["scores"]["ready_prog"], p1["scores"]["max_prog"]) == (3, 4)
 
 
 def test_export_without_a_prog_point_file_has_no_trust_fields(ctx, world, monkeypatch):
@@ -287,16 +333,18 @@ def test_export_without_a_prog_point_file_has_no_trust_fields(ctx, world, monkey
 
 @pytest.mark.skipif(not (SOLVER_DIR / "solve.py").exists(), reason="raid-solver is not next to raid-bot")
 def test_end_to_end_with_trust_and_the_real_solver(ctx, world, tmp_path):
-    """Player 1 claims 3 but FFLogs shows 0: alone that claim fits no party with the others (all at 0); trust seats
-    them at 0, so the real solver fills the party, and their target stays within max_prog."""
+    """Player 1 claims 3 but FFLogs shows 0: alone that claim fits no party with the others (all at 0); low trust
+    after grace seats them at 0, so the real solver fills the party, and their target stays within max_prog."""
     run, ids = world
     cid, enc, now = lowered(ctx, claim=3)
     ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc, confirmed_idx, confirmed_utc) "
                         "VALUES (?, ?, '{}', ?, 0, ?)", (cid, enc, now, now))
     ctx.db.conn.commit()
+    ctx.db.set_trust_override("1", 1, "low", "500", NOW)
+    ctx.cfg["trust_grace_parties"] = 0
     data, _ = build_signups(ctx.db, run, ctx.cfg, now=NOW)
     p1 = next(p for p in data["players"] if p["id"] == "1")
-    assert (p1["prog"], p1["scores"]["max_prog"]) == (3, 0)
+    assert (p1["prog"], p1["scores"]["ready_prog"], p1["scores"]["max_prog"]) == (3, 0, 1)
     signups = tmp_path / "signups.json"
     signups.write_text(json.dumps(data))
     out = tmp_path / "draft.json"
@@ -344,8 +392,8 @@ def test_playing_after_the_snapshot_counts_as_playing_at_it(ctx, world):
 
 @pytest.mark.skipif(not (SOLVER_DIR / "solve.py").exists(), reason="raid-solver is not next to raid-bot")
 @pytest.mark.parametrize("claim,shown,override,ready,allowed", [
-    (7, 5, None, 5, {4, 5}),          # P2 Nails cleanup, trust seats them at P2 Fresh: 1 below is P1 Enrage (across a phase)
-    (9, 8, "low", 8, {7, 8}),         # P3 Fresh, low trust seats them at P2 Enrage: 1 below is P2 Nails cleanup, not 3
+    (7, 5, None, 5, {4, 5, 6}),       # logs at Nails (cleanup): medium sits there, may try 6; 1 below is Ifrit Fresh
+    (9, 8, "low", 8, {7, 8, 9}),      # logs at Titan Fresh, low trust sits there, may try 9; 1 below is Ifrit Enrage
 ])
 def test_drop_checkpoints_count_from_the_ready_prog(ctx, world, claim, shown, override, ready, allowed):
     """'OK with 1 checkpoint below my prog' means 1 below where trust seats them, whatever the phases."""
@@ -358,6 +406,7 @@ def test_drop_checkpoints_count_from_the_ready_prog(ctx, world, claim, shown, ov
     cid, enc, now = lowered(ctx, claim=claim)
     _confirm(ctx, cid, enc, shown, NOW)
     ctx.db.set_limits(run["id"], 1, ctx.cfg, drop_checkpoints=1)
+    ctx.cfg["trust_grace_parties"] = 0                   # out of grace, so max is the table's, not the claim
     if override:
         ctx.db.set_trust_override("1", 1, override, "500", NOW)
     data, _ = build_signups(ctx.db, run, ctx.cfg, now=NOW)

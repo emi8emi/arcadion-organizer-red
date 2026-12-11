@@ -38,3 +38,25 @@ def test_last_party_end(ctx, make_run, clock):
     run, pa = setup(ctx, make_run, clock)
     got = ctx.db.last_party_end(["1", "9"], run["fight_id"], iso(ctx.now()) + "z")
     assert got == {"1": ctx.db.party(pa)["ended_utc"]}
+
+
+def test_grace_inputs_count_parties_reach_and_reports(ctx, make_run, clock):
+    run, pa = setup(ctx, make_run, clock)
+    before = iso(ctx.now()) + "z"
+    got = ctx.db.grace_inputs(["1", "3", "9"], run["fight_id"], before, ["not_ready", "early_wipes"], 1)
+    assert got["1"] == {"parties": 1, "reported": True, "reached": 3}
+    assert got["3"]["reported"] is False                     # dismissed
+    assert "9" not in got                                    # pb never ended
+    two = ctx.db.grace_inputs(["1"], run["fight_id"], before, ["not_ready", "early_wipes"], 2)
+    assert two["1"]["reported"] is False                     # one reporter is not enough at 2
+    other = ctx.db.grace_inputs(["1"], run["fight_id"] + 1000, before, ["not_ready"], 1)
+    assert other == {}                                       # another fight
+
+
+def test_grace_inputs_skip_helper_seats_self_reports_and_other_reasons(ctx, make_run, clock):
+    run, pa = setup(ctx, make_run, clock)
+    ctx.db.conn.execute("UPDATE party_members SET is_helper = 1 WHERE party_id = ? AND discord_id = '4'", (pa,))
+    ctx.db.conn.commit()
+    ctx.db.replace_holdbacks(ctx.db.party(pa), "5", [("5", "not_ready", ""), ("6", "tired", "")], ctx.now())
+    got = ctx.db.grace_inputs(["4", "5", "6"], run["fight_id"], iso(ctx.now()) + "z", ["not_ready"], 1)
+    assert "4" not in got and got["5"]["reported"] is False and got["6"]["reported"] is False

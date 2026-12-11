@@ -77,8 +77,9 @@ need `../raid-solver` (private repo `arcadion-solver`) and are skipped without i
 - Must stay in sync with the solver: `solver_phase_cross_cost` in `config.json` = solver's `phase_cross_cost` (3),
   and the 8-seat `party` (main_tank, off_tank, regen, shield, melee×2, ranged, caster).
 - Fights and checkpoints are data in `prog_points/<SHORT>.json`, synced to the DB on every bot start (not SQL).
-- `players[].scores` may carry `ready_prog` / `max_prog` (prog trust, `bot/trust.py`); the solver caps at max and
-  charges `unready` above ready. Scores stay outside the fingerprint on both sides.
+- `players[].scores` may carry `ready_prog` / `max_prog` (prog trust, `bot/trust.py`) and `unready_scale` (high trust);
+  the solver caps at max and charges `unready` (times `unready_scale`, default 1) above ready. Scores stay outside the
+  fingerprint on both sides.
 
 ## Config
 

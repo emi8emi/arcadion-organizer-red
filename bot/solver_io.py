@@ -168,6 +168,8 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
         for p in players:
             pl = placed[p["id"]]
             p["scores"]["ready_prog"], p["scores"]["max_prog"] = pl.ready, pl.max
+            if pl.unready_scale != 1:
+                p["scores"]["unready_scale"] = pl.unready_scale
             if pl.max < p["prog"] or pl.ready < p["prog"]:
                 upto = f" (up to {label(pl.max)})" if pl.max > pl.ready else ""
                 warnings.append(f"{TRUST_NOTE} {p['name']}: claims {label(p['prog'])}, seated at {label(pl.ready)}"

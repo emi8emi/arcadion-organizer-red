@@ -2,7 +2,8 @@
 
 The export gives the solver two numbers per player (inside `scores`, so the fingerprint does not move):
 `ready_prog`, where they belong, and `max_prog`, the furthest they may be seated. The selected prog is never changed.
-Design: docs/superpowers/specs/2026-12-05-prog-trust-design.md.
+Design: docs/superpowers/specs/2026-12-05-prog-trust-design.md, seating from
+docs/superpowers/specs/2026-12-10-trust-seating-v2-design.md.
 """
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,6 +25,7 @@ class Placement:
     ready: int
     max: int
     why: str                          # empty when the claim stands
+    unready_scale: float = 1.0        # the solver's charge for a seat above ready is multiplied by this
 
 
 def _phases(cps):
@@ -87,43 +89,52 @@ def rust_steps(ev, at, cfg):
     return steps
 
 
-def place(cps, claim, ev, band, at, cfg, helper=False):
-    """Placement for one player on one fight (the spec's table, then momentum and rust)."""
+STEPS = {"low": (0, 1), "medium": (1, 2), "high": (1, 2)}   # (normal, tentative) checkpoints past the logs
+
+
+def place(cps, claim, ev, band, at, cfg, helper=False, grace=False):
+    """Placement for one player on one fight: L = the logs after rust; low sits at L and may try L+1, medium and high
+    sit at L+1 and may try L+2 (high cheaper, and cleanup checkpoints do not hold them back; for the others every
+    cleanup passed costs a step). Momentum judges a claim above L one band lower. In grace the claim is never capped."""
     s = ev.shown
     if helper or s is None:
         return Placement(claim, claim, "")
     first = min(c["idx"] for c in cps)
-    kind = gap_kind(cps, s, claim)
-    why = []
+    last = max(c["idx"] for c in cps)
+    steps = rust_steps(ev, at, cfg)
+    logs = max(first, s - steps)
+    if claim <= logs:
+        return Placement(claim, claim, "")
     eff = band
     away = _days(at, ev.last_played)
-    if kind != "none" and (away is None or away >= cfg.get("trust_momentum_days", 30)) and band != "low":
+    if (away is None or away >= cfg.get("trust_momentum_days", 30)) and band != "low":
         eff = BANDS[BANDS.index(band) - 1]
-    if kind == "none":
-        ready = mx = claim
-    elif kind == "small":
-        ready = mx = claim if eff in ("medium", "high") else s
-    elif kind == "stretch":
-        ready, mx = (s, claim) if eff == "high" else (s, s)
-    else:
-        nxt = [i for i in _next_phase(cps, s) if i < claim]
-        ready, mx = (min(nxt), max(nxt)) if eff == "high" and nxt else (s, s)
-    if (ready, mx) != (claim, claim):
-        blocks = _roadblocks(cps, s, claim)
-        what = f"{kind} past {blocks[0]['name']}" if blocks else f"{kind} gap"
-        why.append(f"{what}, {eff} trust" + (" (not played lately)" if eff != band else ""))
-    steps = rust_steps(ev, at, cfg)
-    if steps:
-        s_rust = max(first, s - steps)
-        new_ready = min(ready, s_rust)
-        new_max = min(mx, s) if band == "high" else min(mx, s_rust)
-        if (new_ready, new_max) != (ready, mx):
-            idle = _days(at, ev.last_active)
-            why.append(f"rust: {int(away)} days away" if away is not None and away >= cfg.get("rust_days", [30])[0]
-                       else f"rust: no logs for {int(idle)} days")
-        ready, mx = new_ready, new_max
-    ready = min(ready, mx)
-    return Placement(ready, mx, "; ".join(why) if (ready, mx) != (claim, claim) else "")
+    normal, tentative = STEPS[eff]
+    ready = mx = logs
+    for seat in range(logs + 1, min(claim, last) + 1):
+        k = seat - logs
+        if eff != "high":
+            k += len(_roadblocks(cps, logs, seat))
+        if k <= normal:
+            ready = mx = seat
+        elif k <= tentative:
+            mx = seat
+    if grace:
+        mx = claim
+    scale = cfg.get("trust_high_unready_scale", 0.5) if eff == "high" else 1.0
+    if (ready, mx) == (claim, claim):
+        return Placement(claim, claim, "", scale)
+    # only cleanups before the furthest seat the table alone would give can have cost a step
+    reach = min(claim, last, logs + tentative)
+    blocks = _roadblocks(cps, logs, reach) if eff != "high" else []
+    why = (f"past {blocks[0]['name']}, " if blocks else "") + f"{eff} trust" + (" (not played lately)" if eff != band else "")
+    if steps and logs < s:
+        idle = _days(at, ev.last_active)
+        why += ("; rust: " + (f"{int(away)} days away" if away is not None and away >= cfg.get("rust_days", [30])[0]
+                              else f"no logs for {int(idle)} days"))
+    if grace:
+        why += "; grace"
+    return Placement(ready, mx, why, scale)
 
 
 # ------------------------------------------------------------------ trust from the track record
@@ -255,7 +266,8 @@ def placements(db, cfg, run, claims, chars, helpers, shown, at):
     """{discord_id: Placement} for the exported players of `run`, as of `at` (the day's snapshot time).
 
     claims: {did: exported prog}; chars: {did: characters row or None} (the character they bring);
-    helpers: ids seated as helpers; shown: {did: FFLogs-confirmed checkpoint} (the export's verified_prog).
+    helpers: ids seated as helpers; shown: {did: FFLogs-confirmed checkpoint} (the export's verified_prog); without it,
+    the furthest checkpoint their finished bot parties reached, else the claim stands.
     Empty when the fight has no prog point file."""
     from datetime import timezone
     from . import progscore
@@ -269,6 +281,8 @@ def placements(db, cfg, run, claims, chars, helpers, shown, at):
     lids = {did: c["lodestone_id"] for did, c in chars.items() if c and c["lodestone_id"]}
     dates = db.fight_dates(list(lids.values()), run["fight_id"]) if lids else {}
     party_end = db.last_party_end(ids, run["fight_id"], iso(at))
+    seen = db.grace_inputs(ids, run["fight_id"], iso(at), cfg.get("demote_reasons", ["not_ready", "early_wipes"]),
+                           cfg.get("holdback_min_reporters", 2))
     out = {}
     for did in ids:
         c = chars.get(did)
@@ -279,6 +293,12 @@ def placements(db, cfg, run, claims, chars, helpers, shown, at):
         played = [min(p, at) for p in played]           # played after the snapshot counts as playing at it
         newest = d.get("newest_report_start")
         active = datetime.fromtimestamp(newest / 1000, timezone.utc) if newest else None
-        ev = Evidence(shown.get(did), max(played, default=None), active, d.get("kills") or 0)
-        out[did] = place(cps, claims[did], ev, trust[did].band, at, cfg, helper=did in helpers)
+        g = seen.get(did)
+        # Grace: too few finished parties here to judge them (one with a report ends it).
+        grace = (g["parties"] if g else 0) < cfg.get("trust_grace_parties", 3) and not (g and g["reported"])
+        logs = shown.get(did)
+        if logs is None and g:
+            logs = g["reached"]                         # nothing on FFLogs: what their bot parties reached
+        ev = Evidence(logs, max(played, default=None), active, d.get("kills") or 0)
+        out[did] = place(cps, claims[did], ev, trust[did].band, at, cfg, helper=did in helpers, grace=grace)
     return out

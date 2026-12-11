@@ -207,27 +207,34 @@ Some players select a prog point above what they have reached. The export does n
 it adds two numbers to each player's `scores` (left out of the fingerprint, so trust never makes a draft stale):
 **`ready_prog`**, where the player belongs, and **`max_prog`**, the furthest the solver may seat them. The solver
 never goes above max and charges `unready` per checkpoint above ready, so a "try" between them is only used when it
-fills a party. Code: `bot/trust.py`; design: `docs/superpowers/specs/2026-12-05-prog-trust-design.md`.
+fills a party. Code: `bot/trust.py`; design: `docs/superpowers/specs/2026-12-05-prog-trust-design.md`, seating from
+`docs/superpowers/specs/2026-12-10-trust-seating-v2-design.md`.
 
-**What FFLogs shows (`s`)** is the export's `verified_prog`. Without it (no character, no logs, not checked yet) the
-claim stands, and the party-end check tests it later (see trust events).
+**The logs (`L`)** are the export's `verified_prog` (the furthest checkpoint FFLogs confirms), lowered by rust. Without
+it (no character, no logs, not checked yet), `L` is the furthest checkpoint the player's finished bot parties on the
+fight reached (as non-helper); with no such party the claim stands, and the party-end check tests it later (see trust
+events). A claim at or below `L` stands.
 
-**The gap** between the claim `c` and `s`: *small* is the next checkpoint (enrage → next phase fresh counts) without
-crossing a roadblock; *stretch* is anything up to the end of the phase after `s`, or any claim past a roadblock (a
-point tagged `cleanup`, `s <= roadblock < c`); *far* is beyond that.
+| trust | normal seat (ready) | may try (max) |
+|---|---|---|
+| low (< 0.4) | `L` | `L+1` |
+| medium | `L+1` | `L+2` |
+| high (≥ 0.7) | `L+1` | `L+2`, cheaper |
 
-| trust | small | stretch / roadblock | far |
-|---|---|---|---|
-| low (< 0.4) | at `s` | at `s` | at `s` |
-| medium | at the claim | at `s` | at `s` |
-| high (≥ 0.7) | at the claim | ready `s`, may try the claim | within the phase after `s` |
+Never above the claim. For low and medium, every checkpoint tagged `cleanup` passed on the way (`L <= cleanup < seat`)
+costs one step: a normal seat becomes a try, a try is not allowed. High trust ignores cleanup, and its tries cost the
+solver less: the export adds `scores.unready_scale` (`trust_high_unready_scale`, 0.5), which multiplies `unready`.
 
-- **Momentum:** not having played the fight for `trust_momentum_days` (30) judges a gap one band lower.
+- **Grace:** until a player has finished `trust_grace_parties` (3) parties on the fight as non-helper, the claim is
+  never capped (max = claim), but ready is the table's, so the solver still prefers the normal seat. One finished party
+  in which they were reported ends grace: a report that was not dismissed, with a reason in `demote_reasons`, from at
+  least `holdback_min_reporters` (2) other players. The export's `Trust:` line says "grace".
+- **Momentum:** not having played the fight for `trust_momentum_days` (30) judges a claim above `L` one band lower.
 - **Rust** (measured at the day's snapshot): days since the player last played the fight (newest pull, kill, best
   pull, FFLogs-confirmed pull or ended bot party): 30 / 90 / 180 days → 1 / 2 / 3 checkpoints down (`rust_days`); no
   report of anything for `rust_inactive_days` (14) → one more. 10+ kills cap it at 1 checkpoint ("just short of
-  Clear"), 1–9 kills at 2 (`rust_cap_experienced`, `rust_cap_some`). Trust cannot undo rust, except that high trust may
-  still try at what they reached. Playing again clears it; nothing is stored.
+  Clear"), 1–9 kills at 2 (`rust_cap_experienced`, `rust_cap_some`). Rust lowers `L`; the table then applies from
+  there. Playing again clears it; nothing is stored.
 - Helpers are never lowered.
 - **Drops** ("OK with N checkpoints below my prog") count from the ready prog: the export also sends the plain
   count (`scores.drop_checkpoints`), so N stays N checkpoints whichever phase trust moved ready into.

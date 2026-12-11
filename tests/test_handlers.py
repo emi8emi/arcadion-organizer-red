@@ -288,7 +288,7 @@ def test_menu_limits_modal_saves_and_validates(ctx, make_run):
         modal = press.response.modals[0]
         assert (modal.per_day.default, modal.per_run.default) == ("2", "99")
         assert [o.value for o in modal.min_select.options] == [str(i) for i in range(12)]    # checkpoints up to my prog
-        assert [o.value for o in modal.min_select.options if o.default] == ["11"]            # default: nothing lower
+        assert [o.value for o in modal.min_select.options if o.default] == ["0"]             # nothing saved: the lowest
 
         for per_day, per_run, message in [("x", "4", "whole numbers"), ("0", "4", "between 1 and 8"),
                                           ("5", "4", "cannot be smaller")]:
@@ -315,6 +315,24 @@ def test_menu_limits_modal_saves_and_validates(ctx, make_run):
         await done.callback(fin)
         assert "Run" in fin.text and fin.response.edits[-1]["view"] is None
     run_async(scenario())
+
+
+def test_limits_modal_preselects_the_lowest_checkpoint_until_something_is_saved(ctx, make_run):
+    run = make_run()
+    ctx.db.upsert_player(5, "Ann", prog_index=11, now=NOW)
+
+    async def preselected():
+        it = player(5, "Ann")
+        await handlers.availability(ctx, it)
+        press = player(5)
+        await next(c for c in it.response.sent[0]["view"].children if isinstance(c, LimitsButton)).callback(press)
+        return [o.value for o in press.response.modals[0].min_select.options if o.default]
+
+    assert run_async(preselected()) == ["0"]                     # never saved: the first checkpoint
+    ctx.db.set_limits(run["id"], 5, ctx.cfg, drop_checkpoints=0)  # saved "my prog: no lower"
+    assert run_async(preselected()) == ["11"]
+    ctx.db.set_limits(run["id"], 5, ctx.cfg, drop_checkpoints=3)
+    assert run_async(preselected()) == ["8"]
 
 
 def test_menu_stops_saving_after_the_deadline(ctx, make_run, clock):

@@ -85,6 +85,8 @@ DEFAULTS = {
     "trust_prior_weight": 3,            # how many events the player's record on other fights is worth
     "trust_momentum_days": 30,          # a claim above the logs is judged one band lower after this long away from the fight
     "trust_confirm_days": 30,           # FFLogs has this long after a snapshot to back a claim (or show it was not)
+    "trust_grace_parties": 3,           # until this many finished parties on a fight (1 if reported in one) the claim is never capped
+    "trust_high_unready_scale": 0.5,    # high trust: the solver's charge for a seat above ready is multiplied by this
     "rust_days": [30, 90, 180],         # days away from the fight for 1, 2, 3 checkpoints of rust
     "rust_inactive_days": 14,           # no logs of anything for this long: one more checkpoint on every fight
     "rust_cap_experienced": [10, 1],    # this many kills or more: rust is at most this many checkpoints
