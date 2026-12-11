@@ -21,7 +21,7 @@ from . import heatmap
 from .config import ROOT, role_label
 from .db import DraftConflict, DuplicateRun, parse_iso
 from .grid import parse_date, parse_local_datetime
-from .services import (find_channel, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
+from .services import (event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
                        profile_text, server_setting, signup_open, tick_lines, user_tz, valid_timezone,
                        validate_limits)
 from .snapshots import ensure_snapshot
@@ -74,9 +74,9 @@ async def find_run(ctx, interaction, name=None):
     """The run named `name`. Without a name: the newest run, unless several runs are live (draft or open) at
     once, because guessing which event an organizer means could change the wrong one."""
     if not name:
-        live = ctx.db.live_runs(interaction.guild_id)
+        live = organizer_runs(ctx, interaction.guild_id)
         if len(live) > 1:
-            names = ", ".join(f"**{r['name']}** ({r['status']})" for r in live[:10])
+            names = ", ".join(f"**{r['name']}** ({event_phase(ctx, r)})" for r in live[:10])
             await say(interaction, f"Several events are live: {names}. Give the event's name in the `name` option.")
             return None
     run = ctx.db.get_run(interaction.guild_id, name)
@@ -358,8 +358,8 @@ def schedule_lines(ctx, run, uid):
 
 
 async def myschedule(ctx, interaction):
-    """Every open event (several can run at once), else the newest run."""
-    runs = ctx.db.open_runs(interaction.guild_id) or [r for r in [ctx.db.get_run(interaction.guild_id)] if r]
+    """Every open or closed event (several can run at once), else the newest run."""
+    runs = schedule_runs(ctx, interaction.guild_id)
     if not runs:
         return await say(interaction, "There are no runs yet.")
     blocks = ["\n".join(schedule_lines(ctx, run, interaction.user.id)) for run in runs]

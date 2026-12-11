@@ -162,6 +162,15 @@ class DB:
         return self.conn.execute(
             "SELECT * FROM runs WHERE guild_id = ? AND status = 'open' ORDER BY id", (str(guild_id),)).fetchall()
 
+    def guild_runs(self, guild_id):
+        """Every run of the server, oldest first."""
+        return self.conn.execute("SELECT * FROM runs WHERE guild_id = ? ORDER BY id", (str(guild_id),)).fetchall()
+
+    def run_last_slot_end(self, run_id):
+        """UTC end of the run's last slot (scheduled length), or None for a run without slots."""
+        rows = self.conn.execute("SELECT start_utc, minutes FROM slots WHERE run_id = ?", (run_id,)).fetchall()
+        return max((parse_iso(r["start_utc"]) + timedelta(minutes=r["minutes"]) for r in rows), default=None)
+
     def live_runs(self, guild_id):
         """Runs that are not closed: drafts and open ones."""
         return self.conn.execute(

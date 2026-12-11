@@ -12,7 +12,7 @@ import discord
 from . import event_form, events, handlers, openings
 from .db import DuplicateRun, parse_iso
 from .grid import parse_local_datetime
-from .services import cutoff_of, day_label, day_state, tz_label, user_tz, valid_timezone
+from .services import cutoff_of, event_phase, organizer_runs, day_label, day_state, tz_label, user_tz, valid_timezone
 from .snapshots import ensure_snapshot
 from .views import RunPickerView
 
@@ -440,7 +440,7 @@ async def start(ctx, interaction, name=None):
     if not await handlers.require_organizer(ctx, interaction):
         return
     if not name:
-        live = ctx.db.live_runs(interaction.guild_id)
+        live = organizer_runs(ctx, interaction.guild_id)
         if len(live) > 1:
             async def picked(pick_interaction, run):
                 view = RunEditView(ctx, run["id"], pick_interaction.user.id)

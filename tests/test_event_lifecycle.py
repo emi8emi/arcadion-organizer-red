@@ -76,3 +76,56 @@ def test_card_hash_and_tz_asked_are_stored(ctx, make_run):
     ctx.db.upsert_player(5, "P5", now=NOW)
     ctx.db.mark_tz_asked(5, NOW)
     assert ctx.db.get_player("5")["tz_asked_utc"]
+
+
+# ---------------------------------------------------------------- phases
+
+def test_phase_moves_from_open_to_closed_to_finished(ctx, make_run, clock):
+    from bot.services import event_phase, run_last_slot_end
+    run = make_run("Event A")
+    assert event_phase(ctx, run) == "open"
+    ctx.db.set_run_status(run["id"], "closed")
+    run = ctx.db.run(run["id"])
+    assert event_phase(ctx, run) == "closed"
+    clock["now"] = run_last_slot_end(ctx, run)
+    assert event_phase(ctx, run) == "finished"
+    assert event_phase(ctx, make_run("Draft", status="draft")) == "draft"
+
+
+def test_a_cancelled_event_is_cancelled_whatever_its_slots(ctx, make_run, clock):
+    from bot.services import cancel_undoable, event_phase
+    run = make_run("Event A")
+    ctx.db.set_run_cancel(run["id"], NOW, "7", NOW + timedelta(minutes=15))
+    run = ctx.db.run(run["id"])
+    assert event_phase(ctx, run) == "cancelled" and cancel_undoable(ctx, run)
+    clock["now"] = NOW + timedelta(minutes=15)
+    assert not cancel_undoable(ctx, run)
+    clock["now"] = datetime(2026, 12, 1, tzinfo=UTC)
+    assert event_phase(ctx, run) == "cancelled"
+
+
+def test_organizer_pickers_hide_finished_and_expired_cancels(ctx, make_run, clock):
+    from bot.services import organizer_runs
+    draft = make_run("Draft", status="draft")
+    open_ = make_run("Open")
+    closed = make_run("Closed", status="closed")
+    finished = make_run("Finished", start=date(2026, 10, 20), end=date(2026, 10, 21), status="closed",
+                        deadline=datetime(2026, 10, 18, tzinfo=UTC))
+    cancelled = make_run("Cancelled")
+    ctx.db.set_run_cancel(cancelled["id"], NOW, "7", NOW + timedelta(minutes=15))
+    ids = lambda: [r["id"] for r in organizer_runs(ctx, 100)]           # noqa: E731
+    assert ids() == [draft["id"], open_["id"], closed["id"], cancelled["id"]]
+    assert finished["id"] not in ids()
+    clock["now"] = NOW + timedelta(minutes=15)
+    assert ids() == [draft["id"], open_["id"], closed["id"]]
+
+
+def test_myschedule_keeps_a_closed_event_until_it_finishes(ctx, make_run, clock):
+    from bot.services import run_last_slot_end, schedule_runs
+    run = make_run("Event A", status="closed")
+    assert [r["id"] for r in schedule_runs(ctx, 100)] == [run["id"]]
+    other = make_run("Old", start=date(2026, 10, 20), end=date(2026, 10, 21), status="closed",
+                     deadline=datetime(2026, 10, 18, tzinfo=UTC))
+    assert [r["id"] for r in schedule_runs(ctx, 100)] == [run["id"]]     # the finished one is left out
+    clock["now"] = run_last_slot_end(ctx, run)
+    assert [r["id"] for r in schedule_runs(ctx, 100)] == [other["id"]]   # nothing current: the newest run
