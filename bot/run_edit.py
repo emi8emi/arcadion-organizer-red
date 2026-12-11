@@ -9,10 +9,10 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from . import event_form, events, handlers, openings
+from . import event_form, events, handlers, openings, retries
 from .db import DuplicateRun, parse_iso
 from .grid import parse_local_datetime
-from .services import cutoff_of, event_phase, organizer_runs, day_label, day_state, tz_label, user_tz, valid_timezone
+from .services import cutoff_of, event_phase, find_channel, organizer_runs, server_setting, day_label, day_state, tz_label, user_tz, valid_timezone
 from .snapshots import ensure_snapshot
 from .views import RunPickerView
 
@@ -46,16 +46,45 @@ def close_event(ctx, run, actor_id=None, action="close"):
             f"**{run['name']}** is closed for every day, with {n} people signed up. Check /run status for the result.")
 
 
-def close_finished(ctx):
+async def close_finished(ctx):
     """Minute loop: an open event whose last slot has ended closes by itself, as if an organizer pressed Close
     event (every day's snapshot is taken). Until then it stays open, so it still shows in /myschedule while its
-    parties play. Returns the run ids it closed."""
+    parties play. The organizers are told in the reminder channel. Returns the run ids it closed."""
     now, closed = ctx.now(), []
     for run_id, end in sorted(ctx.db.open_run_slot_ends().items()):
         if now >= end:
-            close_event(ctx, ctx.db.run(run_id))
+            run = ctx.db.run(run_id)
+            close_event(ctx, run, None, "auto_close")
             closed.append(run_id)
+            await tell_organizers(ctx, run["guild_id"], f"**{run['name']}** closed by itself; its last slot ended.",
+                                  key=f"autoclose:{run_id}")
     return closed
+
+
+async def tell_organizers(ctx, guild_id, text, *, key):
+    """Post `text` in the server's reminder channel. A missing permission is retried; no channel set (or one that
+    is gone) means there is nobody to tell."""
+    channel_id = server_setting(ctx, guild_id, "reminder_channel_id")
+    channel = await find_channel(ctx, channel_id, warn=False)
+    if channel is None:
+        return False
+    try:
+        await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+        return True
+    except discord.Forbidden as e:
+        await retries.add_if_forbidden(ctx, e, "organizer_note", key, guild_id=guild_id, channel_id=channel_id,
+                                       what="post a note for the organizers", payload={"text": text,
+                                                                                    "guild_id": str(guild_id)})
+        return False
+
+
+@retries.runner("organizer_note")
+async def _retry_organizer_note(ctx, payload):
+    channel = await find_channel(ctx, server_setting(ctx, payload["guild_id"], "reminder_channel_id"), warn=False)
+    if channel is None:
+        return None
+    await channel.send(payload["text"], allowed_mentions=discord.AllowedMentions.none())
+    return True
 
 
 def close_day(ctx, run, row, actor_id=None):

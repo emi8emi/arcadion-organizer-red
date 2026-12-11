@@ -168,7 +168,7 @@ class RaidBot(discord.Client):
         except Exception:
             log.exception("retrying Discord actions failed")
         try:
-            close_finished(self.ctx)                                             # events whose last slot ended
+            await close_finished(self.ctx)                                       # events whose last slot ended
         except Exception:
             log.exception("closing finished events failed")
         try:

@@ -280,16 +280,16 @@ def test_an_open_event_closes_by_itself_once_its_last_slot_ended(ctx, make_run, 
     run = make_run("Event A")
     add_player(ctx, run, 1, ["melee"], 0, [SLOT])
     clock["now"] = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
-    assert run_edit.close_finished(ctx) == [run["id"]]
+    assert run_async(run_edit.close_finished(ctx)) == [run["id"]]
     assert ctx.db.run(run["id"])["status"] == "closed"
     assert all(d["snapshot_utc"] for d in ctx.db.run_days(run["id"]))
-    assert run_edit.close_finished(ctx) == []                   # nothing left to do
+    assert run_async(run_edit.close_finished(ctx)) == []                   # nothing left to do
 
 
 def test_an_event_stays_open_while_its_last_day_is_still_being_played(ctx, make_run, clock):
     run = make_run("Event A")                                   # every cutoff passed on 2026-10-30
     clock["now"] = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)     # 2026-11-03's slots are still ahead
-    assert run_edit.close_finished(ctx) == []
+    assert run_async(run_edit.close_finished(ctx)) == []
     assert ctx.db.run(run["id"])["status"] == "open"
 
 
@@ -297,7 +297,7 @@ def test_closing_by_itself_leaves_drafts_and_other_servers_alone(ctx, make_run, 
     draft = make_run("Draft", status="draft")
     other = make_run("Elsewhere", guild_id=200)
     clock["now"] = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
-    assert run_edit.close_finished(ctx) == [other["id"]]
+    assert run_async(run_edit.close_finished(ctx)) == [other["id"]]
     assert ctx.db.run(draft["id"])["status"] == "draft"
     assert ctx.db.run(other["id"])["status"] == "closed"
 
@@ -419,3 +419,43 @@ def test_close_and_reopen_are_logged(ctx, make_run, clock):
     run_edit.reopen_event(ctx, ctx.db.run(run["id"]), actor_id=1)
     assert [r["action"] for r in ctx.db.run_log(run["id"])] == ["reopen", "close"]
     assert ctx.db.run_log(run["id"])[0]["actor_id"] == "1"
+
+
+# ---------------------------------------------------------------- auto-close tells the organizers
+
+def _finished_clock(clock):
+    clock["now"] = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+
+
+def test_auto_close_tells_the_reminder_channel(ctx, make_run, clock):
+    from test_retries import REMIND, server
+    s = server(ctx)
+    run = make_run("Event A", guild_id=100)
+    _finished_clock(clock)
+    run_async(run_edit.close_finished(ctx))
+    assert s.chans[REMIND].sent == ["**Event A** closed by itself; its last slot ended."]
+
+
+def test_auto_close_note_is_retried_when_refused(ctx, make_run, clock):
+    from test_retries import G, REMIND, server
+    s = server(ctx)
+    s.chans[REMIND].blocked = True
+    run = make_run("Event A", guild_id=100)
+    _finished_clock(clock)
+    run_async(run_edit.close_finished(ctx))
+    assert ctx.db.run(run["id"])["status"] == "closed"
+    assert [(r["kind"], r["key"]) for r in ctx.db.retries_of(G)] == [("organizer_note", f"autoclose:{run['id']}")]
+
+
+def test_auto_close_without_a_reminder_channel_still_closes(ctx, make_run, clock):
+    run = make_run("Event A")
+    _finished_clock(clock)
+    assert run_async(run_edit.close_finished(ctx)) == [run["id"]]
+
+
+def test_auto_close_is_logged_as_the_bot(ctx, make_run, clock):
+    run = make_run("Event A")
+    _finished_clock(clock)
+    run_async(run_edit.close_finished(ctx))
+    [entry] = ctx.db.run_log(run["id"])
+    assert entry["action"] == "auto_close" and entry["actor_id"] is None
