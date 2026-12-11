@@ -10,7 +10,7 @@ from bot import handlers
 from bot.db import split_roles
 from bot.solver_io import fingerprint, build_signups, import_draft
 from bot.views import AvailabilityView, DoneButton, LimitsButton
-from conftest import (pick_roles, add_party_players, draft_for_day, NOW, ORGANIZER_ROLE_ID, SLOT, FakeAttachment, add_player, draft_for, fill_one_party,
+from conftest import (shown, pick_roles, add_party_players, draft_for_day, NOW, ORGANIZER_ROLE_ID, SLOT, FakeAttachment, add_player, draft_for, fill_one_party,
                       organizer, player, run_async)
 
 
@@ -411,17 +411,17 @@ def test_myschedule_shows_ticks_and_only_confirmed_parties(ctx, make_run):
     run = make_run()
     ids = fill_one_party(ctx, run, SLOT)
     it = do(ctx, handlers.myschedule, player(1))
-    assert "Slots you ticked (1)" in it.text and "<t:" in it.text and "Roles: Main tank" in it.text
-    assert "confirmed parties" not in it.text
+    assert "ticked <t:" in shown(it) and "Roles: Main tank" in shown(it)
+    assert "✅" not in shown(it)
 
     import_draft(ctx.db, run, draft_for(ctx, run, [str(i) for i in ids]), ctx.cfg)
     it = do(ctx, handlers.myschedule, player(1))
-    assert "draft is with the organizers" in it.text and "as Main tank" not in it.text      # drafts stay private
+    assert "draft is with the organizers" in shown(it) and "as Main tank" not in shown(it)  # drafts stay private
 
     with ctx.db.conn:
         ctx.db.conn.execute("UPDATE parties SET status = 'confirmed'")
     it = do(ctx, handlers.myschedule, player(1))
-    assert "Your confirmed parties" in it.text and "as Main tank" in it.text
+    assert "✅" in shown(it) and "as Main tank" in shown(it)
 
 
 def test_myschedule_without_runs(ctx):

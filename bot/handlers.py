@@ -21,7 +21,7 @@ from . import heatmap
 from .config import ROOT, role_label
 from .db import DraftConflict, DuplicateRun, parse_iso
 from .grid import parse_date, parse_local_datetime
-from .services import (event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
+from .services import (day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
                        profile_text, server_setting, signup_open, tick_lines, user_tz, valid_timezone,
                        validate_limits)
 from .snapshots import ensure_snapshot
@@ -361,36 +361,86 @@ async def _limits_for(ctx, interaction, run, max_per_day, max_per_run, drop_chec
     await say(interaction, f"**{run['name']}**\n{limits_text(lim)}{note}" + (f"\nℹ {saved}" if saved else ""))
 
 
-def schedule_lines(ctx, run, uid):
+PHASE_WORDS = {"draft": "not open yet", "open": "signups open", "closed": "signups closed", "finished": "finished",
+               "cancelled": "cancelled"}
+
+
+def _cut(text, limit=1024):
+    """Shorten a field value at a comma, ending in '…', so a slot time is never cut in half."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit - 2]
+    return head[:head.rfind(",")] + " …" if "," in head else head + "…"
+
+
+def _day_word(ctx, run, row):
+    if row["cancelled_utc"]:
+        return "cancelled"
+    drafts, approved = ctx.db.day_party_counts(run["id"], row["day"])
+    if approved:
+        return "parties posted"
+    if drafts:
+        return "a draft is with the organizers"
+    if day_accepts_signups(ctx, run, row):
+        return f"closes {discord.utils.format_dt(cutoff_of(row), 'R')}"
+    return "closed"
+
+
+def schedule_card(ctx, run, uid):
+    """One event in /myschedule: its phase, the player's profile and warnings, then one field per day they ticked
+    or play (their party first, then their ticked slots). Times are Discord timestamps (each viewer's own time)."""
+    from .openings import ANNOUNCE_COLOR
     keys = ctx.db.ticked_keys(run["id"], uid)
-    if run["mode"] == "availability":
-        lines = [f"**{run['name']}** ({run['status']}, availability only)",
-                 f"Slots you ticked ({len(keys)}), in your local time:"]
-        return lines + double_booking_lines(ctx.db.double_bookings(run["id"], uid)) + (tick_lines(ctx, run, keys) or ["• none"])
-    lines = [f"**{run['name']}** ({run['status']})", profile_text(ctx, run, uid),
-             *locked_prog_lines(ctx, run, uid),
-             f"Slots you ticked ({len(keys)}), in your local time:"]
-    lines += double_booking_lines(ctx.db.double_bookings(run["id"], uid))
-    lines += tick_lines(ctx, run, keys) or ["• none"]
+    start = {s["slot_key"]: parse_iso(s["start_utc"]) for s in ctx.db.run_slots(run["id"])}
     mine = ctx.db.player_parties(run["id"], uid)
-    if mine:
-        lines.append("Your confirmed parties:")
-        for p in mine:
-            when = discord.utils.format_dt(parse_iso(p["start_utc"]), "F")
-            char = ctx.db.chosen_character(run["id"], p["slot_key"][:10], uid)
-            lines.append(f"• {when} as {role_label(p['role'])}" + (f" ({ch.label(char)})" if char else ""))
-    elif ctx.db.parties(run["id"]):
-        lines.append("A draft is with the organizers; your parties show up here once they are confirmed.")
-    return lines
+    if run["mode"] == "availability":
+        lines = ["availability only: just the slots you can play"]
+    else:
+        lines = [profile_text(ctx, run, uid), *locked_prog_lines(ctx, run, uid)]
+    lines += double_booking_lines(ctx.db.double_bookings(run["id"], uid))
+    if not keys and not mine:
+        lines.append("You haven't ticked any slots in this event.")
+    card = discord.Embed(title=f"{run['name']} · {PHASE_WORDS[event_phase(ctx, run)]}"[:256],
+                         description="\n".join(lines)[:4000], color=ANNOUNCE_COLOR)
+    for row in ctx.db.run_days(run["id"]):
+        day = row["day"]
+        ticked = [k for k in keys if k[:10] == day and k in start]
+        parties = [p for p in mine if p["slot_key"][:10] == day]
+        if not ticked and not parties:
+            continue
+        value = []
+        for p in parties:
+            char = ctx.db.chosen_character(run["id"], day, uid)
+            thread = ctx.db.party_thread_id(p)
+            value.append(f"✅ {discord.utils.format_dt(parse_iso(p['start_utc']), 't')} as {role_label(p['role'])}"
+                         + (f" ({ch.label(char)})" if char else "") + (f" · <#{thread}>" if thread else ""))
+        if ticked:
+            value.append(_cut("ticked " + ", ".join(discord.utils.format_dt(start[k], "t") for k in ticked),
+                              1024 - sum(len(v) + 1 for v in value)))
+        if len(card.fields) < 25:
+            card.add_field(name=f"📅 {day_label(day)} · {_day_word(ctx, run, row)}", value="\n".join(value)[:1024],
+                           inline=False)
+    return card
 
 
 async def myschedule(ctx, interaction, run_id=None):
-    """Every open or closed event (several can run at once), else the newest run."""
+    """Every open or closed event (several can run at once), else the newest run; one card each. With `run_id`
+    (an announcement's My schedule button) only that event."""
     runs = [r for r in [ctx.db.run(run_id)] if r] if run_id is not None else schedule_runs(ctx, interaction.guild_id)
     if not runs:
         return await say(interaction, "There are no runs yet.")
-    blocks = ["\n".join(schedule_lines(ctx, run, interaction.user.id)) for run in runs]
-    await say(interaction, "\n\n".join(blocks)[:1990])
+    uid = interaction.user.id
+    if not any(ctx.db.ticked_keys(r["id"], uid) or ctx.db.player_parties(r["id"], uid) for r in runs):
+        return await say(interaction, "You haven't signed up for anything yet.")
+    cards, total = [], 0
+    for run in runs:
+        card = schedule_card(ctx, run, uid)
+        if len(cards) == 10 or total + len(card) > 5800:    # Discord: 10 cards and 6000 characters per message
+            break
+        cards.append(card)
+        total += len(card)
+    left = [r["name"] for r in runs[len(cards):]]
+    await say(interaction, f"+{len(left)} more: " + ", ".join(left) if left else None, embeds=cards)
 
 
 # ---------------------------------------------------------------- /draft

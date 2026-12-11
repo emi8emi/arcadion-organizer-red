@@ -825,7 +825,8 @@ class DB:
     def player_parties(self, run_id, discord_id, statuses=("confirmed", "done")):
         marks = ",".join("?" for _ in statuses)
         return self.conn.execute(
-            f"""SELECT s.slot_key, s.start_utc, s.minutes, p.party_index, p.status, m.role
+            f"""SELECT s.slot_key, s.start_utc, s.minutes, p.party_index, p.status, m.role,
+                       p.id AS party_id, p.thread_id, p.slot_id
                 FROM party_members m JOIN parties p ON p.id = m.party_id JOIN slots s ON s.id = p.slot_id
                 WHERE p.run_id = ? AND m.discord_id = ? AND p.status IN ({marks}) ORDER BY s.start_utc""",
             (run_id, str(discord_id), *statuses)).fetchall()

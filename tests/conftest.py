@@ -379,3 +379,13 @@ async def pick_roles(view, interaction, roles):
     for role in [r for r in roles if r not in have] + [r for r in have if r not in roles]:   # add first: one stays on
         await next(b for b in page.role_buttons if b.role == role).callback(interaction)
     await page.back.callback(interaction)
+
+
+def shown(it):
+    """Everything an interaction showed, cards included: content, then each embed's title, description and fields."""
+    out = list(it.texts)
+    for m in it.response.sent + it.response.edits + it.followup.sent:
+        for e in m.get("embeds") or ([m["embed"]] if m.get("embed") else []):
+            out += [e.title or "", e.description or ""]
+            out += [f"{f.name}\n{f.value}" for f in e.fields]
+    return "\n".join(t for t in out if t)

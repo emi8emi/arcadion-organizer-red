@@ -32,8 +32,12 @@ draft, the export says its parties are not counted (and which `/draft approve` t
 ### Several events at once
 
 A server can have any number of open events. `/availability`, `/limits` and the panel button ask the player which
-event they mean when more than one is open (with one open event nothing changes); `/myschedule` lists every open
-event. Organizer commands use the newest event by default, but when more than one event is live (draft or open) they ask
+event they mean when more than one is open (with one open event nothing changes); `/myschedule` shows one card per
+open or closed event (up to 10; more are named underneath): its phase, the player's roles, prog, limits and warnings,
+then one block per day they ticked or play, with that day's state (closes in …, a draft is with the organizers, parties
+posted, closed, cancelled), their party first (time, role, character, thread) and their ticked slots on one line. An
+announcement's My schedule button shows only that event. Organizer commands use the newest event by default, but when
+more than one event is live (draft, open or closed and not finished) they ask
 for the `name` option instead of guessing. A player who ticks overlapping slots in two events gets a "Double-booked"
 warning in their availability view and `/myschedule`; nothing stops them, since the bot cannot know which one they
 will play. One prog point per player is still shared by all events (per-fight prog is not built yet).

@@ -6,7 +6,7 @@ import discord
 from bot import event_form, events, handlers, heatmap
 from bot.reminders import due_reminders
 from bot.views import AvailabilityView
-from conftest import NOW, SLOT, add_player, organizer, player, run_async
+from conftest import shown, NOW, SLOT, add_player, organizer, player, run_async
 
 UTC = timezone.utc
 
@@ -109,7 +109,7 @@ def test_limits_and_myschedule_for_an_availability_event(ctx):
     ctx.db.set_day_availability(run["id"], 1, "2026-11-02", [SLOT])
     mine = player(1)
     run_async(handlers.myschedule(ctx, mine))
-    assert "availability only" in mine.text and "Slots you ticked (1)" in mine.text and "Roles" not in mine.text
+    assert "availability only" in shown(mine) and "ticked <t:" in shown(mine) and "Roles" not in shown(mine)
 
 
 # ---------------------------------------------------------------- the organizer's view
