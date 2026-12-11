@@ -165,7 +165,15 @@ def test_fru_p2_pulls_are_scored_though_no_p2_point_has_a_phase_condition(ctx, t
 
 
 def test_a_point_listed_out_of_phase_order_keeps_its_cleanup_scored(ctx, tmp_path, full):
-    dsr = real(ctx, tmp_path, "DSR")                      # Wroth Flames (11, P6); P7 Fresh is 12, Wyrmsbreath 2 (P6) is 13
+    import json
+    doc = json.loads((REPO_POINTS / "DSR.json").read_text())   # swap: P7 Fresh is 12, Wyrmsbreath 2 (P6) is 13
+    a, b = doc["points"][12], doc["points"][13]
+    doc["points"][12], doc["points"][13] = {**b, "idx": 12}, {**a, "idx": 13}
+    assert (doc["points"][12]["phase"], doc["points"][13]["name"]) == ("P7: The Dragon King", "Wyrmsbreath 2")
+    (tmp_path / "DSR.json").write_text(json.dumps(doc))
+    progscore.sync_fights(ctx.db, tmp_path)
+    ctx.cfg["prog_points_dir"] = str(tmp_path)
+    dsr = {t.short: t for t in prog_map.load_targets(ctx)}["DSR"]   # Wroth Flames (11, P6)
     scored, calls = full
     scored[("R1", 1)] = 13
     got = do_count(ctx, ScriptedLogs(actors={"R1": ANN}), dsr, [("R1", 1000, fpull(1, 1076, 6, 30.0))], {11: 3})
