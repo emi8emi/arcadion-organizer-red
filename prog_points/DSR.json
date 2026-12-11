@@ -272,7 +272,9 @@
           "phase": 8
         }
       ],
-      "tags": [],
+      "tags": [
+        "enrage"
+      ],
       "idx": 15
     }
   ]

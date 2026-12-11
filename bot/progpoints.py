@@ -42,7 +42,9 @@ fingerprint; their conditions are downloaded like the points' are.
 Tags: a point may carry `"tags": ["cleanup"]`. The scorer reports, per tag, whether the player reached every tagged
 point in at least `min` of their most recent `of` pulls (default 3 of 5). Per-tag overrides go in the file:
     "tag_rules": {"cleanup": {"min": 4, "of": 6}}
-Tags and rules are metadata: changing them does not invalidate stored scores.
+Tags and rules are metadata: changing them does not invalidate stored scores. `enrage` is read by the solver, not the
+scorer: the export passes each point's tags on, and only a point tagged `enrage` lets the solver bump a player into the
+next phase (so a tag change makes an existing draft stale).
 
 The prog point editor (tools/progpoint_editor) scores through this module on its server; it has no copy of it.
 """

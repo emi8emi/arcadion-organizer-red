@@ -42,6 +42,21 @@ def test_export_has_the_shape_the_solver_reads(ctx, world):
     assert p["drop"] == {"opt_in": False, "max_drop": 0}
 
 
+def test_export_carries_checkpoint_tags_from_the_prog_point_file(ctx, world, monkeypatch):
+    from bot import progscore
+    run, ids = world
+    before, _ = build_signups(ctx.db, run, ctx.cfg)
+    doc = {"points": [{"idx": c["idx"], "phase": c["phase"], "name": c["name"],
+                       "tags": ["enrage"] if c["idx"] == 4 else []} for c in ctx.db.checkpoints(run["fight_id"])]}
+    monkeypatch.setattr(progscore, "load_doc", lambda cfg, fight: doc)
+    data, _ = build_signups(ctx.db, run, ctx.cfg)
+    assert data["fight"]["checkpoints"][4] == {"index": 4, "phase": "P1", "name": "Enrage", "tags": ["enrage"]}
+    assert "tags" not in data["fight"]["checkpoints"][3]            # untagged points keep the old shape
+    assert fingerprint(data) != fingerprint(before)                 # a new tag changes what the solver may do
+    doc["points"].pop()                                             # file and checkpoints disagree: no tags at all
+    assert all("tags" not in c for c in build_signups(ctx.db, run, ctx.cfg)[0]["fight"]["checkpoints"])
+
+
 def test_export_is_deterministic_and_fingerprint_follows_the_data(ctx, world):
     run, ids = world
     a, _ = build_signups(ctx.db, run, ctx.cfg)

@@ -176,7 +176,9 @@
           "phase": 5
         }
       ],
-      "tags": [],
+      "tags": [
+        "enrage"
+      ],
       "idx": 9
     },
     {
@@ -230,7 +232,9 @@
           "phase": 6
         }
       ],
-      "tags": [],
+      "tags": [
+        "enrage"
+      ],
       "idx": 12
     }
   ]
