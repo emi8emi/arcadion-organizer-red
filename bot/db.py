@@ -381,7 +381,7 @@ class DB:
         return self.conn.execute(
             """SELECT d.*, r.guild_id, r.name AS run_name FROM run_days d JOIN runs r ON r.id = d.run_id
                WHERE r.status IN ('open', 'closed') AND r.mode = 'roles' AND d.exported_utc IS NULL
-                 AND d.cutoff_utc <= ?
+                 AND d.cancelled_utc IS NULL AND d.cutoff_utc <= ?
                ORDER BY d.cutoff_utc, r.id, d.day""", (iso(now),)).fetchall()
 
     def played_counts(self, run_id, before_day):
@@ -598,7 +598,7 @@ class DB:
         return self.conn.execute(
             """SELECT d.*, r.guild_id, r.name AS run_name FROM run_days d JOIN runs r ON r.id = d.run_id
                WHERE r.status IN ('open', 'closed') AND d.snapshot_utc IS NULL AND d.exported_utc IS NULL
-                 AND d.cutoff_utc <= ? ORDER BY d.cutoff_utc, r.id, d.day""", (iso(now),)).fetchall()
+                 AND d.cancelled_utc IS NULL AND d.cutoff_utc <= ? ORDER BY d.cutoff_utc, r.id, d.day""", (iso(now),)).fetchall()
 
     # ------------------------------------------------------------ characters on signups
 

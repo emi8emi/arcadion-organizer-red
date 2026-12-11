@@ -96,6 +96,7 @@ DEFAULTS = {
     "export_votes": False,           # the old like/dislike compatibility is kept but no longer sent to the solver
     "compat_min_parties": 3,         # a like/dislike is inferred for a pair only after this many rated parties together
     "compat_prior": 2,               # shrinks inferred scores towards 0: score = diff * n / (n + prior)
+    "cancel_undo_minutes": 15,       # a cancelled event can be undone this long (less if a cancelled party starts sooner)
     "confirm_reminder_hours": 3,     # unconfirmed players in an approved party are pinged again this long before the slot
     "prog_fetch_hours": 48,          # /debug score reads FFLogs reports from this many hours back (0 = no limit)
     "organizer_role_id": None,

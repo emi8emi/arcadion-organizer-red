@@ -1,4 +1,5 @@
 """/run edit: one panel to open, close and adjust an event."""
+import discord
 from datetime import date, datetime, timezone
 
 from bot import handlers, run_edit
@@ -236,28 +237,45 @@ def test_the_stored_spec_follows_the_days(ctx):
     assert ctx.db.run(run["id"])["start_date"] == "2026-11-03"
 
 
-def test_delete_asks_first_then_removes_everything(ctx, make_run):
+def debug_delete(ctx, name="Event A"):
+    it = organizer()
+    run_async(run_edit.debug_delete(ctx, it, name))
+    return it, it.response.sent[0]["view"]
+
+
+def test_panel_has_cancel_not_delete(ctx, make_run):
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    labels = [c.label for c in view.children if isinstance(c, discord.ui.Button)]
+    assert "Cancel event" in labels and "Delete event" not in labels
+
+
+def test_cancel_from_the_panel_asks_first_and_undo_is_on_the_toggle(ctx, make_run, clock):
+    run = make_run("Event A")
+    clock["now"] = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
+    _, view, _ = panel(ctx)
+    it = click(None, view.cancel_button)
+    assert "Cancel **Event A**" in it.response.edits[-1]["content"] and ctx.db.run(run["id"])["cancelled_utc"] is None
+    done = yes(it)
+    assert "is cancelled" in text_of(done) and view.toggle.label == "Undo cancel" and not view.toggle.disabled
+    back = click(None, view.toggle)
+    assert "back on" in text_of(back) and ctx.db.run(run["id"])["cancelled_utc"] is None
+
+
+def test_debug_delete_event_still_deletes(ctx, make_run):
     run = make_run("Event A")
     add_player(ctx, run, 1, ["melee"], 0, [SLOT])
-    _, view, _ = panel(ctx)
-    it = click(None, view.delete_button)
-    confirm = it.response.edits[-1]["view"]
-    assert "Delete **Event A** for good" in it.response.edits[-1]["content"] and "1 signed-up players" in confirm.text()
+    it, confirm = debug_delete(ctx)
+    assert "Delete **Event A** for good" in it.response.sent[0]["content"] and "1 signed-up players" in confirm.text()
     assert ctx.db.run(run["id"]) is not None                     # nothing deleted yet
-    back = organizer()
-    run_async(confirm.children[1].callback(back))                 # Keep it
-    assert ctx.db.run(run["id"]) is not None and "**Event A**" in back.response.edits[-1]["content"]
     done = organizer()
     run_async(confirm.children[0].callback(done))                 # Yes, delete it
     assert ctx.db.run(run["id"]) is None and "was deleted" in done.response.edits[-1]["content"]
-    assert ctx.db.get_run(100) is None
 
 
-def test_delete_works_on_a_closed_event_and_only_for_the_panels_owner(ctx, make_run):
+def test_debug_delete_only_for_its_owner(ctx, make_run):
     run = make_run("Event A", status="closed")
-    _, view, _ = panel(ctx)
-    it = click(None, view.delete_button)
-    confirm = it.response.edits[-1]["view"]
+    _, confirm = debug_delete(ctx)
     assert run_async(confirm.interaction_check(organizer(user_id=999))) is False
     run_async(confirm.children[0].callback(organizer()))
     assert ctx.db.run(run["id"]) is None

@@ -12,7 +12,7 @@ import discord
 from . import event_form, events, handlers, openings, retries
 from .db import DuplicateRun, parse_iso
 from .grid import parse_local_datetime
-from .services import cutoff_of, event_phase, find_channel, organizer_runs, server_setting, day_label, day_state, tz_label, user_tz, valid_timezone
+from .services import cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, day_label, day_state, tz_label, user_tz, valid_timezone
 from .snapshots import ensure_snapshot
 from .views import RunPickerView
 
@@ -150,6 +150,97 @@ def reopen_day(ctx, run, row, actor_id):
     ctx.db.log_run(run["id"], actor_id, "reopen_day", now, detail={"day": row["day"]})
     return (f"{day_label(row['day'])} reopened: signups close "
             f"{discord.utils.format_dt(parse_iso(row['planned_cutoff_utc']), 'F')} again.")
+
+
+CANCEL_NOTICE = ("This event was cancelled. You can still play this party if you want to, and you can still press "
+                 "Help if something comes up, but an organizer might not be around to help.")
+
+
+def cancel_event(ctx, run, actor_id):
+    """Cancel every day that has not started; days already played stay as they are. Undoable for
+    `cancel_undo_minutes`, or until the first cancelled party starts if that is sooner. Returns (ok, text)."""
+    if event_phase(ctx, run) not in ("open", "closed"):
+        return False, f"**{run['name']}** can't be cancelled now."
+    now = ctx.now()
+    unplayed = [r for r in ctx.db.run_days(run["id"])
+                if (ctx.db.first_slot_start(run["id"], r["day"]) or now + timedelta(days=1)) > now]
+    if not unplayed:
+        return False, (f"Every day of **{run['name']}** has started already, so there is nothing to cancel; "
+                       "it finishes by itself after its last slot.")
+    days = {r["day"] for r in unplayed}
+    for r in unplayed:
+        if now < cutoff_of(r):
+            ctx.db.set_cutoff(run["id"], r["day"], now)
+        ctx.db.set_day_cancelled(run["id"], r["day"], now)
+    starts = [parse_iso(p["start_utc"]) for p in ctx.db.parties(run["id"])
+              if p["status"] == "confirmed" and p["slot_key"][:10] in days and parse_iso(p["start_utc"]) > now]
+    until = min([now + timedelta(minutes=ctx.cfg.get("cancel_undo_minutes", 15))] + starts)
+    ctx.db.set_run_cancel(run["id"], now, actor_id, until)
+    ctx.db.set_run_status(run["id"], "closed")
+    ctx.db.log_run(run["id"], actor_id, "cancel", now, detail={"days": sorted(days)})
+    kept = len(ctx.db.run_days(run["id"])) - len(days)
+    return True, (f"**{run['name']}** is cancelled: " + ", ".join(day_label(d) for d in sorted(days)) + "."
+                  + (f" The {kept} day(s) already played stay as they are." if kept else "")
+                  + f" Changed your mind? **Undo cancel** works until {discord.utils.format_dt(until, 't')}; after "
+                    "that the parties on cancelled days are told in their threads.")
+
+
+def undo_cancel(ctx, run, actor_id):
+    """Take a cancel back while its window runs: the days are no longer cancelled and get their planned cutoffs
+    back where those are still ahead. Returns (ok, text)."""
+    if not cancel_undoable(ctx, run):
+        return False, f"**{run['name']}** can't be un-cancelled any more; its undo window is over."
+    now = ctx.now()
+    days = [r["day"] for r in ctx.db.run_days(run["id"]) if r["cancelled_utc"]]
+    ctx.db.clear_run_cancel(run["id"])
+    rows = [r for r in ctx.db.run_days(run["id"]) if r["day"] in days]
+    restored = _restore_cutoffs(ctx, run, rows, now)
+    if restored:
+        ctx.db.set_run_status(run["id"], "open")
+    ctx.db.log_run(run["id"], actor_id, "undo_cancel", now, detail={"days": days})
+    return True, (f"**{run['name']}** is back on." + (" Signups are open again for " + ", ".join(
+        day_label(d) for d in restored) + "." if restored else " Its signups stay closed."))
+
+
+async def send_cancel_notices(ctx):
+    """Minute loop: once a cancel can't be undone any more, every party on a cancelled day that hasn't ended is
+    told in its thread. Returns the number of notices posted."""
+    from .parties import thread_of
+    now, sent = ctx.now(), 0
+    for run in ctx.db.cancel_notices_due(now):
+        days = {r["day"] for r in ctx.db.run_days(run["id"]) if r["cancelled_utc"]}
+        for party in ctx.db.parties(run["id"]):
+            if party["status"] == "confirmed" and party["slot_key"][:10] in days:
+                sent += await _post_cancel_notice(ctx, run, party, thread_of)
+        ctx.db.set_cancel_notice(run["id"], now)
+    return sent
+
+
+async def _post_cancel_notice(ctx, run, party, thread_of):
+    thread = await thread_of(ctx, party)
+    if thread is None:
+        return 0
+    try:
+        await thread.send(CANCEL_NOTICE)
+        return 1
+    except discord.Forbidden as e:
+        await retries.add_if_forbidden(ctx, e, "cancel_notice", str(party["id"]), guild_id=run["guild_id"],
+                                       channel_id=thread.id, what="post the cancel notice in a party thread",
+                                       payload={"party_id": party["id"]})
+        return 0
+
+
+@retries.runner("cancel_notice")
+async def _retry_cancel_notice(ctx, payload):
+    from .parties import thread_of
+    party = ctx.db.party(payload["party_id"])
+    if party is None or party["status"] != "confirmed":
+        return None                                       # gone, or the party has ended meanwhile
+    thread = await thread_of(ctx, party)
+    if thread is None:
+        return None
+    await thread.send(CANCEL_NOTICE)
+    return True
 
 
 def move_cutoff(ctx, run, row, new_cutoff, timezone=None, default_tz=None, actor_id=None):
@@ -329,11 +420,11 @@ class RunEditView(discord.ui.View):
         self.details_button.callback = self.edit_details_modal
         self.days_button = discord.ui.Button(label="Change days", style=discord.ButtonStyle.secondary, row=2)
         self.days_button.callback = self.change_days_modal
-        self.delete_button = discord.ui.Button(label="Delete event", style=discord.ButtonStyle.danger, row=3)
-        self.delete_button.callback = self.ask_delete
+        self.cancel_button = discord.ui.Button(label="Cancel event", style=discord.ButtonStyle.danger, row=3)
+        self.cancel_button.callback = self.ask_cancel
         for item in (self.day_select, self.toggle, self.close_day_button, self.reopen_day_button, self.cutoff_button,
                      self.days_button,
-                     self.details_button, self.delete_button):
+                     self.details_button, self.cancel_button):
             self.add_item(item)
         self.sync()
 
@@ -356,10 +447,13 @@ class RunEditView(discord.ui.View):
             row = ctx.db.run_day(self.run_id, opt.value)
             opt.description = _day_state_plain(ctx, run, row, user_tz(ctx, self.user_id, run["guild_id"]))
         status, phase = run["status"], event_phase(ctx, run)
+        undoable = cancel_undoable(ctx, run)
         self.toggle.label = {"draft": "Open event", "open": "Close event", "closed": "Reopen event",
-                             "finished": "Event finished", "cancelled": "Event cancelled"}[phase]
+                             "finished": "Event finished",
+                             "cancelled": "Undo cancel" if undoable else "Event cancelled"}[phase]
         self.toggle.style = (discord.ButtonStyle.danger if phase == "open" else discord.ButtonStyle.success)
-        self.toggle.disabled = phase in ("finished", "cancelled")
+        self.toggle.disabled = phase == "finished" or (phase == "cancelled" and not undoable)
+        self.cancel_button.disabled = phase not in ("open", "closed")
         self.close_day_button.disabled = not (status == "open" and day_state(ctx, run, self.row()) == "open")
         self.reopen_day_button.disabled = not can_reopen_day(ctx, run, self.row())
 
@@ -399,6 +493,8 @@ class RunEditView(discord.ui.View):
             return await interaction.edit_original_response(content=self.text(), view=self)
         if event_phase(self.ctx, run) == "closed":
             return await self.redraw(interaction, reopen_event(self.ctx, run, interaction.user.id))
+        if event_phase(self.ctx, run) == "cancelled":
+            return await self.redraw(interaction, undo_cancel(self.ctx, run, interaction.user.id)[1])
         uid = interaction.user.id
         await self.confirm(interaction, f"Close **{run['name']}** for every day now? Signups stop at once; you can "
                                         "reopen it from this panel while its days are before their planned cutoffs.",
@@ -426,9 +522,12 @@ class RunEditView(discord.ui.View):
     async def change_days_modal(self, interaction):
         await interaction.response.send_modal(DaysModal(self))
 
-    async def ask_delete(self, interaction):
-        confirm = ConfirmDeleteView(self)
-        await interaction.response.edit_message(content=confirm.text(), view=confirm)
+    async def ask_cancel(self, interaction):
+        run, uid = self.run, interaction.user.id
+        await self.confirm(interaction, f"Cancel **{run['name']}**? Days already played stay as they are; every day "
+                                        "that hasn't started is cancelled. You can undo it for a short while, then the "
+                                        "parties on cancelled days are told in their threads.",
+                           "Yes, cancel it", lambda ctx, r: cancel_event(ctx, r, uid)[1])
 
 
 def _day_state_plain(ctx, run, row, tz_name):
@@ -566,6 +665,18 @@ class ConfirmDeleteView(discord.ui.View):
     async def cancel(self, interaction):
         self.stop()
         await self.owner.redraw(interaction)
+
+
+async def debug_delete(ctx, interaction, name):
+    """/debug delete_event: delete an event for good (testing only), after the same confirm step as before."""
+    if not await handlers.require_organizer(ctx, interaction):
+        return
+    run = ctx.db.get_run(interaction.guild_id, name)
+    if run is None:
+        return await handlers.say(interaction, f"No run called '{name}' in this server.")
+    owner = RunEditView(ctx, run["id"], interaction.user.id)
+    confirm = ConfirmDeleteView(owner)
+    await interaction.response.send_message(confirm.text(), view=confirm, ephemeral=True)
 
 
 # ---------------------------------------------------------------- /run edit

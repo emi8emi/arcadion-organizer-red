@@ -129,3 +129,157 @@ def test_myschedule_keeps_a_closed_event_until_it_finishes(ctx, make_run, clock)
     assert [r["id"] for r in schedule_runs(ctx, 100)] == [run["id"]]     # the finished one is left out
     clock["now"] = run_last_slot_end(ctx, run)
     assert [r["id"] for r in schedule_runs(ctx, 100)] == [other["id"]]   # nothing current: the newest run
+
+
+# ---------------------------------------------------------------- cancel and undo
+
+from bot import handlers, run_edit                                            # noqa: E402
+from bot.solver_io import import_draft                                         # noqa: E402
+from conftest import S2, S3, add_party_players, at, confirm, draft_for_day, organizer, run_async   # noqa: E402
+from test_retries import G, Server, forbidden                                  # noqa: E402,F401
+
+NOTICE = ("This event was cancelled. You can still play this party if you want to, and you can still press Help if "
+          "something comes up, but an organizer might not be around to help.")
+
+
+def party_on(ctx, run, day, slot, first_id, thread=None):
+    ids = add_party_players(ctx, run, [slot], first_id=first_id)
+    import_draft(ctx.db, run, draft_for_day(ctx, run, day, slot, ids), ctx.cfg, day)
+    confirm(ctx, run, day)
+    party = [p for p in ctx.db.parties(run["id"]) if p["slot_key"] == slot][0]
+    if thread:
+        ctx.db.set_party_thread(party["id"], thread)
+    return party
+
+
+def threads(ctx, *ids):
+    s = Server(*ids)
+    ctx.get_channel = s.get
+    return s
+
+
+def test_cancel_keeps_played_days_and_cancels_the_rest(ctx, make_run, clock):
+    run = make_run("Event A")
+    at(clock, "2026-11-02T12:00")                                   # 11-01 played, 11-02 and 11-03 not yet
+    ok, text = run_edit.cancel_event(ctx, run, actor_id=7)
+    assert ok and "cancelled" in text
+    rows = {r["day"]: r for r in ctx.db.run_days(run["id"])}
+    assert rows["2026-11-01"]["cancelled_utc"] is None
+    assert rows["2026-11-02"]["cancelled_utc"] and rows["2026-11-03"]["cancelled_utc"]
+    r = ctx.db.run(run["id"])
+    assert r["status"] == "closed" and r["cancelled_by"] == "7"
+    assert r["cancel_undo_until_utc"] == "2026-11-02T12:15:00+00:00"
+    assert ctx.db.run_log(run["id"])[0]["action"] == "cancel"
+
+
+def test_cancel_refused_when_every_day_started(ctx, make_run, clock):
+    run = make_run("Event A")
+    at(clock, "2026-11-03T23:00")
+    ok, text = run_edit.cancel_event(ctx, run, actor_id=7)
+    assert not ok and "finishes by itself" in text and ctx.db.run(run["id"])["cancelled_utc"] is None
+
+
+def test_undo_window_ends_at_the_first_cancelled_party_start(ctx, make_run, clock):
+    run = make_run("Event A", earliest="17:00")                     # each day's first slot is 17:00
+    party_on(ctx, run, "2026-11-02", S2, 1)
+    start = ctx.db.parties(run["id"])[0]["start_utc"]
+    at(clock, "2026-11-02T21:50")                                   # the party starts 10 minutes from now
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    assert ctx.db.run(run["id"])["cancel_undo_until_utc"] == start
+
+
+def test_undo_cancel_restores_the_event(ctx, make_run, clock):
+    run = make_run("Event A", per_day=True)
+    at(clock, "2026-10-31T12:00")                                   # nothing played, every cutoff still ahead
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    ok, text = run_edit.undo_cancel(ctx, ctx.db.run(run["id"]), actor_id=7)
+    assert ok
+    r = ctx.db.run(run["id"])
+    assert r["cancelled_utc"] is None and r["status"] == "open"
+    assert all(d["cutoff_utc"] == d["planned_cutoff_utc"] and not d["cancelled_utc"] for d in ctx.db.run_days(run["id"]))
+    assert [e["action"] for e in ctx.db.run_log(run["id"])][:2] == ["undo_cancel", "cancel"]
+
+
+def test_undo_refused_once_the_window_is_over(ctx, make_run, clock):
+    run = make_run("Event A")
+    at(clock, "2026-11-02T12:00")
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    at(clock, "2026-11-02T12:15")
+    ok, text = run_edit.undo_cancel(ctx, ctx.db.run(run["id"]), actor_id=7)
+    assert not ok and ctx.db.run(run["id"])["cancelled_utc"]
+
+
+def test_cancel_notice_after_the_window_only_to_parties_not_ended(ctx, make_run, clock):
+    run = make_run("Event A")
+    party_on(ctx, run, "2026-11-02", S2, 1, thread=901)
+    done = party_on(ctx, run, "2026-11-03", S3, 20, thread=902)
+    ctx.db.conn.execute("UPDATE parties SET status = 'done' WHERE id = ?", (done["id"],))
+    s = threads(ctx, 901, 902)
+    at(clock, "2026-11-02T12:00")
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    assert run_async(run_edit.send_cancel_notices(ctx)) == 0       # still undoable
+    at(clock, "2026-11-02T12:15")
+    assert run_async(run_edit.send_cancel_notices(ctx)) == 1
+    assert s.chans[901].sent == [NOTICE] and s.chans[902].sent == []
+    assert run_async(run_edit.send_cancel_notices(ctx)) == 0       # once
+
+
+def test_cancel_notice_never_sent_after_undo(ctx, make_run, clock):
+    run = make_run("Event A")
+    party_on(ctx, run, "2026-11-02", S2, 1, thread=901)
+    s = threads(ctx, 901)
+    at(clock, "2026-11-02T12:00")
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    run_edit.undo_cancel(ctx, ctx.db.run(run["id"]), actor_id=7)
+    at(clock, "2026-11-02T13:00")
+    run_async(run_edit.send_cancel_notices(ctx))
+    assert s.chans[901].sent == []
+
+
+def test_cancel_notice_retried_when_refused(ctx, make_run, clock):
+    run = make_run("Event A")
+    party = party_on(ctx, run, "2026-11-02", S2, 1, thread=901)
+    s = threads(ctx, 901)
+    s.chans[901].blocked = True
+    at(clock, "2026-11-02T12:00")
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    at(clock, "2026-11-02T12:15")
+    run_async(run_edit.send_cancel_notices(ctx))
+    assert [(r["kind"], r["key"]) for r in ctx.db.retries_of(G)] == [("cancel_notice", str(party["id"]))]
+    s.chans[901].blocked = False
+    from bot import retries
+    assert run_async(retries.RUNNERS["cancel_notice"](ctx, {"party_id": party["id"]})) is True
+    assert s.chans[901].sent == [NOTICE]
+
+
+def test_cancelled_day_refused_by_export_and_approve(ctx, make_run, clock):
+    run = make_run("Event A")
+    at(clock, "2026-11-02T12:00")
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    it = organizer()
+    run_async(handlers.draft_export(ctx, it, day="2026-11-03"))
+    assert "was cancelled" in it.text
+    it = organizer()
+    run_async(handlers.draft_approve(ctx, it, day="2026-11-03"))
+    assert "was cancelled" in it.text
+
+
+def test_no_confirmation_reminders_on_cancelled_days(ctx, make_run, clock):
+    from bot.confirmations import send_confirmation_reminders
+    run = make_run("Event A")
+    party_on(ctx, run, "2026-11-02", S2, 1, thread=901)
+    s = threads(ctx, 901)
+    at(clock, "2026-11-02T12:00")
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    at(clock, "2026-11-02T20:30")                                   # inside the reminder window before 22:00
+    assert run_async(send_confirmation_reminders(ctx)) == 0 and s.chans[901].sent == []
+
+
+def test_run_status_shows_recent_changes(ctx, make_run, clock):
+    run = make_run("Event A")
+    at(clock, "2026-11-02T12:00")
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    it = organizer()
+    run_async(handlers.run_status(ctx, it, "Event A"))
+    everything = it.text + " ".join(m["content"] for m in it.followup.sent)
+    assert "Recent changes" in everything and "<@7> cancelled the event" in everything

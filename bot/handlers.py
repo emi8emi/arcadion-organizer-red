@@ -225,6 +225,23 @@ async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None
                                                 actor_id=interaction.user.id))
 
 
+LOG_WORDS = {"open": "opened the event", "close": "closed the event", "auto_close": "closed the event (its last slot ended)",
+             "reopen": "reopened the event", "close_day": "closed {day}", "reopen_day": "reopened {day}",
+             "change_cutoff": "moved {day}'s cutoff", "change_days": "changed the days",
+             "cancel": "cancelled the event", "undo_cancel": "took the cancel back"}
+
+
+def run_log_lines(ctx, run):
+    """The event's last few changes, newest first: '<time> — <who> <what>'."""
+    lines = []
+    for e in ctx.db.run_log(run["id"]):
+        detail = e["detail"] or {}
+        words = LOG_WORDS.get(e["action"], e["action"]).format(day=day_label(detail["day"]) if detail.get("day") else "a day")
+        who = f"<@{e['actor_id']}>" if e["actor_id"] else "the bot"
+        lines.append(f"{discord.utils.format_dt(parse_iso(e['at_utc']), 'f')} — {who} {words}")
+    return lines
+
+
 async def run_status(ctx, interaction, name=None, day=None):
     if not await require_organizer(ctx, interaction):
         return
@@ -239,6 +256,9 @@ async def run_status(ctx, interaction, name=None, day=None):
             return await say(interaction, DAY_HINT)
     _ensure_snapshots(ctx, run, key)
     first, *rest = heatmap.render(ctx.db, run, ctx.cfg, key, preface=day_summary_lines(ctx, run, key))
+    log_lines = run_log_lines(ctx, run)
+    if log_lines:
+        rest.append("\n".join(["**Recent changes:**", *log_lines]))
     await say(interaction, first)
     for msg in rest:
         await interaction.followup.send(msg, ephemeral=True)
@@ -381,9 +401,17 @@ def _split_warnings(warnings):
     return [w for w in warnings if is_note(w)], [w for w in warnings if not is_note(w)]
 
 
+def _cancelled(ctx, run, day_key):
+    """The refusal for a day that was cancelled, else ''."""
+    row = ctx.db.run_day(run["id"], day_key) if day_key else None
+    return f"{day_label(day_key)} was cancelled." if row is not None and row["cancelled_utc"] else ""
+
+
 def _next_day_to_export(ctx, run):
     """Earliest closed day that still waits for an export and has someone ready to play."""
     for row in ctx.db.run_days(run["id"]):
+        if row["cancelled_utc"]:
+            continue
         if day_state(ctx, run, row) == "closed" and heatmap.day_summary(ctx.db, run, ctx.cfg, row["day"])[0]:
             return row
     return None
@@ -409,6 +437,8 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
             return await say(interaction, "\n".join(lines)[:1990])
         picked = f"No day given, so I picked the earliest closed day not exported yet: {day_label(row['day'])}.\n"
     day_key = row["day"]
+    if _cancelled(ctx, run, day_key):
+        return await say(interaction, _cancelled(ctx, run, day_key))
     state = day_state(ctx, run, row)
     if state in ("open", "draft") and not force:
         why = ("The run is still a draft." if state == "draft" else
@@ -485,6 +515,8 @@ async def draft_import(ctx, interaction, draft_file, name=None, day=None):
         return await say(interaction, "That file is not valid JSON.")
     if day_key is None and isinstance(draft, dict):
         day_key = _day_of_draft(ctx, run, draft)
+    if _cancelled(ctx, run, day_key):
+        return await say(interaction, _cancelled(ctx, run, day_key))
     try:
         s = import_draft(ctx.db, run, draft, ctx.cfg, day_key, ctx.now(), role_helper_ids(ctx, run))
     except DraftError as e:
@@ -521,6 +553,8 @@ async def draft_confirm(ctx, interaction, name=None, day=None):
         if not waiting:
             return await say(interaction, f"**{run['name']}** has no draft to confirm. Import one with /draft import.")
         day_key = waiting[0]
+    if _cancelled(ctx, run, day_key):
+        return await say(interaction, _cancelled(ctx, run, day_key))
     drafts, approved = ctx.db.day_party_counts(run["id"], day_key)
     if drafts == 0:
         return await say(interaction, f"{day_label(day_key)} has no draft parties" +
@@ -575,6 +609,8 @@ async def draft_approve(ctx, interaction, name=None, day=None):
         if not waiting:
             return await say(interaction, f"**{run['name']}** has no draft to approve. Import one with /draft import.")
         day_key = waiting[0]
+    if _cancelled(ctx, run, day_key):
+        return await say(interaction, _cancelled(ctx, run, day_key))
     drafts, approved = ctx.db.day_party_counts(run["id"], day_key)
     channel_id = server_setting(ctx, interaction.guild_id, "parties_channel_id")
     missing = [s for s, ps in ctx.db.approved_slots(run["id"], day_key) if any(not p["message_id"] for p, _ in ps)]
