@@ -15,25 +15,16 @@ log = logging.getLogger("raidbot")
 ANNOUNCE_COLOR = 0x8E6CEF
 
 
-async def announcement(ctx, run, rows):
-    """The message posted when an event opens: (content, embed). The content is only the role ping (pings inside an
-    embed don't notify); the card holds the organizer's text, one field per day with its signup cutoff, and a lyric
-    footer when the server has a lyrics source (/settings set lyrics)."""
+async def announcement(ctx, run):
+    """The message posted when an event opens: (content, embed, view), as `announce_card.render_card` builds it,
+    plus a lyric footer when the server has a lyrics source (/settings set lyrics)."""
+    from .announce_card import render_card
     from .lyrics import footer
-    spec = events.spec_from_run(ctx.db, run, ctx.cfg, ctx.grid)
-    a = spec.get("announce") or {}
-    ping = f"<@&{a['ping_role_id']}>" if a.get("ping_role_id") else None
-    text = (a.get("message") + "\n\n") if a.get("message") else ""
-    card = discord.Embed(title=f"{run['name']} — signups are open!"[:256], color=ANNOUNCE_COLOR,
-                         description=(text + "➜ Sign up with **/availability**. Each day closes at its time below.")[:4000])
-    for r in rows[:25]:
-        cut = cutoff_of(r)
-        card.add_field(name=f"📅 {day_label(r['day'])}", inline=True,
-                       value=f"closes {discord.utils.format_dt(cut, 'f')}\n({discord.utils.format_dt(cut, 'R')})")
+    content, card, view = render_card(ctx, run)
     lyric = await footer(ctx, run["guild_id"])
     if lyric:
         card.set_footer(text=lyric)
-    return ping, card
+    return content, card, view
 
 
 async def announce(ctx, run, rows):
@@ -58,12 +49,14 @@ async def announce(ctx, run, rows):
 
 
 async def post_announcement(ctx, run, rows, channel_id):
-    """Post the announcement now (raises what Discord raises) and remember it."""
+    """Post the announcement now (raises what Discord raises) and remember it, with the card's hash."""
+    from .announce_card import card_hash
     channel = await ctx.get_channel(int(channel_id))
-    content, card = await announcement(ctx, run, rows)
-    message = await channel.send(content, embed=card,
+    content, card, view = await announcement(ctx, ctx.db.run(run["id"]))
+    message = await channel.send(content, embed=card, **({"view": view} if view else {}),
                                  allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False))
     ctx.db.set_announce_message(run["id"], message.id)
+    ctx.db.set_card_hash(run["id"], card_hash(content, card, view))
 
 
 @retries.runner("announce")

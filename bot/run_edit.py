@@ -478,6 +478,7 @@ class RunEditView(discord.ui.View):
         self.notice = notice
         self.sync()
         await interaction.response.edit_message(content=self.text(), view=self)
+        await handlers.refresh_card_safely(self.ctx, self.run)      # whatever changed, the announcement follows
 
     async def day_picked(self, interaction):
         self.day = self.day_select.values[0]

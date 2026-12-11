@@ -155,7 +155,7 @@ async def run_due(ctx, guild_id=None, force=False):
 
 def _load_runners():
     """The runners live next to the code they retry; importing those modules registers them."""
-    from . import confirmations, openings, panel, parties, party_edit, posting, run_edit, threads_cleanup  # noqa: F401
+    from . import announce_card, confirmations, openings, panel, parties, party_edit, posting, run_edit, threads_cleanup  # noqa: F401
 
 
 async def _tell(ctx, guild_id, text):

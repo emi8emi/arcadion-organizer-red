@@ -171,6 +171,10 @@ class DB:
         rows = self.conn.execute("SELECT start_utc, minutes FROM slots WHERE run_id = ?", (run_id,)).fetchall()
         return max((parse_iso(r["start_utc"]) + timedelta(minutes=r["minutes"]) for r in rows), default=None)
 
+    def announced_runs(self):
+        """Every run on every server whose announcement message we posted."""
+        return self.conn.execute("SELECT * FROM runs WHERE announce_message_id IS NOT NULL ORDER BY id").fetchall()
+
     def live_runs(self, guild_id):
         """Runs that are not closed: drafts and open ones."""
         return self.conn.execute(
@@ -271,7 +275,8 @@ class DB:
 
     def set_announce_message(self, run_id, message_id):
         with self.conn:
-            self.conn.execute("UPDATE runs SET announce_message_id = ? WHERE id = ?", (str(message_id), run_id))
+            self.conn.execute("UPDATE runs SET announce_message_id = ? WHERE id = ?",
+                              (None if message_id is None else str(message_id), run_id))
 
     def set_run_status(self, run_id, status):
         with self.conn:

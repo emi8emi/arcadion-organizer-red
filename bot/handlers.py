@@ -206,8 +206,10 @@ async def run_close(ctx, interaction, name=None, day=None):
         row = await find_day(ctx, interaction, run, day)
         if row is None:
             return
-        return await say(interaction, run_edit.close_day(ctx, run, row, interaction.user.id))
+        await say(interaction, run_edit.close_day(ctx, run, row, interaction.user.id))
+        return await refresh_card_safely(ctx, run)
     await say(interaction, run_edit.close_event(ctx, run, interaction.user.id))
+    await refresh_card_safely(ctx, run)
 
 
 async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None):
@@ -223,6 +225,7 @@ async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None
     await say(interaction, run_edit.move_cutoff(ctx, run, row, new_cutoff, timezone,
                                                 user_tz(ctx, interaction.user.id, interaction.guild_id),
                                                 actor_id=interaction.user.id))
+    await refresh_card_safely(ctx, run)
 
 
 LOG_WORDS = {"open": "opened the event", "close": "closed the event", "auto_close": "closed the event (its last slot ended)",
@@ -294,7 +297,7 @@ async def choose_run(ctx, interaction, proceed):
                                             ephemeral=True)
 
 
-async def availability(ctx, interaction, timezone=None):
+async def availability(ctx, interaction, timezone=None, run_id=None):
     if timezone is not None:
         timezone = timezone.strip()
         if not valid_timezone(timezone):
@@ -321,6 +324,9 @@ async def availability(ctx, interaction, timezone=None):
         elif not player["tz"]:
             await it.followup.send(f"🕒 Slot times show in {tz}. Not yours? Run /availability again with "
                                    "`timezone:` (start typing your city).", ephemeral=True)
+    if run_id is not None:                                   # from an event's own announcement: no picker
+        run = ctx.db.run(run_id)
+        return await (proceed(interaction, run) if run else say(interaction, "This event is gone."))
     await choose_run(ctx, interaction, proceed)
 
 
@@ -378,9 +384,9 @@ def schedule_lines(ctx, run, uid):
     return lines
 
 
-async def myschedule(ctx, interaction):
+async def myschedule(ctx, interaction, run_id=None):
     """Every open or closed event (several can run at once), else the newest run."""
-    runs = schedule_runs(ctx, interaction.guild_id)
+    runs = [r for r in [ctx.db.run(run_id)] if r] if run_id is not None else schedule_runs(ctx, interaction.guild_id)
     if not runs:
         return await say(interaction, "There are no runs yet.")
     blocks = ["\n".join(schedule_lines(ctx, run, interaction.user.id)) for run in runs]
@@ -592,6 +598,17 @@ async def party_dashboard(ctx, interaction, name=None, day=None):
         await say(interaction, f"**{run['name']}** has no parties yet. Import a draft with /draft import.")
 
 
+async def refresh_card_safely(ctx, run):
+    """Bring the event's announcement up to date; never in the way of the command that changed the event."""
+    from . import announce_card
+    if run is None:
+        return
+    try:
+        await announce_card.refresh_card(ctx, ctx.db.run(run["id"]))
+    except Exception:
+        logging.getLogger("raidbot").exception("updating the announcement of run %s failed", run["id"])
+
+
 async def draft_approve(ctx, interaction, name=None, day=None):
     """Confirm one day's draft parties and post them (one thread per party, holding its message)."""
     if not await require_organizer(ctx, interaction):
@@ -622,6 +639,7 @@ async def draft_approve(ctx, interaction, name=None, day=None):
     n = ctx.db.confirm_day(run["id"], day_key) if drafts else 0
     head = (f"Approved {n} parties for **{run['name']}**, {day_label(day_key)}." if drafts
             else f"{day_label(day_key)} was already approved; posting the parties that are missing.")
+    await refresh_card_safely(ctx, run)                      # the announcement now says "parties posted"
     if not channel_id:
         return await say(interaction, head + " No parties channel is set (use /settings set), so nothing was posted. "
                                               "Players see their party under /myschedule.")
