@@ -158,3 +158,14 @@ def test_approve_refreshes_the_card(ctx, make_run, monkeypatch):
     run, _ = setup_day(ctx, make_run)
     approve(ctx, None, "2026-11-02")
     assert calls == [run["id"]]
+
+
+def test_a_retry_that_is_still_refused_stays_queued(ctx, chan):
+    run = opened(ctx)
+    msg = chan.messages[int(run["announce_message_id"])]
+    msg.blocked = True
+    run_edit.close_event(ctx, run, 1)
+    run_async(announce_card.refresh_card(ctx, ctx.db.run(run["id"])))
+    assert run_async(retries.RUNNERS["announce_edit"](ctx, {"run_id": run["id"]})) is False
+    chan.messages.clear()                                            # then the message is deleted by hand
+    assert run_async(retries.RUNNERS["announce_edit"](ctx, {"run_id": run["id"]})) is None

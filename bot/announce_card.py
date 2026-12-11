@@ -107,7 +107,10 @@ async def _retry_edit(ctx, payload):
     if run is None or not run["announce_message_id"]:
         return None
     await refresh_card(ctx, run)
-    return ctx.db.run(run["id"])["card_hash"] == card_hash(*render_card(ctx, ctx.db.run(run["id"]))) or None
+    run = ctx.db.run(run["id"])
+    if not run["announce_message_id"]:
+        return None                                       # the message was deleted meanwhile
+    return run["card_hash"] == card_hash(*render_card(ctx, run))     # False: still refused, try again later
 
 
 async def refresh_due_cards(ctx):
