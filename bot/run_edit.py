@@ -44,6 +44,18 @@ def close_event(ctx, run):
             f"**{run['name']}** is closed for every day, with {n} people signed up. Check /run status for the result.")
 
 
+def close_finished(ctx):
+    """Minute loop: an open event whose last slot has ended closes by itself, as if an organizer pressed Close
+    event (every day's snapshot is taken). Until then it stays open, so it still shows in /myschedule while its
+    parties play. Returns the run ids it closed."""
+    now, closed = ctx.now(), []
+    for run_id, end in sorted(ctx.db.open_run_slot_ends().items()):
+        if now >= end:
+            close_event(ctx, ctx.db.run(run_id))
+            closed.append(run_id)
+    return closed
+
+
 def close_day(ctx, run, row):
     """Close one day's signups now."""
     if run["status"] != "open":

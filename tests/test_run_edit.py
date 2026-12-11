@@ -272,3 +272,31 @@ def test_a_second_panel_left_open_after_the_event_was_deleted_says_so(ctx, make_
         it = organizer()
         assert run_async(view.interaction_check(it)) is False
         assert "no longer exists" in it.response.edits[-1]["content"] and it.response.edits[-1]["view"] is None
+
+
+# ---------------------------------------------------------------- closing an event by itself
+
+def test_an_open_event_closes_by_itself_once_its_last_slot_ended(ctx, make_run, clock):
+    run = make_run("Event A")
+    add_player(ctx, run, 1, ["melee"], 0, [SLOT])
+    clock["now"] = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+    assert run_edit.close_finished(ctx) == [run["id"]]
+    assert ctx.db.run(run["id"])["status"] == "closed"
+    assert all(d["snapshot_utc"] for d in ctx.db.run_days(run["id"]))
+    assert run_edit.close_finished(ctx) == []                   # nothing left to do
+
+
+def test_an_event_stays_open_while_its_last_day_is_still_being_played(ctx, make_run, clock):
+    run = make_run("Event A")                                   # every cutoff passed on 2026-10-30
+    clock["now"] = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)     # 2026-11-03's slots are still ahead
+    assert run_edit.close_finished(ctx) == []
+    assert ctx.db.run(run["id"])["status"] == "open"
+
+
+def test_closing_by_itself_leaves_drafts_and_other_servers_alone(ctx, make_run, clock):
+    draft = make_run("Draft", status="draft")
+    other = make_run("Elsewhere", guild_id=200)
+    clock["now"] = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+    assert run_edit.close_finished(ctx) == [other["id"]]
+    assert ctx.db.run(draft["id"])["status"] == "draft"
+    assert ctx.db.run(other["id"])["status"] == "closed"

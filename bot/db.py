@@ -167,6 +167,17 @@ class DB:
         return self.conn.execute(
             "SELECT * FROM runs WHERE guild_id = ? AND status <> 'closed' ORDER BY id", (str(guild_id),)).fetchall()
 
+    def open_run_slot_ends(self):
+        """{run_id: when its last slot ends (scheduled)} for every open run on every server that has slots."""
+        rows = self.conn.execute(
+            "SELECT s.run_id, s.start_utc, s.minutes FROM slots s JOIN runs r ON r.id = s.run_id "
+            "WHERE r.status = 'open'").fetchall()
+        ends = {}
+        for r in rows:
+            end = parse_iso(r["start_utc"]) + timedelta(minutes=r["minutes"])
+            ends[r["run_id"]] = max(ends.get(r["run_id"], end), end)
+        return ends
+
     def due_scheduled_opens(self, now):
         """Drafts whose open_at has passed."""
         return self.conn.execute(
