@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 27
+REQUIRED_SCHEMA_VERSION = 28
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -132,8 +132,8 @@ class DB:
                     "INSERT INTO slots (run_id, slot_key, start_utc, minutes) VALUES (?, ?, ?, ?)",
                     [(run_id, s.key, iso(s.start_utc), s.minutes) for s in slots])
                 self.conn.executemany(
-                    "INSERT INTO run_days (run_id, day, cutoff_utc) VALUES (?, ?, ?)",
-                    [(run_id, day, iso(cutoff)) for day, cutoff in sorted(cutoffs.items())])
+                    "INSERT INTO run_days (run_id, day, cutoff_utc, planned_cutoff_utc) VALUES (?, ?, ?, ?)",
+                    [(run_id, day, iso(cutoff), iso(cutoff)) for day, cutoff in sorted(cutoffs.items())])
         except psycopg.errors.UniqueViolation as e:
             if e.diag.constraint_name == "runs_guild_name_key":
                 raise DuplicateRun(name) from e
@@ -206,8 +206,8 @@ class DB:
                 "INSERT INTO slots (run_id, slot_key, start_utc, minutes) VALUES (?, ?, ?, ?)",
                 [(run_id, sl.key, iso(sl.start_utc), sl.minutes) for sl in slots])
             self.conn.executemany(
-                "INSERT INTO run_days (run_id, day, cutoff_utc) VALUES (?, ?, ?)",
-                [(run_id, day, iso(cutoff)) for day, cutoff in sorted(cutoffs.items())])
+                "INSERT INTO run_days (run_id, day, cutoff_utc, planned_cutoff_utc) VALUES (?, ?, ?, ?)",
+                [(run_id, day, iso(cutoff), iso(cutoff)) for day, cutoff in sorted(cutoffs.items())])
             self._refresh_span(run_id)
 
     def day_blockers(self, run_id, day):
@@ -286,14 +286,69 @@ class DB:
         return self.conn.execute(
             "SELECT * FROM run_days WHERE run_id = ? AND day = ?", (run_id, day)).fetchone()
 
-    def set_cutoff(self, run_id, day, cutoff_utc, *, reset_export=False):
-        """Move one day's cutoff. `reset_export` forgets the export and reminders (the day reopened)."""
+    def set_cutoff(self, run_id, day, cutoff_utc, *, reset_export=False, planned=False):
+        """Move one day's cutoff. `reset_export` forgets the export and reminders (the day reopened). `planned` also
+        makes it the day's planned cutoff (an organizer's new plan; closing early leaves the planned one alone)."""
         with self.conn:
             self.conn.execute("UPDATE run_days SET cutoff_utc = ? WHERE run_id = ? AND day = ?",
                               (iso(cutoff_utc), run_id, day))
+            if planned:
+                self.conn.execute("UPDATE run_days SET planned_cutoff_utc = ? WHERE run_id = ? AND day = ?",
+                                  (iso(cutoff_utc), run_id, day))
             if reset_export:
                 self.conn.execute("UPDATE run_days SET exported_utc = NULL, last_reminded_utc = NULL "
                                   "WHERE run_id = ? AND day = ?", (run_id, day))
+
+    # ------------------------------------------------------------ cancelling, the card, the event log
+
+    def set_day_cancelled(self, run_id, day, when):
+        """Mark one day cancelled at `when` (None: not cancelled)."""
+        with self.conn:
+            self.conn.execute("UPDATE run_days SET cancelled_utc = ? WHERE run_id = ? AND day = ?",
+                              (None if when is None else iso(when), run_id, day))
+
+    def set_run_cancel(self, run_id, cancelled_utc, cancelled_by, undo_until):
+        with self.conn:
+            self.conn.execute("UPDATE runs SET cancelled_utc = ?, cancelled_by = ?, cancel_undo_until_utc = ?, "
+                              "cancel_notice_utc = NULL WHERE id = ?",
+                              (iso(cancelled_utc), str(cancelled_by), iso(undo_until), run_id))
+
+    def clear_run_cancel(self, run_id):
+        """Undo a cancel: the event's cancel fields and every day's cancelled mark."""
+        with self.conn:
+            self.conn.execute("UPDATE runs SET cancelled_utc = NULL, cancelled_by = NULL, "
+                              "cancel_undo_until_utc = NULL, cancel_notice_utc = NULL WHERE id = ?", (run_id,))
+            self.conn.execute("UPDATE run_days SET cancelled_utc = NULL WHERE run_id = ?", (run_id,))
+
+    def cancel_notices_due(self, now):
+        """Cancelled runs whose undo window is over and whose party notices were not handled yet."""
+        return self.conn.execute(
+            "SELECT * FROM runs WHERE cancelled_utc IS NOT NULL AND cancel_notice_utc IS NULL "
+            "AND cancel_undo_until_utc <= ? ORDER BY id", (iso(now),)).fetchall()
+
+    def set_cancel_notice(self, run_id, when):
+        with self.conn:
+            self.conn.execute("UPDATE runs SET cancel_notice_utc = ? WHERE id = ?", (iso(when), run_id))
+
+    def set_card_hash(self, run_id, h):
+        with self.conn:
+            self.conn.execute("UPDATE runs SET card_hash = ? WHERE id = ?", (h, run_id))
+
+    def mark_tz_asked(self, discord_id, now):
+        with self.conn:
+            self.conn.execute("UPDATE players SET tz_asked_utc = ? WHERE discord_id = ?", (iso(now), str(discord_id)))
+
+    def log_run(self, run_id, actor_id, action, now, detail=None):
+        """One line of an event's history. `actor_id` None = the bot did it."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO run_log (run_id, at_utc, actor_id, action, detail) VALUES (?, ?, ?, ?, ?::jsonb)",
+                (run_id, iso(now), None if actor_id is None else str(actor_id), action,
+                 None if detail is None else json.dumps(detail)))
+
+    def run_log(self, run_id, limit=5):
+        return self.conn.execute("SELECT * FROM run_log WHERE run_id = ? ORDER BY at_utc DESC, id DESC LIMIT ?",
+                                 (run_id, limit)).fetchall()
 
     def mark_exported(self, run_id, day, now):
         with self.conn:
