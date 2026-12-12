@@ -580,12 +580,16 @@ AMBIGUOUS = object()
 
 
 def _day_of_draft(ctx, run, draft):
-    """Which day a draft file belongs to, found by matching its fingerprint to each day's signups: exported days
-    first (newest export first), then the others (a forced export of an open day is not marked exported).
-    None match: the only exported day (its staleness is reported), AMBIGUOUS when several were, else None."""
-    rows = [r for r in ctx.db.run_days(run["id"]) if not r["cancelled_utc"]]
-    exported = sorted((r for r in rows if r["exported_utc"]), key=lambda r: r["exported_utc"], reverse=True)
-    for row in exported + [r for r in rows if not r["exported_utc"]]:
+    """Which day a draft file belongs to, found by matching its fingerprint to the signups of each day that was
+    exported (newest export first, then forced exports of open days, which are not marked exported but keep their
+    role helpers; cancelled days last, so their import says so). Each try is a whole export, so days never exported
+    are not tried. None match: the only exported day (its staleness is reported), AMBIGUOUS when several were,
+    else None."""
+    rows = [r for r in ctx.db.run_days(run["id"]) if r["exported_utc"] or r["export_role_helpers"] is not None]
+    live = [r for r in rows if not r["cancelled_utc"]]
+    exported = sorted((r for r in live if r["exported_utc"]), key=lambda r: r["exported_utc"], reverse=True)
+    forced = [r for r in live if not r["exported_utc"]]
+    for row in exported + forced + [r for r in rows if r["cancelled_utc"]]:
         data, _ = build_signups(ctx.db, run, ctx.cfg, row["day"], ctx.now(), export_role_helpers(ctx, run, row["day"]))
         if fingerprint(data) == draft.get("input_fingerprint"):
             return row["day"]

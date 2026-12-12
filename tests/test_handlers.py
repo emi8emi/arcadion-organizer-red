@@ -502,6 +502,30 @@ def test_a_draft_matching_no_day_asks_which_day_it_is_for(ctx, make_run):
     assert "doesn't match" in it.text and "day:" in it.text and ctx.db.parties(run["id"]) == []
 
 
+def test_a_draft_of_a_cancelled_day_says_the_day_was_cancelled(ctx, make_run):
+    from conftest import draft_for_day
+    run = make_run(status="closed", per_day=True)
+    ids = fill_one_party(ctx, run, SLOT)
+    do(ctx, handlers.draft_export, organizer(), None, "2026-11-02")
+    body = json.dumps(draft_for_day(ctx, run, "2026-11-02", SLOT, [str(i) for i in ids])).encode()
+    ctx.db.set_day_cancelled(run["id"], "2026-11-02", NOW)
+    it = do(ctx, handlers.draft_import, organizer(), FakeAttachment(body))
+    assert "was cancelled" in it.text and ctx.db.parties(run["id"]) == []
+
+
+def test_finding_a_drafts_day_only_rebuilds_days_that_were_exported(ctx, make_run, monkeypatch):
+    """Each try is a full export on the event loop: days never exported can't have made the draft."""
+    from conftest import draft_for_day
+    run = make_run(status="closed", per_day=True)
+    ids = fill_one_party(ctx, run, SLOT)
+    do(ctx, handlers.draft_export, organizer(), None, "2026-11-02")
+    built, real = [], handlers.build_signups
+    monkeypatch.setattr(handlers, "build_signups", lambda db, run, cfg, day, *a: built.append(day) or real(db, run, cfg, day, *a))
+    draft = draft_for_day(ctx, run, "2026-11-02", SLOT, [str(i) for i in ids], input_fingerprint="0" * 64)
+    handlers._day_of_draft(ctx, run, draft)
+    assert built == ["2026-11-02"]
+
+
 def test_a_restart_with_the_member_list_not_loaded_yet_does_not_make_a_draft_stale(ctx, make_run):
     """The export's helper-role holders are kept: right after a restart the bot may not see role members yet."""
     from bot.solver_io import fingerprint
