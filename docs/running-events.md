@@ -257,7 +257,9 @@ nothing has to be redone by hand and the bot does not need a restart.
 - **A server the bot is not in** (it was removed, or a test database holds another server's events): its events stay
   in the database and database-only work goes on (finished events still close), but the minute loop tries nothing
   in Discord there and nothing is queued for retry. The log says it once per start: "Not in server …: skipping its
-  Discord updates". Retries already waiting for that server stay stored and run again if the bot is added back.
+  Discord updates". Retries already waiting for that server stay stored and run again if the bot is added back within
+  `retry_days` of the first refusal; older ones are dropped then. FFLogs lookups for its parties still run, but
+  their notes in party threads are not posted.
   Until the bot has its server list (right after starting) every server counts as joined.
 - **`/settings retry`** tries everything of the server right away (after fixing a permission) and lists what is done
   and what still fails.

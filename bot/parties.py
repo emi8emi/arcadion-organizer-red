@@ -212,11 +212,11 @@ async def auto_end_parties(ctx):
         end = expected_end(row)
         if end <= ctx.now() and ctx.db.end_party(row["id"], end, "auto", row["actual_minutes"] or row["minutes"],
                                                  scheduled_end=slot_end(row)):
-            ended.append(row["id"])
+            ended.append((row["id"], row["guild_id"]))
     from . import prog_queue
     from .party_views import finish_open
-    for party_id in ended:                          # each step on its own: the party is already done, nothing retries
-        here = joined(ctx, ctx.db.run(ctx.db.party(party_id)["run_id"])["guild_id"])
+    for party_id, guild_id in ended:                # each step on its own: the party is already done, nothing retries
+        here = joined(ctx, guild_id)
         steps = [lambda: prog_queue.enqueue_party_end(ctx, party_id)]
         if here:                                    # the bot is in that server: update the party's message too
             steps.append(lambda: refresh_party_message(ctx, party_id))
@@ -227,9 +227,10 @@ async def auto_end_parties(ctx):
                     await result
             except Exception:
                 log.exception("after auto-ending party %s", party_id)
-        if here and finish_open(ctx.db.party(party_id), ctx.now()):     # not when the bot was down past the hour
+        party = ctx.db.party(party_id)              # None: its event was deleted meanwhile
+        if here and party is not None and finish_open(party, ctx.now()):     # not when the bot was down past the hour
             await say_in_thread(ctx, party_id, TIME_UP)
-    return ended
+    return [party_id for party_id, _ in ended]
 
 
 TIME_UP = ("⏰ The party's time is up, so I marked it as ended. Still in there? Press **🏁 We actually finished** "

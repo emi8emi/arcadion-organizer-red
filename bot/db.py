@@ -2100,8 +2100,9 @@ class DB:
     def parties_to_auto_end(self):
         """Confirmed parties with their slot's timing; the caller checks whether the slot has run out."""
         return self.conn.execute(
-            """SELECT p.id, p.started_utc, s.start_utc, s.minutes, s.actual_minutes FROM parties p
-               JOIN slots s ON s.id = p.slot_id WHERE p.status = 'confirmed' ORDER BY s.start_utc, p.id""").fetchall()
+            """SELECT p.id, p.started_utc, s.start_utc, s.minutes, s.actual_minutes, r.guild_id FROM parties p
+               JOIN slots s ON s.id = p.slot_id JOIN runs r ON r.id = p.run_id
+               WHERE p.status = 'confirmed' ORDER BY s.start_utc, p.id""").fetchall()
 
     def set_party_started(self, party_id, now):
         """'We started': once. Returns False when it was already set."""
