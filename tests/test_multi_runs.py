@@ -5,7 +5,7 @@ import discord
 
 from bot import handlers
 from bot.views import AvailabilityView, RunPickerView
-from conftest import SLOT, add_player, organizer, player, run_async
+from conftest import shown, SLOT, add_player, organizer, player, run_async
 
 
 def two_open(make_run):
@@ -65,9 +65,11 @@ def test_limits_keep_their_arguments_through_the_picker(ctx, make_run):
 
 def test_myschedule_lists_every_open_event(ctx, make_run):
     a, b = two_open(make_run)
+    add_player(ctx, a, 1, ["melee"], 0, [SLOT])
+    add_player(ctx, b, 1, ["melee"], 0, [SLOT])
     it = player(1)
     run_async(handlers.myschedule(ctx, it))
-    assert "**Event A**" in it.text and "**Event B**" in it.text
+    assert "Event A · signups open" in shown(it) and "Event B · signups open" in shown(it)
 
 
 def test_organizer_commands_ask_for_the_name_when_several_events_are_live(ctx, make_run):
@@ -90,7 +92,7 @@ def test_ticking_the_same_hour_in_two_events_shows_a_warning(ctx, make_run):
     assert "Double-booked" in view.render() and "Event A" in view.render()
     mine = player(1)
     run_async(handlers.myschedule(ctx, mine))
-    assert mine.text.count("Double-booked") == 2                      # once per event, each names the other
+    assert shown(mine).count("Double-booked") == 2                    # once per event, each names the other
 
 
 def test_different_hours_and_closed_events_do_not_warn(ctx, make_run):

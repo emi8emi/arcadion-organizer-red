@@ -13,6 +13,8 @@ from .db import DB
 from .grid import GridConfig
 from .posting import post_rating_prompts
 from .openings import open_scheduled
+from .run_edit import close_finished, send_cancel_notices
+from .announce_card import AnnounceButton, refresh_due_cards
 from .reminders import send_due_reminders, watch_fflogs
 from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs, watch_prog_points
 from .snapshots import take_due_snapshots
@@ -87,7 +89,7 @@ class RaidBot(discord.Client):
             log.warning("ORGANIZER_ROLE_ID / REMINDER_CHANNEL_ID / PARTIES_CHANNEL_ID are set but GUILD_ID is not, so "
                         "they belong to no server and are ignored. Set GUILD_ID (your home server) or configure "
                         "each server with /settings.")
-        self.add_dynamic_items(RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, WhySwappedButton,
+        self.add_dynamic_items(AnnounceButton, RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, WhySwappedButton,
                                PartyStartedButton, PartyFinishedButton,
                                FFLogsCorrectButton, FFLogsWrongButton, FFLogsLinkButton,
                                ConfirmButton, CancelButton, PanelButton)           # the thread buttons keep working after a restart
@@ -166,6 +168,18 @@ class RaidBot(discord.Client):
             await run_due(self.ctx)                                              # actions waiting on a permission
         except Exception:
             log.exception("retrying Discord actions failed")
+        try:
+            await close_finished(self.ctx)                                       # events whose last slot ended
+        except Exception:
+            log.exception("closing finished events failed")
+        try:
+            await send_cancel_notices(self.ctx)                                  # cancels that can't be undone any more
+        except Exception:
+            log.exception("cancel notices failed")
+        try:
+            await refresh_due_cards(self.ctx)                                    # announcements whose state changed by time
+        except Exception:
+            log.exception("updating announcements failed")
         try:
             await open_scheduled(self.ctx)                                       # events whose open_at has passed
         except Exception:

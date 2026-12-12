@@ -10,7 +10,7 @@ from bot import handlers
 from bot.db import split_roles
 from bot.solver_io import fingerprint, build_signups, import_draft
 from bot.views import AvailabilityView, DoneButton, LimitsButton
-from conftest import (pick_roles, add_party_players, draft_for_day, NOW, ORGANIZER_ROLE_ID, SLOT, FakeAttachment, add_player, draft_for, fill_one_party,
+from conftest import (shown, pick_roles, add_party_players, draft_for_day, NOW, ORGANIZER_ROLE_ID, SLOT, FakeAttachment, add_player, draft_for, fill_one_party,
                       organizer, player, run_async)
 
 
@@ -221,7 +221,7 @@ def test_menu_saves_every_click(ctx, make_run):
         msg = it.response.sent[0]
         view = msg["view"]
         assert isinstance(view, AvailabilityView) and msg["ephemeral"] is True
-        assert len(view.children) == 7           # Roles, Limits, Done, prog, day, character, slots
+        assert len(view.children) == 8           # Roles, Limits, Done, Timezone, prog, day, character, slots
         assert [o.value for o in view.prog_select.options] == [str(i) for i in range(20)]
         assert [o.value for o in view.day_select.options] == ["2026-11-01", "2026-11-02", "2026-11-03"]
         assert "Prog: **not set**" in msg["content"] and msg["content"].count("<t:") == 4   # the picked day's cutoff plus one per day
@@ -411,17 +411,17 @@ def test_myschedule_shows_ticks_and_only_confirmed_parties(ctx, make_run):
     run = make_run()
     ids = fill_one_party(ctx, run, SLOT)
     it = do(ctx, handlers.myschedule, player(1))
-    assert "Slots you ticked (1)" in it.text and "<t:" in it.text and "Roles: Main tank" in it.text
-    assert "confirmed parties" not in it.text
+    assert "ticked <t:" in shown(it) and "Roles: Main tank" in shown(it)
+    assert "✅" not in shown(it)
 
     import_draft(ctx.db, run, draft_for(ctx, run, [str(i) for i in ids]), ctx.cfg)
     it = do(ctx, handlers.myschedule, player(1))
-    assert "draft is with the organizers" in it.text and "as Main tank" not in it.text      # drafts stay private
+    assert "draft is with the organizers" in shown(it) and "as Main tank" not in shown(it)  # drafts stay private
 
     with ctx.db.conn:
         ctx.db.conn.execute("UPDATE parties SET status = 'confirmed'")
     it = do(ctx, handlers.myschedule, player(1))
-    assert "Your confirmed parties" in it.text and "as Main tank" in it.text
+    assert "✅" in shown(it) and "as Main tank" in shown(it)
 
 
 def test_myschedule_without_runs(ctx):
