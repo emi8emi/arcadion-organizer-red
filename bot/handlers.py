@@ -336,6 +336,11 @@ async def availability(ctx, interaction, timezone=None, run_id=None):
     if run_id is not None:                                   # from an event's own announcement: no picker
         run = ctx.db.run(run_id)
         return await (proceed(interaction, run) if run else say(interaction, "This event is gone."))
+    if timezone and not signup_runs(ctx, interaction.guild_id):     # nothing to sign up for: still keep the clock
+        ctx.db.upsert_player(interaction.user.id, interaction.user.display_name, tz=timezone, now=ctx.now())
+        ctx.db.mark_tz_asked(interaction.user.id, ctx.now())
+        return await say(interaction, f"🕒 Saved: slot times show in {timezone} now. "
+                                      "No run is open for signups right now.")
     await choose_run(ctx, interaction, proceed)
 
 

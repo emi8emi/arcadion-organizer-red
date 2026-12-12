@@ -89,6 +89,13 @@ def test_availability_saves_a_real_timezone_and_refuses_a_fake_one(ctx, make_run
     assert ctx.db.get_player("1")["tz"] == "Europe/London" and "Europe/London" in it.text
 
 
+def test_a_timezone_is_saved_even_when_no_event_is_open(ctx):
+    it = player(1)
+    run_async(handlers.availability(ctx, it, "Europe/London"))
+    assert ctx.db.get_player("1")["tz"] == "Europe/London"
+    assert "Europe/London" in it.text and "No run is open" in it.text
+
+
 def ask_first(ctx):
     ctx.cfg["ask_timezone_first"] = True
 
