@@ -97,9 +97,8 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
     things carry over from earlier days of the same run, so the solver needs no change:
     * each player's max_per_run drops by the parties they already have on earlier days (players with none
       left are left out and listed in `warnings`);
-    * "unmatched last run" also looks at the latest earlier day that has a stored draft.
-    Only approved (confirmed) parties on earlier days count for that; an earlier day that still has an
-    unapproved draft is listed in `warnings` instead.
+    * "unmatched last run" also looks at the latest earlier day that has approved (confirmed) parties; an
+    earlier day that still has an unapproved draft is listed in `warnings` instead.
 
     The "votes" list holds each player pair's current like or dislike (see votes.votes_for_export). Votes
     are read as of the day's snapshot time, so a vote cast after the cutoff does not change the export;
