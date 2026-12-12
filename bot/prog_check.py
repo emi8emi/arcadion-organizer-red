@@ -8,7 +8,7 @@ from . import characters as ch
 from . import progscore
 from .holdbacks import _name
 from .services import checkpoint_label
-from .db import parse_iso
+from .db import iso, parse_iso
 from .progpoints import fingerprint
 from .votes import demoted_players, holdback_counts, party_furthest, party_validation
 
@@ -226,7 +226,7 @@ def report_lines(ctx, player_id, fight, guild_id):
                         f" · checked {checked[:10]}" if checked else ""))
     exp, why = expected_prog(ctx, player_id, fight, claimed, guild_id)
     lines.append(f"Expected (what the solver uses): {show(exp)} ({why})")
-    last = max(ctx.db.parties_ended_after(player_id, fight["id"], ""), default=None)
+    last = max(ctx.db.parties_ended_after(player_id, fight["id"], "", iso(ctx.now())), default=None)
     far = party_furthest(ctx.db, last) if last else None
     if far:
         tag = {"mixed": "⚠ answers differ, not trusted", "single": "one answer, unchecked", "agreed": "players agree, unchecked"}

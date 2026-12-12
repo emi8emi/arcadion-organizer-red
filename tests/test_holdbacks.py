@@ -308,6 +308,8 @@ def test_two_reporters_in_each_of_two_parties_demote_and_clean_parties_lift_it(c
         if i == 0:
             assert "2" in demoted_players(ctx.db, ctx.cfg, later, run["fight_id"])   # one clean party is not enough yet
     assert demoted_players(ctx.db, ctx.cfg, later, run["fight_id"]) == {}
+    # an export made before those parties ended (its snapshot) keeps the demotion: a later party must not change it
+    assert "2" in demoted_players(ctx.db, ctx.cfg, now + timedelta(hours=12), run["fight_id"])
 
 
 def add_reached(ctx, fight, player_id, confirmed, latest=None):

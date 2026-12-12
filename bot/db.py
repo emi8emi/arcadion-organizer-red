@@ -1678,12 +1678,14 @@ class DB:
         return [r for r in rows if (since is None or r["created_utc"] >= iso(since))
                 and (include_dismissed or r["dismissed_utc"] is None)]
 
-    def parties_ended_after(self, discord_id, fight_id, after_utc):
-        """Ids of parties of this fight the player was in that ended after `after_utc` (their later, "clean" parties)."""
+    def parties_ended_after(self, discord_id, fight_id, after_utc, until_utc):
+        """Ids of parties of this fight the player was in that ended after `after_utc` and by `until_utc` (their later,
+        "clean" parties, as known then)."""
         rows = self.conn.execute(
             """SELECT p.id FROM party_members m JOIN parties p ON p.id = m.party_id JOIN runs r ON r.id = p.run_id
-               WHERE m.discord_id = ? AND r.fight_id = ? AND p.ended_utc IS NOT NULL AND p.ended_utc > ?""",
-            (str(discord_id), fight_id, after_utc)).fetchall()
+               WHERE m.discord_id = ? AND r.fight_id = ? AND p.ended_utc IS NOT NULL AND p.ended_utc > ?
+                 AND p.ended_utc <= ?""",
+            (str(discord_id), fight_id, after_utc, until_utc)).fetchall()
         return [r["id"] for r in rows]
 
     def dismiss_holdback(self, holdback_id, by, now, note=""):
