@@ -502,6 +502,23 @@ def test_a_draft_matching_no_day_asks_which_day_it_is_for(ctx, make_run):
     assert "doesn't match" in it.text and "day:" in it.text and ctx.db.parties(run["id"]) == []
 
 
+def test_a_restart_with_the_member_list_not_loaded_yet_does_not_make_a_draft_stale(ctx, make_run):
+    """The export's helper-role holders are kept: right after a restart the bot may not see role members yet."""
+    from bot.solver_io import fingerprint
+    from conftest import draft_for_day
+    run = make_run(status="closed", per_day=True)
+    ids = fill_one_party(ctx, run, SLOT)
+    ctx.db.set_helper_role(run["fight_id"], run["guild_id"], 777, "1", NOW)
+    ctx.role_members = lambda guild, role: [ids[2]]
+    it = do(ctx, handlers.draft_export, organizer(), None, "2026-11-02")
+    exported = json.loads(it.response.sent[0]["file"].fp.read())
+    assert any(p["helper"] for p in exported["players"])
+    ctx.role_members = lambda guild, role: []                          # restarted: the member cache is still empty
+    draft = draft_for_day(ctx, run, "2026-11-02", SLOT, [str(i) for i in ids], input_fingerprint=fingerprint(exported))
+    it = do(ctx, handlers.draft_import, organizer(), FakeAttachment(json.dumps(draft).encode()))
+    assert "Draft stored" in it.text
+
+
 def test_import_refuses_a_stale_draft(ctx, make_run):
     run = make_run(status="closed")
     ids = fill_one_party(ctx, run, SLOT)

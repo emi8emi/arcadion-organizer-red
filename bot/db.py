@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 32
+REQUIRED_SCHEMA_VERSION = 33
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -366,6 +366,12 @@ class DB:
                               "(SELECT name FROM runs WHERE id = ?)) WHERE run_id = ? AND day = ?", (run_id, run_id, day))
             self.conn.execute("UPDATE run_days SET exported_utc = ? WHERE run_id = ? AND day = ?",
                               (iso(now), run_id, day))
+
+    def set_export_role_helpers(self, run_id, day, ids):
+        """The helper-role holders a day's export used (import reads them back instead of the live member list)."""
+        with self.conn:
+            self.conn.execute("UPDATE run_days SET export_role_helpers = ? WHERE run_id = ? AND day = ?",
+                              (json.dumps(sorted(str(i) for i in ids)), run_id, day))
 
     def mark_reminded(self, run_id, day, now):
         with self.conn:

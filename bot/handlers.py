@@ -63,6 +63,14 @@ def role_helper_ids(ctx, run):
     return {str(d) for d in (ctx.role_members(run["guild_id"], role_id) or ())}
 
 
+def export_role_helpers(ctx, run, day):
+    """The helper-role holders the day's export used, else (never exported this way) the live ones."""
+    row = ctx.db.run_day(run["id"], day) if day else None
+    if row is not None and row["export_role_helpers"] is not None:
+        return set(json.loads(row["export_role_helpers"]))
+    return role_helper_ids(ctx, run)
+
+
 async def require_organizer(ctx, interaction):
     if is_organizer(ctx, interaction.user):
         return True
@@ -531,7 +539,8 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
                                       "anyway (the draft goes stale if anyone changes their signup afterwards).")
 
     _ensure_snapshots(ctx, run)
-    data, warnings = build_signups(ctx.db, run, ctx.cfg, day_key, ctx.now(), role_helper_ids(ctx, run))
+    role_helpers = role_helper_ids(ctx, run)
+    data, warnings = build_signups(ctx.db, run, ctx.cfg, day_key, ctx.now(), role_helpers)
     late, warnings = _split_warnings(warnings)
     if not data["players"]:
         lines = [f"Nobody is ready to play on {day_label(day_key)} (no one ticked slots with roles and prog set), "
@@ -546,6 +555,7 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
     out_dir.mkdir(parents=True, exist_ok=True)
     filename = f"{slug(run['name'])}-{day_key}-signups.json"
     (out_dir / filename).write_bytes(body)
+    ctx.db.set_export_role_helpers(run["id"], day_key, role_helpers)
     if state != "open":                         # a forced early export must not silence the reminders
         ctx.db.mark_exported(run["id"], day_key, ctx.now())
 
@@ -575,9 +585,8 @@ def _day_of_draft(ctx, run, draft):
     None match: the only exported day (its staleness is reported), AMBIGUOUS when several were, else None."""
     rows = [r for r in ctx.db.run_days(run["id"]) if not r["cancelled_utc"]]
     exported = sorted((r for r in rows if r["exported_utc"]), key=lambda r: r["exported_utc"], reverse=True)
-    helpers = role_helper_ids(ctx, run)
     for row in exported + [r for r in rows if not r["exported_utc"]]:
-        data, _ = build_signups(ctx.db, run, ctx.cfg, row["day"], ctx.now(), helpers)
+        data, _ = build_signups(ctx.db, run, ctx.cfg, row["day"], ctx.now(), export_role_helpers(ctx, run, row["day"]))
         if fingerprint(data) == draft.get("input_fingerprint"):
             return row["day"]
     if len(exported) > 1:
@@ -613,7 +622,7 @@ async def draft_import(ctx, interaction, draft_file, name=None, day=None):
     if _cancelled(ctx, run, day_key):
         return await say(interaction, _cancelled(ctx, run, day_key))
     try:
-        s = import_draft(ctx.db, run, draft, ctx.cfg, day_key, ctx.now(), role_helper_ids(ctx, run))
+        s = import_draft(ctx.db, run, draft, ctx.cfg, day_key, ctx.now(), export_role_helpers(ctx, run, day_key))
     except DraftError as e:
         return await say(interaction, f"Draft refused: {e}")
     except DraftConflict:
