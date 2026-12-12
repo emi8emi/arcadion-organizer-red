@@ -88,6 +88,8 @@ class AvailabilityView(discord.ui.View):
         self.slot_select.options = [
             discord.SelectOption(label=slot_option_label(parse_iso(s["start_utc"]), self.day, tz_name),
                                  value=s["slot_key"], default=(s["slot_key"] in ticked)) for s in day_slots]
+        if not self.slot_select.options:                     # every slot of the day has started: Discord refuses
+            self.slot_select.options = [discord.SelectOption(label="Every slot of this day has started", value="-")]
         self.slot_select.max_values = max(1, len(day_slots))
         day_open = day_accepts_signups(self.ctx, run, rows[self.day])
         self.slot_select.disabled = not day_open                  # a closed day keeps its ticks, read-only

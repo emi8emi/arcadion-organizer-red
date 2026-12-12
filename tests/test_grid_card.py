@@ -258,3 +258,44 @@ def test_one_broken_live_grid_does_not_stop_the_others(ctx, chans, monkeypatch):
         return real(ctx_, run, tz)
     monkeypatch.setattr(grid_card, "render", render)
     assert run_async(grid_card.refresh_live_grids(ctx)) == 1
+
+
+# ---------------------------------------------------------------- final review fixes
+
+def test_a_day_whose_slots_have_all_started_still_has_a_menu(ctx, clock):
+    from bot.views import AvailabilityView
+    run = mixed(ctx)
+    clock["now"] = datetime(2026, 11, 3, 5, tzinfo=UTC)                          # every 11-02 slot has started
+    view = AvailabilityView(ctx, ctx.db.run(run["id"]), 1, "P1")
+    view.day = "2026-11-02"
+    view.sync()
+    assert view.slot_select.options and view.slot_select.disabled                # Discord refuses an empty menu
+
+
+def test_run_close_day_and_run_extend_refuse_an_availability_event(ctx):
+    run = mixed(ctx)
+    before = [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])]
+    it = organizer()
+    run_async(handlers.run_close(ctx, it, run["name"], "2026-11-03"))
+    assert "no cutoff" in it.text
+    it = organizer()
+    run_async(handlers.run_extend(ctx, it, "2026-11-03", "2026-11-02 20:00", run["name"]))
+    assert "no cutoff" in it.text
+    assert [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])] == before
+
+
+def test_a_refused_edit_waits_for_its_retry_instead_of_trying_every_minute(ctx, chans):
+    run, _ = live(ctx, chans)
+    msg = chans[11].messages[int(run["grid_message_id"])]
+    msg.blocked = True
+    fetched = []
+    real = chans[11].fetch_message
+
+    async def fetch(mid):
+        fetched.append(mid)
+        return await real(mid)
+    chans[11].fetch_message = fetch
+    tick(ctx, run, 9, ["2026-11-02T21:30"])
+    for _ in range(3):
+        run_async(grid_card.refresh_live_grids(ctx))
+    assert len(fetched) == 1 and ctx.db.retries_of(100)[0]["attempts"] == 1

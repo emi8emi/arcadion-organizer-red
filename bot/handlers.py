@@ -203,6 +203,10 @@ async def run_open(ctx, interaction, name=None):
     await say(interaction, text)
 
 
+NO_CUTOFF_DAYS = ("Availability events have no cutoff: each slot stays open until it starts, so there is no day to "
+                  "close or move. Close the whole event, or change its days in /run edit.")
+
+
 async def run_close(ctx, interaction, name=None, day=None):
     """Plain entry point: close one day now, or the whole event."""
     if not await require_organizer(ctx, interaction):
@@ -211,6 +215,8 @@ async def run_close(ctx, interaction, name=None, day=None):
     if run is None:
         return
     if day:
+        if run["mode"] == "availability":
+            return await say(interaction, NO_CUTOFF_DAYS)
         row = await find_day(ctx, interaction, run, day)
         if row is None:
             return
@@ -227,6 +233,8 @@ async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None
     run = await find_run(ctx, interaction, name)
     if run is None:
         return
+    if run["mode"] == "availability":
+        return await say(interaction, NO_CUTOFF_DAYS)
     row = await find_day(ctx, interaction, run, day)
     if row is None:
         return

@@ -196,10 +196,12 @@ def _done(ctx, run):
     return phase == "finished" or (phase == "cancelled" and not cancel_undoable(ctx, run))
 
 
-async def refresh_live(ctx, run):
+async def refresh_live(ctx, run, retrying=False):
     """Edit the live card when what it shows changed. Returns True when it was edited."""
     if run is None or not run["grid_message_id"]:
         return False
+    if not retrying and ctx.db.retry("grid_edit", str(run["id"])) is not None:
+        return False                                  # refused before: its retry tries again (and gives up in time)
     embed = render(ctx, run, _live_tz(ctx, run))
     h = card_hash(embed)
     if h == run["grid_hash"]:
@@ -241,7 +243,7 @@ async def _retry_edit(ctx, payload):
     run = ctx.db.run(payload["run_id"])
     if run is None or not run["grid_message_id"]:
         return None
-    await refresh_live(ctx, run)
+    await refresh_live(ctx, run, retrying=True)
     run = ctx.db.run(run["id"])
     if not run["grid_message_id"]:
         return True                                      # its last update went out, or the message was deleted
