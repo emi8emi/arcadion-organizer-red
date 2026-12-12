@@ -92,7 +92,7 @@ def test_players_only_get_days_and_slots(ctx):
     run = make(ctx)
     view = AvailabilityView(ctx, run, 1, "P1")
     kinds = {type(c).__name__ for c in view.children}
-    assert kinds == {"DaySelect", "SlotSelect", "DoneButton"}
+    assert kinds == {"DaySelect", "SlotSelect", "DoneButton", "TimezoneButton"}
     text = view.render()
     assert "Looking for groups of 8" in text and "No roles" not in text and "Prog" not in text
     view.slot_select._values = [SLOT]

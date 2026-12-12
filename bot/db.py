@@ -175,11 +175,6 @@ class DB:
         """Every run on every server whose announcement message we posted."""
         return self.conn.execute("SELECT * FROM runs WHERE announce_message_id IS NOT NULL ORDER BY id").fetchall()
 
-    def live_runs(self, guild_id):
-        """Runs that are not closed: drafts and open ones."""
-        return self.conn.execute(
-            "SELECT * FROM runs WHERE guild_id = ? AND status <> 'closed' ORDER BY id", (str(guild_id),)).fetchall()
-
     def open_run_slot_ends(self):
         """{run_id: when its last slot ends (scheduled)} for every open run on every server that has slots."""
         rows = self.conn.execute(
