@@ -1677,9 +1677,24 @@ class DB:
             "SELECT * FROM characters WHERE discord_id = ? AND lower(name) = lower(?) AND lower(world) = lower(?)",
             (str(discord_id), name, world)).fetchone()
 
+    def _hand_over_party_searches(self, where, params):
+        """A waiting party search is stored under one member's character only to have a row to hang on; before that
+        character is deleted (which would cascade the search away), give it to another character of the party's
+        members."""
+        self.conn.execute(
+            f"""UPDATE prog_jobs j SET character_id = (
+                    SELECT c.id FROM party_members m JOIN characters c ON c.discord_id = m.discord_id
+                    WHERE m.party_id = j.party_id AND NOT ({where}) ORDER BY c.id LIMIT 1)
+                WHERE j.reason = 'party_end' AND j.status = 'queued' AND j.report_code IS NULL
+                  AND j.character_id IN (SELECT id FROM characters c WHERE {where})
+                  AND EXISTS (SELECT 1 FROM party_members m JOIN characters c ON c.discord_id = m.discord_id
+                              WHERE m.party_id = j.party_id AND NOT ({where}))""",
+            (*params, *params, *params))
+
     def delete_character(self, char_id, discord_id):
         """True when the player's character was deleted."""
         with self.conn:
+            self._hand_over_party_searches("c.id = ?", (char_id,))
             cur = self.conn.execute("DELETE FROM characters WHERE id = ? AND discord_id = ?",
                                     (char_id, str(discord_id)))
         return cur.rowcount > 0
@@ -1713,6 +1728,7 @@ class DB:
             other = self.conn.execute("SELECT discord_id FROM characters WHERE lodestone_id = ? AND discord_id != ?",
                                       (lodestone_id, did)).fetchone()
             if other:
+                self._hand_over_party_searches("c.lodestone_id = ?", (lodestone_id,))
                 self.conn.execute("DELETE FROM characters WHERE lodestone_id = ?", (lodestone_id,))
             self.conn.execute(
                 """INSERT INTO characters (discord_id, lodestone_id, name, world, verified_utc) VALUES (?, ?, ?, ?, ?)

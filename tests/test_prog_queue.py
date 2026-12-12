@@ -424,6 +424,21 @@ def test_the_search_after_a_real_end_finds_what_they_played_after_the_automatic_
     assert ctx.db.party_fflogs(pa)["reached_idx"] == 6
 
 
+def test_a_waiting_search_survives_its_lead_character_being_unlinked(ctx, make_run, clock, pulls):
+    """The search waits under one member's character; unlinking it must not drop the party's whole search."""
+    from bot import characters as ch
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(inside(ctx, pa), UP_TO(5))]
+    end(ctx, pa)
+    assert prog_queue.enqueue_party_end(ctx, pa) == 1
+    lead = ctx.db.character(ctx.db.prog_job(ctx.db.queued_prog_jobs_of_party(pa)[0]["id"])["character_id"])
+    assert ch.delete_character(ctx.db, lead["discord_id"], lead["id"], ctx.now())
+    assert len(ctx.db.queued_prog_jobs_of_party(pa)) == 1
+    due(ctx, clock, 16)
+    assert ctx.db.party_fflogs(pa)["status"] == "checked"
+
+
 def test_a_lookup_given_up_on_is_not_run(ctx, make_run, clock, pulls):
     run, pa, _ = setup_party(ctx, make_run, clock)
     end(ctx, pa)
