@@ -126,7 +126,15 @@ class Conn:
 
     def __enter__(self):
         cm = self._c.transaction()
-        cm.__enter__()
+        try:
+            cm.__enter__()
+        except psycopg.OperationalError as e:
+            if self._tx or not self._c.closed and not self._c.broken:
+                raise
+            log.warning("database connection lost (%s); reconnecting", e)   # nothing was written yet: safe to redo
+            self._c = self._open()
+            cm = self._c.transaction()
+            cm.__enter__()
         self._tx.append(cm)
         return self
 

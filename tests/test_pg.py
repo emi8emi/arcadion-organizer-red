@@ -74,3 +74,13 @@ def test_a_query_stuck_behind_a_lock_gives_up_instead_of_freezing_the_bot(db_url
         with pytest.raises(psycopg.errors.LockNotAvailable):
             conn.execute("SELECT * FROM lock_probe")
         assert time.monotonic() - began < 10
+
+
+def test_the_first_transaction_after_the_database_dropped_the_connection_reconnects(db_url):
+    conn, admin = Conn(db_url), Conn(db_url)
+    conn.execute("CREATE TABLE IF NOT EXISTS reconnect_probe (x INTEGER)")
+    pid = conn.execute("SELECT pg_backend_pid()").fetchone()[0]
+    admin.execute("SELECT pg_terminate_backend(?)", (pid,))                     # like a database restart
+    with conn:
+        conn.execute("INSERT INTO reconnect_probe VALUES (1)")
+    assert admin.execute("SELECT count(*) FROM reconnect_probe").fetchone()[0] == 1
