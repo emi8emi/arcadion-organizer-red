@@ -27,8 +27,11 @@ def take_due_snapshots(db, now, cfg):
     taken = []
     for d in db.snapshot_candidates(now):
         late = now - cutoff_of(d) > LATE_AFTER
-        if db.take_snapshot(d["run_id"], d["day"], cfg, now, late=late):
-            taken.append((d["run_id"], d["day"], late))
+        try:
+            if db.take_snapshot(d["run_id"], d["day"], cfg, now, late=late):
+                taken.append((d["run_id"], d["day"], late))
+        except Exception:                          # one broken day must not hold back the others every minute
+            logging.getLogger("raidbot").exception("snapshot of %s %s failed", d["run_id"], d["day"])
     return taken
 
 

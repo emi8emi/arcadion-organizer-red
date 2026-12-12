@@ -188,12 +188,13 @@ class RaidBot(discord.Client):
             await watch_fflogs(self.ctx, self._get_channel)                      # tell organizers if FFLogs is down
         except Exception:
             log.exception("FFLogs watch failed")
-        try:
-            queue_refreshes(self.ctx)                                            # scheduled refresh (off unless prog_refresh_days > 0)
-            watch_prog_points(self.ctx)                                          # prog points edited: recheck signed-up players
-            purge_cache(self.ctx)                                                # characters unlinked for 30 days
-        except Exception:
-            log.exception("prog map upkeep failed")
+        for step in (queue_refreshes,                                            # scheduled refresh (off unless prog_refresh_days > 0)
+                     watch_prog_points,                                          # prog points edited: recheck signed-up players
+                     purge_cache):                                               # characters unlinked for 30 days
+            try:
+                step(self.ctx)
+            except Exception:
+                log.exception("prog map upkeep (%s) failed", step.__name__)
         try:
             await send_due_reminders(self.ctx, self._get_channel)
         except Exception:

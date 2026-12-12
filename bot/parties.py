@@ -213,11 +213,16 @@ async def auto_end_parties(ctx):
         if end <= ctx.now() and ctx.db.end_party(row["id"], end, "auto", row["actual_minutes"] or row["minutes"],
                                                  scheduled_end=slot_end(row)):
             ended.append(row["id"])
-    from .prog_queue import enqueue_party_end
-    for party_id in ended:
-        enqueue_party_end(ctx, party_id)
-        await refresh_party_message(ctx, party_id)
-        from .party_views import finish_open
+    from . import prog_queue
+    from .party_views import finish_open
+    for party_id in ended:                          # each step on its own: the party is already done, nothing retries
+        for step in (lambda: prog_queue.enqueue_party_end(ctx, party_id), lambda: refresh_party_message(ctx, party_id)):
+            try:
+                result = step()
+                if hasattr(result, "__await__"):
+                    await result
+            except Exception:
+                log.exception("after auto-ending party %s", party_id)
         if finish_open(ctx.db.party(party_id), ctx.now()):     # not when the bot was down past the hour
             await say_in_thread(ctx, party_id, TIME_UP)
     return ended

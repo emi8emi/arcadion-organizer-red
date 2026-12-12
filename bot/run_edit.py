@@ -56,7 +56,11 @@ async def close_finished(ctx):
     for run_id, end in sorted(ctx.db.open_run_slot_ends().items()):
         if now >= end:
             run = ctx.db.run(run_id)
-            close_event(ctx, run, None, "auto_close")
+            try:
+                close_event(ctx, run, None, "auto_close")
+            except Exception:                      # one broken event must not hold back the others every minute
+                logging.getLogger("raidbot").exception("auto-closing event %s failed", run_id)
+                continue
             closed.append(run_id)
             if now - end <= timedelta(days=1):
                 await tell_organizers(ctx, run["guild_id"], f"**{run['name']}** closed by itself; its last slot ended.",
