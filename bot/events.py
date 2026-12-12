@@ -29,9 +29,9 @@ Spec (version 1), all times are wall-clock in the bot's grid timezone unless `cu
                    "open_at": "2026-11-01 12:00"}   # every part optional; open_at opens the event by itself
     }
 
-In "availability" mode players only tick slots: no roles, prog or limits, no solver, no parties. `/run status`
-shows how many people ticked each slot and how many groups of `party_size` that makes. Custom role lists are not
-supported yet.
+In "availability" mode players only tick slots: no roles, prog or limits, no cutoffs (each slot stays open until
+it starts), no snapshots, no solver, no parties. `/run status` shows the grid card (bot/grid_card.py). Custom role
+lists are not supported yet.
 
 Slot starts of a day are first_start, first_start + slot_minutes, ... up to and including last_start. Every
 field except name, content and days is optional (defaults come from config.json).

@@ -353,6 +353,21 @@ class DB:
         with self.conn:
             self.conn.execute("UPDATE runs SET card_hash = ? WHERE id = ?", (h, run_id))
 
+    def set_live_grid(self, run_id, channel_id, message_id, h=None):
+        """Where an availability event's live grid card is (None, None: there is none any more) and its hash."""
+        with self.conn:
+            self.conn.execute("UPDATE runs SET grid_channel_id = ?, grid_message_id = ?, grid_hash = ? WHERE id = ?",
+                              (None if channel_id is None else str(channel_id),
+                               None if message_id is None else str(message_id), h, run_id))
+
+    def set_grid_hash(self, run_id, h):
+        with self.conn:
+            self.conn.execute("UPDATE runs SET grid_hash = ? WHERE id = ?", (h, run_id))
+
+    def live_grid_runs(self):
+        """Runs with a live grid card posted, in id order."""
+        return self.conn.execute("SELECT * FROM runs WHERE grid_message_id IS NOT NULL ORDER BY id").fetchall()
+
     def mark_tz_asked(self, discord_id, now):
         with self.conn:
             self.conn.execute("UPDATE players SET tz_asked_utc = ? WHERE discord_id = ?", (iso(now), str(discord_id)))

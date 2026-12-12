@@ -444,10 +444,12 @@ class RunEditView(discord.ui.View):
         self.days_button.callback = self.change_days_modal
         self.cancel_button = discord.ui.Button(label="Cancel event", style=discord.ButtonStyle.danger, row=3)
         self.cancel_button.callback = self.ask_cancel
+        self.grid_button = discord.ui.Button(label="Live grid", style=discord.ButtonStyle.secondary, row=3)
+        self.grid_button.callback = self.live_grid
         bare = self.run["mode"] == "availability"      # no cutoffs: nothing to close, reopen or move per day
         for item in (self.day_select, self.toggle, *(() if bare else (self.close_day_button, self.reopen_day_button,
                                                                       self.cutoff_button)),
-                     self.days_button, self.details_button, self.cancel_button):
+                     self.days_button, self.details_button, self.cancel_button, *((self.grid_button,) if bare else ())):
             self.add_item(item)
         self.sync()
 
@@ -479,6 +481,7 @@ class RunEditView(discord.ui.View):
         self.cancel_button.disabled = phase not in ("open", "closed")
         self.close_day_button.disabled = not (status == "open" and day_state(ctx, run, self.row()) == "open")
         self.reopen_day_button.disabled = not can_reopen_day(ctx, run, self.row())
+        self.grid_button.label = "Stop live grid" if run["grid_message_id"] else "Live grid"
 
     def text(self):
         return render(self.ctx, self.run, self.day, self.notice)
@@ -546,6 +549,16 @@ class RunEditView(discord.ui.View):
     async def change_days_modal(self, interaction):
         await interaction.response.send_modal(DaysModal(self))
 
+    async def live_grid(self, interaction):
+        """Availability events: post a live grid card in a channel, or stop the one that is posted."""
+        from . import grid_card
+        run = self.run
+        if run["grid_message_id"]:
+            text = await grid_card.stop_live(self.ctx, run)
+            return await self.redraw(interaction, text)
+        await interaction.response.send_message("Where should the live grid go? It updates itself as people sign up.",
+                                                view=GridChannelView(self), ephemeral=True)
+
     async def ask_cancel(self, interaction):
         run, uid = self.run, interaction.user.id
         await self.confirm(interaction, f"Cancel **{run['name']}**? Days already played stay as they are; every day "
@@ -561,6 +574,24 @@ def _day_state_plain(ctx, run, row, tz_name):
     local = cut.astimezone(ZoneInfo(tz_name)).strftime("%a %d %b %H:%M ") + tz_label(tz_name, cut)
     return {"open": f"open, closes {local}", "draft": f"not open yet, closes {local}",
             "closed": f"closed {local}", "exported": f"exported"}[state][:100]
+
+
+class GridChannelView(discord.ui.View):
+    """Pick the channel for an availability event's live grid card."""
+
+    def __init__(self, panel):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.channel = discord.ui.ChannelSelect(placeholder="Channel for the live grid", min_values=1, max_values=1,
+                                                channel_types=[discord.ChannelType.text])
+        self.channel.callback = self.picked
+        self.add_item(self.channel)
+
+    async def picked(self, interaction):
+        from . import grid_card
+        run = self.panel.run
+        text = await grid_card.post_live(self.panel.ctx, run, self.channel.values[0].id)
+        await interaction.response.edit_message(content=text, view=None)
 
 
 class CutoffModal(discord.ui.Modal):

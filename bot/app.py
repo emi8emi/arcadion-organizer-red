@@ -15,6 +15,7 @@ from .posting import post_rating_prompts
 from .openings import open_scheduled
 from .run_edit import close_finished, send_cancel_notices
 from .announce_card import AnnounceButton, refresh_due_cards
+from .grid_card import refresh_live_grids
 from .reminders import send_due_reminders, watch_fflogs
 from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs, watch_prog_points
 from .snapshots import take_due_snapshots
@@ -180,6 +181,10 @@ class RaidBot(discord.Client):
             await refresh_due_cards(self.ctx)                                    # announcements whose state changed by time
         except Exception:
             log.exception("updating announcements failed")
+        try:
+            await refresh_live_grids(self.ctx)                                   # availability events' live grid cards
+        except Exception:
+            log.exception("updating live grids failed")
         try:
             await open_scheduled(self.ctx)                                       # events whose open_at has passed
         except Exception:

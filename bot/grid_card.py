@@ -5,15 +5,18 @@ post a live copy in a channel that the minute loop keeps up to date (in the serv
 """
 import hashlib
 import json
+import logging
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 
 import discord
 
+from . import retries
 from .db import parse_iso
-from .services import day_label, event_phase, tz_label
+from .services import cancel_undoable, day_label, event_phase, user_tz
 
 MAX_LENGTH = 5800                 # Discord allows 6000 characters per embed; keep room for the "+N more days" field
+log = logging.getLogger("raidbot")
 LEGEND = "🟩 a full group  🟨 half or more  🟥 fewer  ⬛ nobody"
 
 
@@ -143,3 +146,103 @@ class GridView(discord.ui.View):
             opt.default = opt.value == day
         await interaction.response.edit_message(content=who_text(self.ctx, run, day, self.tz_name),
                                                 embed=render(self.ctx, run, self.tz_name), view=self)
+
+
+# ---------------------------------------------------------------- the live grid in a channel
+
+def _live_tz(ctx, run):
+    """The live card is for everyone in the channel: the server's timezone, else New York."""
+    return user_tz(ctx, None, run["guild_id"])
+
+
+async def post_live(ctx, run, channel_id):
+    """Post the live grid card in `channel_id` and remember it. Returns the reply for the organizer."""
+    channel = await ctx.get_channel(int(channel_id))
+    if channel is None:
+        return f"I can't find <#{channel_id}>."
+    guild = getattr(channel, "guild", None)
+    if guild is not None and str(guild.id) != str(run["guild_id"]):
+        return f"<#{channel_id}> is not a channel of this server."
+    if run["grid_message_id"]:
+        await stop_live(ctx, run)                   # one live grid per event: moving it removes the old one
+        run = ctx.db.run(run["id"])
+    embed = render(ctx, run, _live_tz(ctx, run))
+    try:
+        message = await channel.send(embed=embed)
+    except discord.Forbidden:
+        return f"I can't post in <#{channel_id}>: I'm missing a permission there (View Channel, Send Messages, Embed Links)."
+    ctx.db.set_live_grid(run["id"], channel_id, message.id, card_hash(embed))
+    return f"Live grid posted in <#{channel_id}>. It updates itself within a minute of any change."
+
+
+async def stop_live(ctx, run):
+    """Delete the live grid card and stop updating it. Returns the reply for the organizer."""
+    channel_id, message_id = run["grid_channel_id"], run["grid_message_id"]
+    ctx.db.set_live_grid(run["id"], None, None)
+    if not message_id:
+        return "There is no live grid to stop."
+    try:
+        channel = await ctx.get_channel(int(channel_id))
+        message = await channel.fetch_message(int(message_id))
+        await message.delete()
+    except (discord.NotFound, discord.Forbidden, AttributeError):
+        return "Live grid stopped. I couldn't delete its message, so remove it by hand if it's still there."
+    return "Live grid stopped and its message deleted."
+
+
+def _done(ctx, run):
+    """After this update the card stops: the event is over, or cancelled for good."""
+    phase = event_phase(ctx, run)
+    return phase == "finished" or (phase == "cancelled" and not cancel_undoable(ctx, run))
+
+
+async def refresh_live(ctx, run):
+    """Edit the live card when what it shows changed. Returns True when it was edited."""
+    if run is None or not run["grid_message_id"]:
+        return False
+    embed = render(ctx, run, _live_tz(ctx, run))
+    h = card_hash(embed)
+    if h == run["grid_hash"]:
+        if _done(ctx, run):
+            ctx.db.set_live_grid(run["id"], None, None)
+        return False
+    try:
+        channel = await ctx.get_channel(int(run["grid_channel_id"]))
+        message = await channel.fetch_message(int(run["grid_message_id"]))
+        await message.edit(embed=embed)
+    except discord.NotFound:
+        ctx.db.set_live_grid(run["id"], None, None)        # deleted by hand: nothing to keep up to date
+        return False
+    except discord.Forbidden as e:
+        await retries.add_if_forbidden(ctx, e, "grid_edit", str(run["id"]), guild_id=run["guild_id"],
+                                       channel_id=run["grid_channel_id"], payload={"run_id": run["id"]},
+                                       what=f"update the live grid of **{run['name']}**")
+        return False
+    if _done(ctx, run):
+        ctx.db.set_live_grid(run["id"], None, None)        # its last update: finished or cancelled
+    else:
+        ctx.db.set_grid_hash(run["id"], h)
+    return True
+
+
+async def refresh_live_grids(ctx):
+    """Minute loop: bring every live grid card up to date. Returns the number edited."""
+    edited = 0
+    for run in ctx.db.live_grid_runs():
+        try:
+            edited += await refresh_live(ctx, run)
+        except Exception:
+            log.exception("updating the live grid of run %s failed", run["id"])
+    return edited
+
+
+@retries.runner("grid_edit")
+async def _retry_edit(ctx, payload):
+    run = ctx.db.run(payload["run_id"])
+    if run is None or not run["grid_message_id"]:
+        return None
+    await refresh_live(ctx, run)
+    run = ctx.db.run(run["id"])
+    if not run["grid_message_id"]:
+        return True                                      # its last update went out, or the message was deleted
+    return run["grid_hash"] == card_hash(render(ctx, run, _live_tz(ctx, run)))    # False: still refused
