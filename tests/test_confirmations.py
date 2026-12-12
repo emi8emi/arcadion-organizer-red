@@ -426,3 +426,16 @@ def test_the_decline_says_the_reason_is_posted_where_everyone_sees_it():
     from bot.confirm_views import OtherReasonModal
     modal = OtherReasonModal(None, 1)
     assert "everyone" in (modal.text.placeholder or "").lower()
+
+
+def test_a_new_draft_updates_the_confirmation_messages_already_posted(ctx, make_run):
+    import json
+    from conftest import FakeAttachment, draft_for_day
+    run, ids, chan = draft_day(ctx, make_run)
+    ask(ctx)
+    assert chan.edits == []
+    draft = draft_for_day(ctx, run, D2, S2, [str(i) for i in ids[0]])                 # imported again
+    it = organizer()
+    run_async(handlers.draft_import(ctx, it, FakeAttachment(json.dumps(draft).encode()), None, D2))
+    assert "Draft stored" in it.text, it.text
+    assert chan.edits and "Draft parties are ready" in chan.edits[-1]["content"]

@@ -637,7 +637,16 @@ async def draft_import(ctx, interaction, draft_file, name=None, day=None):
         lines.append(f"• {slot}: {reason}")
     if len(s["slot_notes"]) > 5:
         lines.append(f"… and {len(s['slot_notes']) - 5} more unfilled slots.")
+    prompted = [sl["id"] for sl in (ctx.db.slots_on(run["id"], day_key) if day_key else ctx.db.run_slots(run["id"]))
+                if cf.prompt_rows(ctx.db, sl["id"]).get("draft")]
+    if prompted:
+        lines.append("The confirmation messages already posted now show the new parties.")
     await say(interaction, "\n".join(lines)[:1990])
+    for sid in prompted:                                 # after the reply: Discord edits can take a moment
+        try:
+            await cf.refresh_prompts(ctx, sid)
+        except Exception:
+            logging.getLogger("raidbot").exception("refreshing the confirmation message of slot %s failed", sid)
 
 
 async def draft_confirm(ctx, interaction, name=None, day=None):
