@@ -21,6 +21,7 @@ from .votes import party_end
 log = logging.getLogger("raidbot")
 
 BACKOFF_FFLOGS = timedelta(minutes=10)
+RATE_LIMIT_WAIT = timedelta(minutes=15)       # FFLogs points come back over the hour
 
 
 def enabled(ctx):
@@ -296,6 +297,10 @@ async def run_job(ctx, job):
         else:
             await _search_party(ctx, job)
     except FFLogsError as e:
+        if e.rate_limited:                            # the hourly budget is spent: wait, it isn't a failure
+            log.warning("FFLogs job %s waits for the rate limit: %s", job["id"], e)
+            ctx.db.retry_prog_job(job["id"], ctx.now() + RATE_LIMIT_WAIT, str(e), failed=True, counted=False)
+            return False
         errors = (job["errors"] or 0) + 1
         if errors >= ctx.cfg.get("prog_job_max_errors", 12):
             log.warning("FFLogs job %s given up after %d failures: %s", job["id"], errors, e)

@@ -1259,11 +1259,13 @@ class DB:
             self.conn.execute("UPDATE prog_jobs SET status = ?, finished_utc = ?, last_error = ? WHERE id = ?",
                               (status, iso(now), (error or "")[:300] or None, job_id))
 
-    def retry_prog_job(self, job_id, due, error=None, failed=False):
-        """Run the job again at `due`: a wait for logs to be uploaded (attempts), or after an FFLogs failure (errors)."""
+    def retry_prog_job(self, job_id, due, error=None, failed=False, counted=True):
+        """Run the job again at `due`: a wait for logs to be uploaded (attempts), or after an FFLogs failure (errors).
+        `counted=False`: just wait (FFLogs' hourly budget is spent), neither count goes up."""
         col = "errors" if failed else "attempts"
+        bump = f"{col} = {col} + 1, " if counted else ""
         with self.conn:
-            self.conn.execute(f"UPDATE prog_jobs SET {col} = {col} + 1, due_utc = ?, last_error = ? WHERE id = ?",
+            self.conn.execute(f"UPDATE prog_jobs SET {bump}due_utc = ?, last_error = ? WHERE id = ?",
                               (iso(due), (error or "")[:300] or None, job_id))
 
     def count_fflogs_find(self, lodestone_id, found, now):

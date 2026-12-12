@@ -54,7 +54,7 @@ class FFLogsClient:
     async def _post(self, session, url, **kw):
         async with session.post(url, **kw) as resp:
             if resp.status != 200:
-                raise FFLogsError(f"FFLogs answered with status {resp.status}.")
+                raise FFLogsError.status(resp.status, f"FFLogs answered with status {resp.status}.")
             return await resp.json()
 
     async def query(self, query, variables):

@@ -39,7 +39,13 @@ query ($code: String!, $start: Float!, $end: Float!, $fights: [Int], $dt: EventD
 
 
 class FFLogsError(Exception):
-    pass
+    rate_limited = False            # HTTP 429: the hourly point budget is spent, nothing is wrong with the request
+
+    @classmethod
+    def status(cls, code, text):
+        err = cls(text)
+        err.rate_limited = code == 429
+        return err
 
 
 class Client:
@@ -56,7 +62,8 @@ class Client:
         except urllib.error.HTTPError as e:
             hint = " (rate limited: wait for the hourly point budget to reset, or pull fewer reports)" \
                 if e.code == 429 else ""
-            raise FFLogsError(f"HTTP {e.code} from FFLogs{hint}: {e.read()[:300].decode(errors='replace')}") from e
+            raise FFLogsError.status(e.code, f"HTTP {e.code} from FFLogs{hint}: "
+                                     f"{e.read()[:300].decode(errors='replace')}") from e
 
     def _auth(self):
         basic = base64.b64encode(f"{self.client_id}:{self.client_secret}".encode()).decode()

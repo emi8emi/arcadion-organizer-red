@@ -25,7 +25,7 @@ class Logs:
     async def query(self, q, v):
         self.calls += 1
         if self.fail:
-            raise FFLogsError("down")
+            raise self.fail if isinstance(self.fail, Exception) else FFLogsError("down")
         name = v.get("name") or self.ctx.db.conn.execute("SELECT name FROM characters WHERE fflogs_id = ?",
                                                          (v["id"],)).fetchone()["name"]
         self.asked.append(name)
@@ -437,6 +437,18 @@ def test_a_waiting_search_survives_its_lead_character_being_unlinked(ctx, make_r
     assert len(ctx.db.queued_prog_jobs_of_party(pa)) == 1
     due(ctx, clock, 16)
     assert ctx.db.party_fflogs(pa)["status"] == "checked"
+
+
+def test_a_rate_limited_search_waits_without_counting_towards_giving_up(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    limited = FFLogsError("HTTP 429 from FFLogs (rate limited)")
+    limited.rate_limited = True
+    ctx.fflogs.fail = limited
+    due(ctx, clock, 16)
+    job = ctx.db.prog_job(ctx.db.queued_prog_jobs_of_party(pa)[0]["id"])
+    assert job["errors"] == 0 and parse_iso(job["due_utc"]) > clock["now"] and "429" in job["last_error"]
 
 
 def test_a_lookup_given_up_on_is_not_run(ctx, make_run, clock, pulls):
