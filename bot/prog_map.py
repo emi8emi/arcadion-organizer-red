@@ -94,8 +94,12 @@ def clear_idx(target):
 def _summary_pull(target, points, pull):
     """The dict progpoints.evaluate reads, built from the report list's fields alone (no event download)."""
     duration = max(0.0, ((pull.get("endTime") or 0) - (pull.get("startTime") or 0)) / 1000)
+    # the list says which phase the pull got to, not when: each later phase is taken to start as late as it can (the
+    # pull's end, in order), so "phase reached" holds and "N s into the phase" is never claimed from a summary
+    last = (pull.get("lastPhaseAsAbsoluteIndex") or 0) + 1
     built = {"duration": duration, "kill": bool(pull.get("kill")), "casts": [],
-             "phases": [{"id": i, "t": float(i)} for i in range(1, (pull.get("lastPhaseAsAbsoluteIndex") or 0) + 2)]}
+             "phases": [{"id": i, "t": 0.0 if i == 1 else max(0.0, duration - (last - i) * 1e-3)}
+                        for i in range(1, last + 1)]}
     if not any(c["type"] == "phase" for p in points for c in p["conditions"]):     # single phase: boss % is the HP
         pct = 0.0 if pull.get("kill") else (pull.get("fightPercentage") if pull.get("fightPercentage") is not None else 100.0)
         built["hp"] = [{"name": "boss", "max": 1, "points": [[0.0, 100.0], [duration, pct]]}]

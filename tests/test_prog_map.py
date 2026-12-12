@@ -543,3 +543,17 @@ def test_counting_after_a_prog_point_change_uses_the_new_logs(ctx, tmp_path, ful
     ctx.db.upsert_progress("LANN", uwu.fight_id, {"checkpoint_idx": 9}, NOW, points_hash="old points")
     scan(ctx, titan_logs(full))                           # rescored with the new points: Mario kart (6)
     assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {"LANN": {5: 3}}
+
+
+def test_the_summary_never_credits_time_spent_inside_a_later_phase():
+    """The report list only says which phase a pull got to, not when: 'N s into phase 2' needs the full scorer."""
+    from types import SimpleNamespace
+    doc = {"encounter_id": 1, "points": [
+        {"idx": 0, "phase": "P1", "name": "Fresh", "mode": "all", "conditions": [{"type": "time", "gte": 0}]},
+        {"idx": 1, "phase": "P2", "name": "P2 start", "mode": "all", "conditions": [{"type": "phase", "id": 2}]},
+        {"idx": 2, "phase": "P2", "name": "P2 +60s", "mode": "all",
+         "conditions": [{"type": "time", "gte": 60, "since_phase": 2}]}]}
+    target = SimpleNamespace(doc=doc, parts=None)
+    pull = {"encounterID": 1, "startTime": 0, "endTime": 100_000, "kill": False, "lastPhaseAsAbsoluteIndex": 1,
+            "fightPercentage": 50.0}
+    assert prog_map.summary_checkpoint(target, pull) == 1
