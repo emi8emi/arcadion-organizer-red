@@ -247,6 +247,7 @@ def cfg(tmp_path, shared_db_url):
     c["database_url"] = shared_db_url
     c["home_guild_id"] = 100                     # the guild every test run belongs to: the .env defaults apply to it
     c["export_dir"] = str(tmp_path / "exports")
+    c["ask_timezone_first"] = False              # tests about signing up skip the first-signup timezone question
     # A frozen copy of the committed prog_points/ folder: tests that know files point by point don't break while the
     # real files are being edited. test_every_bundled_prog_point_file_loads_... still checks the real ones.
     c["prog_points_dir"] = str(Path(__file__).resolve().parent / "fixtures" / "real_prog_points")
@@ -279,7 +280,7 @@ def make_run(ctx):
     ({'2026-11-02': datetime}) for per-day cutoffs, or `per_day=True` for the real evening-before ones.
     """
     def _make(name="UWU week 1", start=date(2026, 11, 1), end=date(2026, 11, 3), status="open", guild_id=100,
-              earliest=None, latest=None, deadline=None, cutoffs=None, per_day=False):
+              earliest=None, latest=None, deadline=None, cutoffs=None, per_day=False, fight_id=1):
         slots = run_slots(start, end, ctx.grid, earliest, latest)
         if cutoffs is None:
             if per_day:
@@ -288,7 +289,7 @@ def make_run(ctx):
                 shared = deadline or datetime(2026, 10, 30, 22, 0, tzinfo=timezone.utc)
                 cutoffs = {d: shared for d in sorted({s.key[:10] for s in slots})}
         run_id = ctx.db.create_run(
-            guild_id=guild_id, name=name, fight_id=1, start_date=start, end_date=end,
+            guild_id=guild_id, name=name, fight_id=fight_id, start_date=start, end_date=end,
             cutoffs=cutoffs, slots=slots,
             created_by=1, earliest=earliest, latest=latest, now=NOW)
         if status != "draft":
@@ -299,7 +300,7 @@ def make_run(ctx):
 
 def add_player(ctx, run, uid, roles, prog, keys, name=None, per_day=2, per_run=4, drop=0):
     """Register a player with a profile, ticks and limits."""
-    ctx.db.upsert_player(uid, name or f"Player {uid}", roles=roles, prog_index=prog, now=NOW)
+    ctx.db.upsert_player(uid, name or f"Player {uid}", roles=roles, prog_index=prog, fight_id=run["fight_id"], now=NOW)
     for day in sorted({k[:10] for k in keys}):
         ctx.db.set_day_availability(run["id"], uid, day, [k for k in keys if k[:10] == day])
     ctx.db.set_limits(run["id"], uid, ctx.cfg, max_per_day=per_day, max_per_run=per_run, drop_checkpoints=drop)
@@ -379,3 +380,13 @@ async def pick_roles(view, interaction, roles):
     for role in [r for r in roles if r not in have] + [r for r in have if r not in roles]:   # add first: one stays on
         await next(b for b in page.role_buttons if b.role == role).callback(interaction)
     await page.back.callback(interaction)
+
+
+def shown(it):
+    """Everything an interaction showed, cards included: content, then each embed's title, description and fields."""
+    out = list(it.texts)
+    for m in it.response.sent + it.response.edits + it.followup.sent:
+        for e in m.get("embeds") or ([m["embed"]] if m.get("embed") else []):
+            out += [e.title or "", e.description or ""]
+            out += [f"{f.name}\n{f.value}" for f in e.fields]
+    return "\n".join(t for t in out if t)

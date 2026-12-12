@@ -57,7 +57,7 @@ def test_changing_another_days_ticks_does_not_change_this_days_export(ctx, week)
 def test_prog_is_read_at_export_time(ctx, week):
     run, _ = week
     assert {p["prog"] for p in build_signups(ctx.db, run, ctx.cfg, D2)[0]["players"]} == {0}
-    ctx.db.upsert_player(1, "Player 1", prog_index=7)
+    ctx.db.upsert_player(1, "Player 1", prog_index=7, fight_id=1)
     assert build_signups(ctx.db, run, ctx.cfg, D2)[0]["players"][0]["prog"] == 7
 
 

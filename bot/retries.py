@@ -79,8 +79,9 @@ async def add(ctx, kind, key, *, guild_id, channel_id, what, payload=None, error
     db, now = ctx.db, ctx.now()
     old = db.retry(kind, key)
     merged = _merge(payload_of(old), payload or {}) if old else (payload or {})
+    more = old is not None and merged != payload_of(old)      # new work merged in: its retry_days start now
     new = db.add_retry(kind, key, guild_id, channel_id, what, json.dumps(merged, sort_keys=True),
-                       str(error or "")[:300] or None, now, now + _wait(ctx))
+                       str(error or "")[:300] or None, now, now + _wait(ctx), renew=more)
     moved = old is not None and str(old["channel_id"]) != str(channel_id)      # e.g. the panel channel was changed
     if new or moved:
         log.warning("missing permission in channel %s of server %s: could not %s; retrying every %s minutes",
@@ -155,7 +156,7 @@ async def run_due(ctx, guild_id=None, force=False):
 
 def _load_runners():
     """The runners live next to the code they retry; importing those modules registers them."""
-    from . import confirmations, openings, panel, parties, party_edit, posting, threads_cleanup  # noqa: F401
+    from . import announce_card, confirmations, openings, panel, parties, party_edit, posting, run_edit, threads_cleanup  # noqa: F401
 
 
 async def _tell(ctx, guild_id, text):

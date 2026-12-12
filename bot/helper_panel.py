@@ -13,21 +13,21 @@ MAX_NEED = 4
 
 # ---------------------------------------------------------------- the actions (text out)
 
-def grant(ctx, fight, members, by):
+def grant(ctx, fight, guild_id, members, by):
     for m in members:
-        ctx.db.grant_helper(fight["id"], m.id, by, ctx.now())
+        ctx.db.grant_helper(fight["id"], guild_id, m.id, by, ctx.now())
     return "Helpers added: " + ", ".join(f"<@{m.id}>" for m in members) + ". Export again to send it to the solver."
 
 
-def revoke(ctx, fight, did):
-    return (f"<@{did}> is no longer a granted helper." if ctx.db.revoke_helper(fight["id"], did)
+def revoke(ctx, fight, guild_id, did):
+    return (f"<@{did}> is no longer a granted helper." if ctx.db.revoke_helper(fight["id"], guild_id, did)
             else f"<@{did}> was not a granted helper.")
 
 
-def flag(ctx, fight, member, helpers, required, by):
+def flag(ctx, fight, guild_id, member, helpers, required, by):
     if not 1 <= helpers <= 7:
         return "Helpers must be between 1 and 7."
-    ctx.db.set_support_need(fight["id"], member.id, helpers, required, by, ctx.now())
+    ctx.db.set_support_need(fight["id"], guild_id, member.id, helpers, required, by, ctx.now())
     cap = ctx.cfg.get("max_helpers_per_party")
     note = (f" The solver caps helpers per party at {cap}, so the rest has to come from players with a higher prog."
             if cap is not None and helpers > cap else "")
@@ -36,8 +36,8 @@ def flag(ctx, fight, member, helpers, required, by):
             + note + " Export again to send it to the solver.")
 
 
-def unflag(ctx, fight, did):
-    return (f"<@{did}> no longer needs support." if ctx.db.clear_support_need(fight["id"], did)
+def unflag(ctx, fight, guild_id, did):
+    return (f"<@{did}> no longer needs support." if ctx.db.clear_support_need(fight["id"], guild_id, did)
             else f"<@{did}> had no support need.")
 
 
@@ -53,8 +53,8 @@ def clear_role(ctx, fight, guild_id):
 
 def render(ctx, fight, guild_id, notice=""):
     db = ctx.db
-    role_id, granted, needs = db.helper_role(fight["id"], guild_id), sorted(db.helper_ids(fight["id"])), \
-        db.support_needs(fight["id"])
+    role_id, granted, needs = db.helper_role(fight["id"], guild_id), sorted(db.helper_ids(fight["id"], guild_id)), \
+        db.support_needs(fight["id"], guild_id)
     lines = [f"**Helpers · {fight['name']}**"]
     if role_id is None:
         lines.append("Helper role: not set")
@@ -119,9 +119,9 @@ class HelperView(discord.ui.View):
             for o in self.fight_select.options:
                 o.default = o.value == str(fid)
         options = [discord.SelectOption(label=f"{name_of(self.ctx, d)} · granted helper"[:100], value=f"h:{d}")
-                   for d in sorted(db.helper_ids(fid))]
+                   for d in sorted(db.helper_ids(fid, self.guild_id))]
         options += [discord.SelectOption(label=f"{name_of(self.ctx, d)} · needs {n['helpers']}"[:100], value=f"s:{d}")
-                    for d, n in sorted(db.support_needs(fid).items())]
+                    for d, n in sorted(db.support_needs(fid, self.guild_id).items())]
         self.remove.options = options[:25] or [discord.SelectOption(label="Nothing to remove", value="-")]
         self.remove.disabled = not options
         self.clear_role_button.disabled = db.helper_role(fid, self.guild_id) is None
@@ -146,7 +146,7 @@ class HelperView(discord.ui.View):
 
     async def users_picked(self, interaction):
         people = [m for m in self.add_users.values if not getattr(m, "bot", False)]
-        await self.redraw(interaction, grant(self.ctx, self.fight, people, interaction.user.id) if people
+        await self.redraw(interaction, grant(self.ctx, self.fight, self.guild_id, people, interaction.user.id) if people
                           else "Bots cannot be helpers.")
 
     async def role_picked(self, interaction):
@@ -159,9 +159,9 @@ class HelperView(discord.ui.View):
     async def remove_picked(self, interaction):
         kind, _, did = self.remove.values[0].partition(":")
         if kind == "h":
-            note = revoke(self.ctx, self.fight, did)
+            note = revoke(self.ctx, self.fight, self.guild_id, did)
         elif kind == "s":
-            note = unflag(self.ctx, self.fight, did)
+            note = unflag(self.ctx, self.fight, self.guild_id, did)
         else:
             note = ""
         await self.redraw(interaction, note)
@@ -171,8 +171,7 @@ class HelperView(discord.ui.View):
 
 
 def name_of(ctx, did):
-    row = ctx.db.conn.execute("SELECT display_name FROM players WHERE discord_id = ?", (str(did),)).fetchone()
-    return (row["display_name"] if row and row["display_name"] else f"player {did}")
+    return ctx.db.player_display_name(did) or f"player {did}"
 
 
 class SupportModal(discord.ui.Modal):
@@ -198,7 +197,7 @@ class SupportModal(discord.ui.Modal):
         member = self.who.values[0]
         if getattr(member, "bot", False):
             return await v.redraw(interaction, "Bots do not play.")
-        note = flag(v.ctx, v.fight, member, int(self.count.values[0]), self.mode.values[0] == "hard", interaction.user.id)
+        note = flag(v.ctx, v.fight, v.guild_id, member, int(self.count.values[0]), self.mode.values[0] == "hard", interaction.user.id)
         await v.redraw(interaction, note)
 
 

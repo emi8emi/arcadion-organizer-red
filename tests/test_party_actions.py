@@ -88,6 +88,24 @@ def test_ended_is_refused_before_the_slot_starts(ctx, make_run, clock):
     assert "has not started yet" in it.text and not it.response.sent[0].get("view")
 
 
+def test_a_party_ended_by_someone_else_meanwhile_is_not_ended_twice(ctx, make_run, clock, monkeypatch):
+    """The end lands between the confirm's check and its write (another process): no second lookup or rate prompt."""
+    from bot import prog_queue
+    run, pid, thread, chan = approved(ctx, make_run)
+    at(clock, "2026-11-02T22:40")
+    real = ctx.db.end_party
+
+    def ended_meanwhile(party_id, *a, **kw):
+        real(party_id, clock["now"], "auto", 40)                     # the other one wins
+        return real(party_id, *a, **kw)
+    monkeypatch.setattr(ctx.db, "end_party", ended_meanwhile)
+    queued = []
+    monkeypatch.setattr(prog_queue, "enqueue_party_end", lambda ctx_, party_id: queued.append(party_id))
+    sent = len(thread.sent)
+    it = end_it(ctx, pid, 3)
+    assert "already ended" in it.text and queued == [] and len(thread.sent) == sent
+
+
 def test_a_member_confirms_and_the_party_is_done_with_play_time_and_a_rate_button(ctx, make_run, clock):
     run, pid, thread, chan = approved(ctx, make_run)
     at(clock, "2026-11-02T22:40")                                      # 40 minutes into the slot
@@ -485,3 +503,18 @@ def test_the_change_notice_is_a_dm_first_and_falls_back_to_the_channel(ctx, make
     assert not any("<@1>" in (m["content"] or "") for m in chan.sent)                 # 1 got a DM, not a channel ping
     assert any("<@2>" in (m["content"] or "") and m["view"] is not None for m in chan.sent)
     assert any("<@2> has DMs closed" in p for p in problems)
+
+
+def test_import_refuses_a_party_of_another_server(ctx, make_run, clock):
+    run, pid, thread, chan = approved(ctx, make_run)
+    add_player(ctx, run, 30, ["caster"], 0, [S2])
+    data = parties.party_json(ctx, pid)
+    for m in data["members"]:
+        if m["player"] == "8":
+            m["player"] = "30"
+    data["reasons"] = {"8": {"code": "no_show", "text": ""}}
+    data["force"] = True
+    it = organizer(user_id=500, guild_id=999)                      # an organizer of some other server
+    run_async(handlers.party_import(ctx, it, FakeAttachment(json.dumps(data).encode())))
+    assert "not approved" in it.text or "not a party of this server" in it.text
+    assert "8" in {m["discord_id"] for m in ctx.db.party_members(pid)}                 # nothing changed

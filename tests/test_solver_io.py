@@ -65,14 +65,14 @@ def test_export_is_deterministic_and_fingerprint_follows_the_data(ctx, world):
     ctx.db.set_day_availability(run["id"], 1, "2026-11-02", [SLOT, "2026-11-02T18:30"])
     c, _ = build_signups(ctx.db, run, ctx.cfg)
     assert fingerprint(c) != fingerprint(a)
-    ctx.db.upsert_player(1, "Player 1", prog_index=5)
+    ctx.db.upsert_player(1, "Player 1", prog_index=5, fight_id=1)
     d, _ = build_signups(ctx.db, run, ctx.cfg)
     assert fingerprint(d) != fingerprint(c)
 
 
 def test_helper_grant_shows_up_in_the_export(ctx, world):
     run, ids = world
-    ctx.db.grant_helper(1, 3, 1, NOW)
+    ctx.db.grant_helper(1, 100, 3, 1, NOW)
     data, _ = build_signups(ctx.db, run, ctx.cfg)
     assert {p["id"]: p["helper"] for p in data["players"]}["3"] is True
     assert sum(p["helper"] for p in data["players"]) == 1
@@ -170,7 +170,7 @@ def test_import_refuses_a_draft_when_signups_changed_after_export(ctx, world):
 def test_import_refuses_when_a_profile_changed(ctx, world):
     run, ids = world
     draft = draft_for(ctx, run, ids)
-    ctx.db.upsert_player(4, "Player 4", prog_index=9)
+    ctx.db.upsert_player(4, "Player 4", prog_index=9, fight_id=1)
     with pytest.raises(DraftError, match="different signups"):
         import_draft(ctx.db, run, draft, ctx.cfg)
 
@@ -258,7 +258,7 @@ def lowered(ctx, uid=1, claim=9, shown=2, played=True):
     from datetime import timedelta
     from bot import progscore
     from bot.db import iso
-    ctx.db.upsert_player(uid, f"Player {uid}", prog_index=claim)
+    ctx.db.upsert_player(uid, f"Player {uid}", prog_index=claim, fight_id=1)
     cid = ctx.db.conn.execute(
         "INSERT INTO characters (discord_id, lodestone_id, name, world, fflogs_id, verified_utc) "
         "VALUES (?, ?, 'Char', 'Exodus', 900, 'x') RETURNING id", (str(uid), f"L{uid}")).fetchone()["id"]
@@ -333,7 +333,7 @@ def test_high_trust_exports_a_cheaper_try(ctx, world):
 
 def test_without_fflogs_the_bot_parties_reach_counts(ctx, world, monkeypatch):
     run, ids = world
-    ctx.db.upsert_player(1, "Player 1", prog_index=9)
+    ctx.db.upsert_player(1, "Player 1", prog_index=9, fight_id=1)
     from datetime import timedelta
     from bot.db import iso
     monkeypatch.setattr(ctx.db, "grace_inputs", lambda *a: {"1": {"parties": 3, "reported": False, "reached": 1}})
@@ -444,3 +444,16 @@ def test_drop_checkpoints_count_from_the_ready_prog(ctx, world, claim, shown, ov
     assert p1["scores"]["ready_prog"] == ready and p1["scores"]["drop_checkpoints"] == 1
     cfg = json.loads((SOLVER_DIR / "config.json").read_text())
     assert set(solve.compatible_targets(p1, solve.Fight(data["fight"], cfg["phase_cross_cost"]), cfg)) == allowed
+
+
+def test_renaming_the_event_after_an_export_does_not_make_its_draft_stale(ctx, make_run):
+    from bot import run_edit
+    run = make_run("Typo week 1")
+    add_player(ctx, run, 1, ["melee"], 3, [SLOT])
+    day = SLOT[:10]
+    before, _ = build_signups(ctx.db, run, ctx.cfg, day)
+    ctx.db.mark_exported(run["id"], day, NOW)
+    ok, _ = run_edit.edit_details(ctx, run, "Fixed week 1", None)
+    after, _ = build_signups(ctx.db, ctx.db.run(run["id"]), ctx.cfg, day)
+    assert ok and fingerprint(after) == fingerprint(before)
+

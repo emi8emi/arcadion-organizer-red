@@ -32,7 +32,7 @@ def test_default_seeds_seven_fakes_that_leave_a_melee_seat_for_you(ctx, solo):
     assert len(ids) == 7 and all(seed.is_fake(i) for i in ids)
     assert roles_of(ctx, ids) == {"main_tank": 1, "off_tank": 1, "regen": 1, "shield": 1, "melee": 1, "ranged": 1, "caster": 1}
     assert [f["name"] for f in report["fakes"]][:3] == ["Test Main tank 1", "Test Off tank 1", "Test Regen healer 1"]
-    assert all(ctx.db.get_player(i)["prog_index"] == 0 for i in ids)
+    assert all(ctx.db.get_player(i, 1)["prog_index"] == 0 for i in ids)
     assert all(ctx.db.ticked_keys(solo["id"], i) == [SLOT] for i in ids)
     assert report["slots_ticked"] == 1 and report["you"] == "melee" and report["warnings"] == []
 
@@ -49,11 +49,11 @@ def test_larger_counts_add_whole_parties(ctx, solo):
 
 def test_one_helper_by_default_and_the_count_follows_the_option(ctx, solo):
     seed.seed(ctx.db, ctx.cfg, solo, now=NOW)
-    assert len(ctx.db.helper_ids(solo["fight_id"])) == 1
+    assert len(ctx.db.helper_ids(solo["fight_id"], 100)) == 1
     seed.seed(ctx.db, ctx.cfg, solo, helpers=2, now=NOW)
-    assert len(ctx.db.helper_ids(solo["fight_id"])) == 2
+    assert len(ctx.db.helper_ids(solo["fight_id"], 100)) == 2
     seed.seed(ctx.db, ctx.cfg, solo, helpers=0, now=NOW)            # running again revokes the extras
-    assert ctx.db.helper_ids(solo["fight_id"]) == set()
+    assert ctx.db.helper_ids(solo["fight_id"], 100) == set()
 
 
 def test_running_twice_does_not_duplicate_anything(ctx, solo):
@@ -107,7 +107,7 @@ def test_remove_deletes_fakes_everywhere_and_keeps_real_players(ctx, solo):
     ctx.db.conn.commit()
     deleted = seed.remove(ctx.db)
     assert deleted["players"] == 7 and deleted["availability"] == 7 and deleted["votes"] == 1
-    assert deleted["limits"] == 1 and deleted["helper_grants"] == 1
+    assert deleted["limits"] == 1 and deleted["server_helper_grants"] == 1
     left = [r["discord_id"] for r in ctx.db.conn.execute("SELECT discord_id FROM players")]
     assert left == ["42"] and ctx.db.ticked_keys(solo["id"], 42) == [SLOT]
     assert seed.remove(ctx.db) == {}                                  # nothing left to remove

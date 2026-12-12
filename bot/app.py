@@ -13,6 +13,8 @@ from .db import DB
 from .grid import GridConfig
 from .posting import post_rating_prompts
 from .openings import open_scheduled
+from .run_edit import close_finished, send_cancel_notices
+from .announce_card import AnnounceButton, refresh_due_cards
 from .reminders import send_due_reminders, watch_fflogs
 from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs, watch_prog_points
 from .snapshots import take_due_snapshots
@@ -87,7 +89,7 @@ class RaidBot(discord.Client):
             log.warning("ORGANIZER_ROLE_ID / REMINDER_CHANNEL_ID / PARTIES_CHANNEL_ID are set but GUILD_ID is not, so "
                         "they belong to no server and are ignored. Set GUILD_ID (your home server) or configure "
                         "each server with /settings.")
-        self.add_dynamic_items(RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, WhySwappedButton,
+        self.add_dynamic_items(AnnounceButton, RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, WhySwappedButton,
                                PartyStartedButton, PartyFinishedButton,
                                FFLogsCorrectButton, FFLogsWrongButton, FFLogsLinkButton,
                                ConfirmButton, CancelButton, PanelButton)           # the thread buttons keep working after a restart
@@ -167,6 +169,18 @@ class RaidBot(discord.Client):
         except Exception:
             log.exception("retrying Discord actions failed")
         try:
+            await close_finished(self.ctx)                                       # events whose last slot ended
+        except Exception:
+            log.exception("closing finished events failed")
+        try:
+            await send_cancel_notices(self.ctx)                                  # cancels that can't be undone any more
+        except Exception:
+            log.exception("cancel notices failed")
+        try:
+            await refresh_due_cards(self.ctx)                                    # announcements whose state changed by time
+        except Exception:
+            log.exception("updating announcements failed")
+        try:
             await open_scheduled(self.ctx)                                       # events whose open_at has passed
         except Exception:
             log.exception("scheduled opening failed")
@@ -174,12 +188,13 @@ class RaidBot(discord.Client):
             await watch_fflogs(self.ctx, self._get_channel)                      # tell organizers if FFLogs is down
         except Exception:
             log.exception("FFLogs watch failed")
-        try:
-            queue_refreshes(self.ctx)                                            # scheduled refresh (off unless prog_refresh_days > 0)
-            watch_prog_points(self.ctx)                                          # prog points edited: recheck signed-up players
-            purge_cache(self.ctx)                                                # characters unlinked for 30 days
-        except Exception:
-            log.exception("prog map upkeep failed")
+        for step in (queue_refreshes,                                            # scheduled refresh (off unless prog_refresh_days > 0)
+                     watch_prog_points,                                          # prog points edited: recheck signed-up players
+                     purge_cache):                                               # characters unlinked for 30 days
+            try:
+                step(self.ctx)
+            except Exception:
+                log.exception("prog map upkeep (%s) failed", step.__name__)
         try:
             await send_due_reminders(self.ctx, self._get_channel)
         except Exception:

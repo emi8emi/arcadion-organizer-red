@@ -261,16 +261,16 @@ def condition_time(cond, pull):
                           "aura", cond.get("aura"), "target", cond.get("target"))
     if t == "hp":
         if cond.get("enemy"):
-            series = next((s for s in pull.get("hp") or [] if _norm(s["name"]) == _norm(cond["enemy"])), None)
+            many = [s for s in pull.get("hp") or [] if _norm(s["name"]) == _norm(cond["enemy"])]
+            if cond.get("phase") is None:          # unscoped: the first one, as always (copies of an add don't count)
+                many = many[:1]                    # scoped: any of that name in the phase (UCoB's two Bahamut Primes)
         else:
-            series = _main_hp(pull)
-        if not series:
-            return None
+            many = [s for s in [_main_hp(pull)] if s]
         wins = phase_windows(pull, cond["phase"]) if cond.get("phase") is not None else None
-        for ts, pct in series["points"]:
-            if pct <= cond["lte"] and (wins is None or any(a <= ts < b for a, b in wins)):
-                return ts
-        return None
+        hits = [next((ts for ts, pct in series["points"]
+                      if pct <= cond["lte"] and (wins is None or any(a <= ts < b for a, b in wins))), None)
+                for series in many]
+        return min((h for h in hits if h is not None), default=None)
     if t == "phase":
         return next((p["t"] for p in pull.get("phases") or [] if p["id"] == cond["id"]), None)
     if t == "time":

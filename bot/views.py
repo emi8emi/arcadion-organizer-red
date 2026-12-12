@@ -8,6 +8,7 @@ from .config import ROLES, role_label
 from .db import parse_iso, split_roles
 from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, submit_holdbacks, submit_nobody,
                     time_reason, run_cleanup_days)
+from .snapshots import freeze_closed_days
 from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
                        profile_text, signup_open, snapshot_note, tick_lines, slot_time_label, tz_label, user_tz,
                        validate_limits)
@@ -28,6 +29,7 @@ class AvailabilityView(discord.ui.View):
         super().__init__(timeout=900)
         self.ctx, self.run_id = ctx, run["id"]
         self.user_id, self.display_name = str(user_id), display_name
+        self.fight_id = run["fight_id"]                 # prog is per fight
         self.checkpoints = ctx.db.checkpoints(run["fight_id"])
         self.slots = ctx.db.run_slots(run["id"])
         self.days = sorted({s["slot_key"][:10] for s in self.slots})
@@ -45,10 +47,11 @@ class AvailabilityView(discord.ui.View):
         self.roles_button = RolesButton()        # row=4
         self.limits_button = LimitsButton()      # row=4
         self.done_button = DoneButton()          # row=4
+        self.tz_button = TimezoneButton()        # row=4
 
-        items = (self.day_select, self.slot_select, self.done_button) if self.simple else (
+        items = (self.day_select, self.slot_select, self.done_button, self.tz_button) if self.simple else (
             self.prog_select, self.day_select, self.character_select, self.slot_select,
-            self.roles_button, self.limits_button, self.done_button)
+            self.roles_button, self.limits_button, self.done_button, self.tz_button)
         for item in items:
             self.add_item(item)
         self.sync()
@@ -62,7 +65,7 @@ class AvailabilityView(discord.ui.View):
     def sync(self):
         """Rebuild every select's options so the defaults match what is saved."""
         db = self.ctx.db
-        player = db.get_player(self.user_id)
+        player = db.get_player(self.user_id, self.fight_id)
         roles = split_roles(player["roles"]) if player else []
         prog = player["prog_index"] if player else None
         ticked = set(db.ticked_keys(self.run_id, self.user_id))
@@ -140,7 +143,7 @@ class AvailabilityView(discord.ui.View):
         db = self.ctx.db
         rows = db.run_days(self.run_id)
         picked = next(r for r in rows if r["day"] == self.day)
-        player = db.get_player(self.user_id)
+        player = db.get_player(self.user_id, self.fight_id)
         prog = player["prog_index"] if player else None
         keys = db.ticked_keys(self.run_id, self.user_id)
 
@@ -150,19 +153,20 @@ class AvailabilityView(discord.ui.View):
                 day_lines.append(f"{day_label(r['day'])}: {discord.utils.format_dt(cutoff_of(r), 'R')}")
             else:
                 day_lines.append(f"{day_label(r['day'])}: closed")
+        closes = (f"closes {discord.utils.format_dt(cutoff_of(picked), 'R')}"
+                  if day_accepts_signups(self.ctx, run, picked) else "closed")
         if self.simple:
-            parts = [f"**{run['name']}** | Editing **{day_label(self.day)}** (closes "
-                     f"{discord.utils.format_dt(cutoff_of(picked), 'R')})",
+            parts = [f"**{run['name']}** | Editing **{day_label(self.day)}** ({closes})",
                      f"Tick every slot you can make. Looking for groups of {run['party_size']}.",
                      f"Ticked: {len(keys)} slots | Cutoffs: " + " | ".join(day_lines)]
         else:
             parts = [] if split_roles(player["roles"] if player else "") else [NO_ROLES_WARNING]
             parts += [
-                f"**{run['name']}** | Editing **{day_label(self.day)}** (closes {discord.utils.format_dt(cutoff_of(picked), 'R')})",
+                f"**{run['name']}** | Editing **{day_label(self.day)}** ({closes})",
                 f"Prog: **{checkpoint_label(self.checkpoints, prog)}** | {self._character_line()}",
                 f"Ticked: {len(keys)} slots | Cutoffs: " + " | ".join(day_lines)
             ]
-        parts += double_booking_lines(db.double_bookings(self.run_id, self.user_id))
+        parts += double_booking_lines(db.double_bookings(self.run_id, self.user_id, self.ctx.now()))
         parts += tick_lines(self.ctx, run, keys, limit=18) or ["• none"]
         return clip_message("\n".join(parts), limit)
 
@@ -181,6 +185,8 @@ class AvailabilityView(discord.ui.View):
         if not ok:
             await interaction.response.edit_message(content=why, view=None)
             self.stop()
+        else:
+            freeze_closed_days(self.ctx)
         return ok
 
     async def guard_day(self, interaction):
@@ -229,7 +235,8 @@ class ProgSelect(discord.ui.Select):
     async def callback(self, interaction):
         v = self.view
         if await v.guard(interaction):
-            v.ctx.db.upsert_player(v.user_id, v.display_name, prog_index=int(self.values[0]), now=v.ctx.now())
+            v.ctx.db.upsert_player(v.user_id, v.display_name, prog_index=int(self.values[0]),
+                                   fight_id=v.fight_id, now=v.ctx.now())
             await v.refresh_after_edit(interaction)
 
 
@@ -271,7 +278,9 @@ class SlotSelect(discord.ui.Select):
         v = self.view
         if await v.guard_day(interaction):
             v.ctx.db.upsert_player(v.user_id, v.display_name, now=v.ctx.now())
-            v.ctx.db.set_day_availability(v.run_id, v.user_id, v.day, self.values)
+            hidden = {s["slot_key"] for s in [s for s in v.slots if s["slot_key"][:10] == v.day][25:]}
+            kept = [k for k in v.ctx.db.ticked_keys(v.run_id, v.user_id) if k in hidden]   # past the menu's 25: kept
+            v.ctx.db.set_day_availability(v.run_id, v.user_id, v.day, list(self.values) + kept)
             await v.refresh(interaction)
 
 
@@ -324,7 +333,7 @@ class RolesPage(discord.ui.View):
     def __init__(self, owner):
         super().__init__(timeout=owner.timeout)
         self.owner = owner
-        player = owner.ctx.db.get_player(owner.user_id)
+        player = owner.ctx.db.get_player(owner.user_id, owner.fight_id)
         have = set(split_roles(player["roles"])) if player else set()
         self.role_buttons = [RoleToggle(r, r in have, row=0 if i < 4 else 1) for i, r in enumerate(ROLES)]
         for b in self.role_buttons:
@@ -342,7 +351,7 @@ class RolesPage(discord.ui.View):
         v = self.owner
         if not await v.guard(interaction):
             return
-        player = v.ctx.db.get_player(v.user_id)
+        player = v.ctx.db.get_player(v.user_id, v.fight_id)
         have = set(split_roles(player["roles"])) if player else set()
         if role in have and len(have) == 1:
             return await interaction.response.edit_message(content=self.text("⚠ Keep at least one role on."), view=self)
@@ -360,10 +369,24 @@ class LimitsButton(discord.ui.Button):
     async def callback(self, interaction):
         v = self.view
         if await v.guard(interaction):
-            player = v.ctx.db.get_player(v.user_id)
+            player = v.ctx.db.get_player(v.user_id, v.fight_id)
             if not player or player["prog_index"] is None:
                 return await v.refresh(interaction, extra="\n⚠ Pick prog first.")
             await interaction.response.send_modal(LimitsModal(v))
+
+
+class TimezoneButton(discord.ui.Button):
+    """Change the timezone right where the slots are picked; the signup is redrawn in the new times."""
+
+    def __init__(self):
+        super().__init__(label="🕒 Timezone", style=discord.ButtonStyle.secondary, row=4)
+
+    async def callback(self, interaction):
+        from .panel import TimezoneView, timezone_text
+        v = self.view
+        await interaction.response.send_message(timezone_text(v.ctx, interaction), ephemeral=True,
+                                                view=TimezoneView(v.ctx, interaction.user.id, interaction.guild_id,
+                                                                  owner=v))
 
 
 class DoneButton(discord.ui.Button):
@@ -373,7 +396,7 @@ class DoneButton(discord.ui.Button):
     async def callback(self, interaction):
         v = self.view
         v.stop()
-        player = v.ctx.db.get_player(v.user_id)
+        player = v.ctx.db.get_player(v.user_id, v.fight_id)
         blocking, other = [], []
         if not v.ctx.db.ticked_keys(v.run_id, v.user_id):
             blocking.append("no time slots selected")
@@ -403,7 +426,7 @@ class LimitsModal(discord.ui.Modal):
         self.owner = view
         db = view.ctx.db
         lim = db.get_limits(view.run_id, view.user_id, view.ctx.cfg)
-        prog = db.get_player(view.user_id)["prog_index"]
+        prog = db.get_player(view.user_id, view.fight_id)["prog_index"]
 
         self.per_day = discord.ui.TextInput(
             label="Max parties per day",
@@ -467,7 +490,7 @@ class LimitsModal(discord.ui.Modal):
             )
             return
 
-        player = v.ctx.db.get_player(v.user_id)
+        player = v.ctx.db.get_player(v.user_id, v.fight_id)
         prog = player["prog_index"] if player else None
 
         if prog is None:

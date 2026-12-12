@@ -83,9 +83,13 @@ class ReviewView(discord.ui.View):
         run = self.ctx.db.run(self.rows[0]["run_id"]) if self.rows else None
         return run["fight_id"] if run else None
 
+    def guild_id(self):
+        run = self.ctx.db.run(self.rows[0]["run_id"]) if self.rows else None
+        return run["guild_id"] if run else None
+
     def flagged(self):
         fid = self.fight_id()
-        return fid is not None and str(self.target) in self.ctx.db.support_needs(fid)
+        return fid is not None and str(self.target) in self.ctx.db.support_needs(fid, self.guild_id())
 
     def text(self):
         who = f" about {_name(self.ctx, self.target)}" if self.target else ""
@@ -144,5 +148,5 @@ class FlagSupportButton(discord.ui.Button):
 
     async def callback(self, interaction):
         v = self.view
-        v.ctx.db.set_support_need(v.fight_id(), v.target, 1, False, interaction.user.id, v.ctx.now())
+        v.ctx.db.set_support_need(v.fight_id(), v.guild_id(), v.target, 1, False, interaction.user.id, v.ctx.now())
         await v.redraw(interaction)

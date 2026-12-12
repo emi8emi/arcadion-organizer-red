@@ -16,20 +16,26 @@ UP_TO = lambda n: list(range(n + 1))                                  # noqa: E7
 
 
 class Logs:
-    """FFLogs stand-in: lists each character's reports (one report, one pull per entry of `pulls`), optionally failing."""
+    """FFLogs stand-in: lists each character's reports (one report, one pull per entry of `pulls`), optionally failing.
+    `asked` records whose reports were listed; names in `unknown` are characters FFLogs doesn't know."""
     def __init__(self, now, ctx=None):
         self.fail, self.calls, self.now, self.ctx = False, 0, now, ctx
+        self.asked, self.unknown = [], set()
 
     async def query(self, q, v):
         self.calls += 1
         if self.fail:
-            raise FFLogsError("down")
+            raise self.fail if isinstance(self.fail, Exception) else FFLogsError("down")
         name = v.get("name") or self.ctx.db.conn.execute("SELECT name FROM characters WHERE fflogs_id = ?",
                                                          (v["id"],)).fetchone()["name"]
+        self.asked.append(name)
+        if name in self.unknown:
+            return {"characterData": {"character": None}}
         fights = [{"id": i, "encounterID": 1074, "kill": False, "lastPhase": 1, "fightPercentage": 90.0 - i}
                   for i, _ in enumerate(self.table.get(name, []))]
         return {"characterData": {"character": {"recentReports": {"data": [
-            {"code": "REP", "startTime": ms(self.now - timedelta(hours=1)), "fights": fights}]}}}}
+            {"code": "REP", "startTime": ms(self.now - timedelta(hours=1)), "endTime": ms(self.now),
+             "fights": fights}]}}}}
 
     async def identity(self, **kw):
         return None
@@ -118,13 +124,13 @@ def test_registration_runs_the_scan(ctx, scans, clock):
     synced(ctx)
     ctx.fflogs = Logs(NOW, ctx)
     add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
-    ctx.db.upsert_player(7, "Ann", prog_index=15, now=NOW)
+    ctx.db.upsert_player(7, "Ann", prog_index=15, fight_id=1, now=NOW)
     char = char_named(ctx, "Ann Tank")
     assert prog_queue.enqueue_registration(ctx, char) is not None
     assert prog_queue.enqueue_registration(ctx, char) is None            # already waiting
     assert run_async(prog_queue.run_jobs(ctx)) == 1
     assert scans == [("Ann Tank", True, False)]
-    assert ctx.db.get_player(7)["prog_index"] == 15
+    assert ctx.db.get_player(7, 1)["prog_index"] == 15
     assert ctx.db.prog_job_counts() == {"done": 1}
 
 
@@ -139,7 +145,7 @@ def test_registrations_are_spread_out_and_a_failing_fflogs_delays_the_job(ctx, s
     ctx.fflogs.fail = True
     assert run_async(prog_queue.run_jobs(ctx)) == 0                      # FFLogs fails: stop, keep the job
     [job, _] = ctx.db.conn.execute("SELECT * FROM prog_jobs WHERE status = 'queued' ORDER BY id").fetchall()
-    assert job["attempts"] == 1 and "down" in job["last_error"] and parse_iso(job["due_utc"]) > NOW
+    assert job["errors"] == 1 and "down" in job["last_error"] and parse_iso(job["due_utc"]) > NOW
     ctx.fflogs.fail = False
     clock["now"] = NOW + timedelta(minutes=11)
     ctx.now = lambda: clock["now"]
@@ -231,11 +237,11 @@ def test_a_party_that_ended_is_looked_up_after_the_delay_and_its_furthest_checkp
     pulls["Char 8"] = [(inside, UP_TO(7)), (before, UP_TO(12))]          # one optimist: a single member cannot set it
     pulls["Char 7"] = [(before, UP_TO(15))]                              # only old logs: not counted for this party
     end(ctx, pa)
-    assert prog_queue.enqueue_party_end(ctx, pa) == 8
+    assert prog_queue.enqueue_party_end(ctx, pa) == 1                    # one search for the party
     assert run_async(prog_queue.run_jobs(ctx)) == 0                      # the delay has not passed
     clock["now"] = clock["now"] + timedelta(minutes=16)
     ctx.now = lambda: clock["now"]
-    assert run_async(prog_queue.run_jobs(ctx)) == 8
+    assert run_async(prog_queue.run_jobs(ctx)) == 1
     row = ctx.db.party_fflogs(pa)
     assert (row["status"], row["reached_idx"], row["members_checked"], row["members_total"]) == ("checked", 5, 7, 8)
     for i in (1, 7):
@@ -272,10 +278,10 @@ def test_no_logs_are_retried_twice_and_then_recorded_as_missing(ctx, make_run, c
         ctx.now = lambda: clock["now"]
         run_async(prog_queue.run_jobs(ctx))
         if minutes != 721:
-            assert ctx.db.party_fflogs(pa) is None and len(ctx.db.queued_prog_jobs_of_party(pa)) == 8
+            assert ctx.db.party_fflogs(pa) is None and len(ctx.db.queued_prog_jobs_of_party(pa)) == 1
     row = ctx.db.party_fflogs(pa)
     assert row["status"] == "no_logs" and row["reached_idx"] is None
-    assert ctx.db.prog_job_counts() == {"no_logs": 8}
+    assert ctx.db.prog_job_counts() == {"no_logs": 1}
 
 
 def test_a_party_without_verified_characters_is_closed_straight_away(ctx, make_run, clock):
@@ -347,9 +353,9 @@ def test_feedback_prog_warns_while_a_check_is_queued(ctx, scans, clock):
     ctx.fflogs = Logs(NOW, ctx)
     add_char(ctx, uid=1, name="Bo Heal", fflogs_id=901)
     add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
-    ctx.db.upsert_player(7, "Ann", prog_index=3, now=NOW)
+    ctx.db.upsert_player(7, "Ann", prog_index=3, fight_id=1, now=NOW)
     fight = ctx.db.fights()[0]
-    text = lambda: "\n".join(report_lines(ctx, 7, fight))                          # noqa: E731
+    text = lambda: "\n".join(report_lines(ctx, 7, fight, 100))                          # noqa: E731
     assert "queued" not in text()
     prog_queue.enqueue_registration(ctx, char_named(ctx, "Bo Heal"))
     prog_queue.enqueue_registration(ctx, char_named(ctx, "Ann Tank"))
@@ -367,7 +373,7 @@ def test_feedback_prog_warns_while_a_check_is_queued(ctx, scans, clock):
     assert "(party that ended" in text()
 
 
-def test_a_late_real_end_searches_every_member_again_up_to_it(ctx, make_run, clock, pulls):
+def test_a_late_real_end_searches_the_party_again_up_to_it(ctx, make_run, clock, pulls):
     run, pa, _ = setup_party(ctx, make_run, clock)
     inside = ms(parse_iso(ctx.db.party(pa)["start_utc"]) + timedelta(minutes=20))
     for i in range(1, 9):
@@ -376,17 +382,15 @@ def test_a_late_real_end_searches_every_member_again_up_to_it(ctx, make_run, clo
     prog_queue.enqueue_party_end(ctx, pa)
     clock["now"] = clock["now"] + timedelta(minutes=16)
     ctx.now = lambda: clock["now"]
-    run_async(prog_queue.run_jobs(ctx))                                  # every lookup ran with the old window
+    run_async(prog_queue.run_jobs(ctx))                                  # the search ran with the old window
     assert ctx.db.conn.execute("SELECT COUNT(*) FROM prog_jobs WHERE status = 'queued'").fetchone()[0] == 0
-    ctx.db.conn.execute("UPDATE prog_jobs SET status = 'queued' WHERE id = (SELECT MIN(id) FROM prog_jobs)")
-    ctx.db.conn.commit()                                                 # ...except one, still waiting for a retry
     ctx.db.set_party_finished(pa, clock["now"], 150)
-    prog_queue.party_finished(ctx, pa)
-    queued = ctx.db.conn.execute("SELECT character_id, window_end_utc FROM prog_jobs WHERE status = 'queued' "
-                                 "AND party_id = ?", (pa,)).fetchall()
+    assert prog_queue.party_finished(ctx, pa) == 1                       # searched again...
+    assert prog_queue.party_finished(ctx, pa) == 0                       # ...once
+    queued = ctx.db.conn.execute("SELECT window_end_utc FROM prog_jobs WHERE status = 'queued' AND party_id = ?",
+                                 (pa,)).fetchall()
     want = iso(clock["now"] + timedelta(minutes=ctx.cfg.get("prog_window_margin_minutes", 30)))
-    assert len(queued) == 8 and {r["window_end_utc"] for r in queued} == {want}
-    assert len({r["character_id"] for r in queued}) == 8                # one per member, none twice
+    assert [r["window_end_utc"] for r in queued] == [want]
 
 
 def ran_once(ctx, clock, pulls, pa, reached):
@@ -406,7 +410,7 @@ def later(ctx, clock, minutes):
     ctx.now = lambda: clock["now"]
 
 
-def test_the_search_after_a_real_end_finishes_even_when_its_lookups_run_in_different_minutes(ctx, make_run, clock, pulls):
+def test_the_search_after_a_real_end_finds_what_they_played_after_the_automatic_end(ctx, make_run, clock, pulls):
     run, pa, _ = setup_party(ctx, make_run, clock)
     ran_once(ctx, clock, pulls, pa, 3)
     late = ms(clock["now"] - timedelta(minutes=5))                    # they kept going after the automatic end
@@ -415,12 +419,36 @@ def test_the_search_after_a_real_end_finishes_even_when_its_lookups_run_in_diffe
     ctx.db.set_party_finished(pa, clock["now"], 150)
     prog_queue.party_finished(ctx, pa)
     later(ctx, clock, 16)
-    jobs = ctx.db.due_prog_jobs("party_end", ctx.now(), 8)
-    assert len(jobs) == 8
-    run_async(prog_queue.run_job(ctx, jobs[0]))                       # one minute runs only the first lookup
-    assert len(ctx.db.queued_prog_jobs_of_party(pa)) == 7             # the others are not given up on
+    assert len(ctx.db.due_prog_jobs("party_end", ctx.now(), 8)) == 1
     run_async(prog_queue.run_jobs(ctx))
     assert ctx.db.party_fflogs(pa)["reached_idx"] == 6
+
+
+def test_a_waiting_search_survives_its_lead_character_being_unlinked(ctx, make_run, clock, pulls):
+    """The search waits under one member's character; unlinking it must not drop the party's whole search."""
+    from bot import characters as ch
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(inside(ctx, pa), UP_TO(5))]
+    end(ctx, pa)
+    assert prog_queue.enqueue_party_end(ctx, pa) == 1
+    lead = ctx.db.character(ctx.db.prog_job(ctx.db.queued_prog_jobs_of_party(pa)[0]["id"])["character_id"])
+    assert ch.delete_character(ctx.db, lead["discord_id"], lead["id"], ctx.now())
+    assert len(ctx.db.queued_prog_jobs_of_party(pa)) == 1
+    due(ctx, clock, 16)
+    assert ctx.db.party_fflogs(pa)["status"] == "checked"
+
+
+def test_a_rate_limited_search_waits_without_counting_towards_giving_up(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    limited = FFLogsError("HTTP 429 from FFLogs (rate limited)")
+    limited.rate_limited = True
+    ctx.fflogs.fail = limited
+    due(ctx, clock, 16)
+    job = ctx.db.prog_job(ctx.db.queued_prog_jobs_of_party(pa)[0]["id"])
+    assert job["errors"] == 0 and parse_iso(job["due_utc"]) > clock["now"] and "429" in job["last_error"]
 
 
 def test_a_lookup_given_up_on_is_not_run(ctx, make_run, clock, pulls):
@@ -780,6 +808,25 @@ def test_signed_up_players_are_rechecked_at_start_and_when_the_prog_points_chang
     assert prog_queue.watch_prog_points(ctx) == []
 
 
+def test_an_edited_prog_point_file_is_synced_without_a_restart(ctx, clock, tmp_path):
+    """Seating and scoring use the file's numbers: the stored checkpoints follow an edit within a minute."""
+    import json, shutil
+    shutil.copy(REAL_POINTS_DIR / "UWU.json", tmp_path / "UWU.json")
+    ctx.cfg["prog_points_dir"] = str(tmp_path)
+    progscore.sync_fights(ctx.db, tmp_path)
+    fight = next(f for f in ctx.db.fights() if (f["short_name"] or "") == "UWU")
+    prog_queue.watch_prog_points(ctx)                                             # first pass: remembers the files
+    raw = json.loads((tmp_path / "UWU.json").read_text())
+    raw["points"].insert(1, {**raw["points"][1], "name": "A new point"})
+    for i, p in enumerate(raw["points"]):                                         # the editor renumbers
+        if "idx" in p:
+            p["idx"] = i
+    (tmp_path / "UWU.json").write_text(json.dumps(raw))
+    prog_queue.watch_prog_points(ctx)
+    assert progscore.checkpoints_match(ctx.db, fight["id"], progscore.load_doc(ctx.cfg, fight))
+    assert "A new point" in [c["name"] for c in ctx.db.checkpoints(fight["id"])]
+
+
 def test_rechecks_are_logged_and_debug_recheck_explains_each_character(ctx, scans, clock, make_run, caplog):
     import logging
     from bot import handlers
@@ -855,3 +902,129 @@ def test_a_failing_recheck_never_blocks_the_feedback_prog_report(ctx, make_run, 
     it = organizer()
     run_async(handlers.prog_check(ctx, it, type("M", (), {"id": 7})(), None))
     assert "Selected:" in it.text
+
+
+# ---------------------------------------------------------------- the party search (one search per party)
+
+def due(ctx, clock, minutes=16):
+    clock["now"] = clock["now"] + timedelta(minutes=minutes)
+    ctx.now = lambda: clock["now"]
+    return run_async(prog_queue.run_jobs(ctx))
+
+
+def inside(ctx, pid, minutes=20):
+    return ms(parse_iso(ctx.db.party(pid)["start_utc"]) + timedelta(minutes=minutes))
+
+
+def test_one_member_finds_the_report_and_everyone_is_scored_from_it(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(inside(ctx, pa), UP_TO(5))]
+    end(ctx, pa)
+    assert prog_queue.enqueue_party_end(ctx, pa) == 1                    # one search for the party
+    assert due(ctx, clock) == 1
+    assert len(ctx.fflogs.asked) == 1                                    # one report list, not eight
+    row = ctx.db.party_fflogs(pa)
+    assert (row["status"], row["reached_idx"], row["members_checked"]) == ("checked", 5, 8)
+
+
+def test_the_member_found_most_often_is_tried_first(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(inside(ctx, pa), UP_TO(5))]
+    for _ in range(3):
+        ctx.db.count_fflogs_find(char_named(ctx, "Char 1")["lodestone_id"], False, NOW)
+        ctx.db.count_fflogs_find(char_named(ctx, "Char 6")["lodestone_id"], True, NOW)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    due(ctx, clock)
+    assert ctx.fflogs.asked == ["Char 6"]
+
+
+def test_a_member_fflogs_does_not_know_is_passed_over_not_retried(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(2, 9):
+        pulls[f"Char {i}"] = [(inside(ctx, pa), UP_TO(5))]
+    ctx.db.count_fflogs_find(char_named(ctx, "Char 1")["lodestone_id"], True, NOW)     # tried first
+    ctx.fflogs.unknown = {"Char 1"}
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    due(ctx, clock)
+    assert ctx.fflogs.asked[:2] == ["Char 1", "Char 2"]
+    assert ctx.db.party_fflogs(pa)["status"] == "checked"
+    stats = ctx.db.fflogs_find_stats([char_named(ctx, "Char 1")["lodestone_id"]])
+    assert stats[char_named(ctx, "Char 1")["lodestone_id"]] == (2, 1)    # (tried, found)
+
+
+def add_alt(ctx, uid, name, fflogs_id):
+    with ctx.db.conn:
+        ctx.db.conn.execute("INSERT INTO characters (discord_id, lodestone_id, name, world, fflogs_id, verified_utc) "
+                            "VALUES (?, ?, ?, 'Gilgamesh', ?, ?)", (str(uid), f"L{fflogs_id}", name, fflogs_id, iso(NOW)))
+
+
+def test_alts_are_tried_when_nobody_brought_has_logs(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_alt(ctx, 3, "Alt Three", 3003)
+    pulls["Alt Three"] = [(inside(ctx, pa), UP_TO(6))]
+    pulls["Char 5"] = [(inside(ctx, pa), UP_TO(6))]                     # in the alt's report, under their own name
+    ctx.fflogs.unknown = {f"Char {i}" for i in range(1, 9)}             # nobody's own character turns anything up
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    due(ctx, clock)
+    assert "Alt Three" in ctx.fflogs.asked
+    row = ctx.db.party_fflogs(pa)
+    assert row["status"] == "checked" and row["reached_idx"] == 6
+
+
+def test_alts_are_not_tried_when_the_budget_is_needed_for_waiting_parties(ctx, make_run, clock, pulls):
+    run, pa, pb = setup_party(ctx, make_run, clock)
+    ctx.fflogs = Budget(clock["now"], ctx, spent=3200)                   # of 3600: 40 left, two parties need 60
+    for i in range(9, 17):
+        add_char(ctx, uid=i, name=f"Char {i}", fflogs_id=1000 + i)      # the other party has a search waiting too
+    add_alt(ctx, 3, "Alt Three", 3003)
+    pulls["Alt Three"] = [(inside(ctx, pa), UP_TO(6))]
+    end(ctx, pa)
+    end(ctx, pb)
+    prog_queue.enqueue_party_end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pb)
+    due(ctx, clock)
+    assert "Alt Three" not in ctx.fflogs.asked
+
+
+def test_nothing_found_waits_for_uploads_then_is_marked_not_found(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    for minutes in (16, 121, 721):
+        due(ctx, clock, minutes)
+    assert ctx.db.party_fflogs(pa)["status"] == "no_logs"
+    assert ctx.db.queued_prog_jobs_of_party(pa) == []
+
+
+def test_fflogs_trouble_is_retried_with_growing_waits_and_then_given_up(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ctx.cfg["prog_job_max_errors"] = 3
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    ctx.fflogs.fail = True
+    for minutes in (16, 11, 21, 31):
+        due(ctx, clock, minutes)
+    assert ctx.db.queued_prog_jobs_of_party(pa) == []
+    assert ctx.db.party_fflogs(pa)["status"] == "no_logs"
+
+
+def test_a_party_that_fails_to_finalize_does_not_stop_the_tick(ctx, make_run, clock, pulls, monkeypatch):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    start = parse_iso(ctx.db.party(pa)["start_utc"])
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(ms(start + timedelta(minutes=20)), UP_TO(5))]
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    job = ctx.db.conn.execute("SELECT * FROM prog_jobs WHERE party_id = ?", (pa,)).fetchone()
+
+    def broken(ctx_, party_id):
+        raise RuntimeError("run deleted meanwhile")
+    monkeypatch.setattr(prog_queue, "finalize_party", broken)
+    clock["now"] = clock["now"] + timedelta(minutes=16)
+    ctx.now = lambda: clock["now"]
+    assert run_async(prog_queue.run_job(ctx, job)) is True                 # the tick goes on to the next job

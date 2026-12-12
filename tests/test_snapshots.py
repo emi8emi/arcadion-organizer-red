@@ -11,7 +11,7 @@ from bot import handlers
 from bot.services import snapshot_note
 from bot.snapshots import LATE_WARNING, ensure_snapshot, take_due_snapshots
 from bot.solver_io import build_signups, fingerprint, import_draft
-from conftest import FakeAttachment, S2, confirm, add_party_players, at, draft_for_day, organizer, player, run_async
+from conftest import shown, FakeAttachment, S2, confirm, add_party_players, at, draft_for_day, organizer, player, run_async
 
 UTC = timezone.utc
 D2, D3 = "2026-11-02", "2026-11-03"
@@ -55,7 +55,7 @@ def test_the_loop_function_takes_the_snapshot_at_the_cutoff_and_is_idempotent(ct
 
 def test_the_snapshot_holds_name_roles_prog_and_effective_limits(ctx, make_run, clock):
     run, _ = world(ctx, make_run, clock)
-    ctx.db.upsert_player(9, "Defaulty", roles=["melee"], prog_index=4, now=clock["now"])
+    ctx.db.upsert_player(9, "Defaulty", roles=["melee"], prog_index=4, fight_id=1, now=clock["now"])
     ctx.db.set_day_availability(run["id"], 9, D2, [S2])                  # never set limits: defaults are stored
     take_due_snapshots(ctx.db, clock["now"], ctx.cfg)
     row = ctx.db.snapshot_rows(run["id"], D2)["9"]
@@ -75,7 +75,7 @@ def test_a_day_nobody_signed_up_for_still_gets_the_marker(ctx, make_run, clock):
 def test_a_snapshot_is_never_overwritten(ctx, make_run, clock):
     run, _ = world(ctx, make_run, clock)
     take_due_snapshots(ctx.db, clock["now"], ctx.cfg)
-    ctx.db.upsert_player(1, "Renamed", prog_index=9)
+    ctx.db.upsert_player(1, "Renamed", prog_index=9, fight_id=1)
     assert ctx.db.take_snapshot(run["id"], D2, ctx.cfg, clock["now"] + timedelta(hours=1)) is False
     assert ctx.db.snapshot_rows(run["id"], D2)["1"]["prog_index"] == 0
 
@@ -130,7 +130,7 @@ def test_extend_clears_the_snapshot_and_a_new_one_is_taken_at_the_new_cutoff(ctx
     it = do(ctx, handlers.run_extend, organizer(), D2, "2026-11-02 07:00")
     assert "dropped" in it.text
     assert ctx.db.run_day(run["id"], D2)["snapshot_utc"] is None and ctx.db.snapshot_rows(run["id"], D2) == {}
-    ctx.db.upsert_player(1, "Player 1", prog_index=6)                     # day is open again: live data
+    ctx.db.upsert_player(1, "Player 1", prog_index=6, fight_id=1)                     # day is open again: live data
     assert sig(ctx, run, D2)[1] != before
     at(clock, "2026-11-02T12:30")                                         # new cutoff 12:00Z passed
     assert take_due_snapshots(ctx.db, clock["now"], ctx.cfg)[0][:2] == (run["id"], D2)
@@ -145,7 +145,7 @@ def test_edits_after_the_cutoff_change_neither_that_days_export_nor_its_fingerpr
     mon_data, mon_fp = sig(ctx, run, D2)
     _, tue_fp = sig(ctx, run, D3)
     mon = {p["id"]: p for p in mon_data["players"]}
-    ctx.db.upsert_player(1, "Renamed Tank", roles=["regen"], prog_index=11, now=clock["now"])     # name, roles, prog
+    ctx.db.upsert_player(1, "Renamed Tank", roles=["regen"], prog_index=11, fight_id=1, now=clock["now"])     # name, roles, prog
     ctx.db.set_limits(run["id"], 3, ctx.cfg, max_per_day=1, max_per_run=1, drop_checkpoints=2)     # limits
     assert sig(ctx, run, D2) == (mon_data, mon_fp)
     tue = {p["id"]: p for p in sig(ctx, run, D3)[0]["players"]}
@@ -160,7 +160,7 @@ def test_a_draft_built_from_the_export_still_imports_after_profile_edits(ctx, ma
     run, ids = world(ctx, make_run, clock)
     take_due_snapshots(ctx.db, clock["now"], ctx.cfg)
     draft = draft_for_day(ctx, run, D2, S2, ids)
-    ctx.db.upsert_player(1, "Renamed Tank", roles=["regen"], prog_index=11, now=clock["now"])
+    ctx.db.upsert_player(1, "Renamed Tank", roles=["regen"], prog_index=11, fight_id=1, now=clock["now"])
     ctx.db.upsert_player(5, "Player 5", roles=["main_tank"])
     ctx.db.set_limits(run["id"], 2, ctx.cfg, max_per_day=1, max_per_run=1)
     summary = import_draft(ctx.db, run, draft, ctx.cfg, D2)
@@ -175,7 +175,7 @@ def test_a_helper_grant_after_the_cutoff_still_makes_the_export_stale(ctx, make_
     run, ids = world(ctx, make_run, clock)
     take_due_snapshots(ctx.db, clock["now"], ctx.cfg)
     draft = draft_for_day(ctx, run, D2, S2, ids)
-    ctx.db.grant_helper(1, 3, 1, clock["now"])
+    ctx.db.grant_helper(1, 100, 3, 1, clock["now"])
     assert {p["id"]: p["helper"] for p in sig(ctx, run, D2)[0]["players"]}["3"] is True
     try:
         import_draft(ctx.db, run, draft, ctx.cfg, D2)
@@ -197,7 +197,7 @@ def test_per_run_cap_is_the_snapshots_minus_parties_on_earlier_days(ctx, make_ru
 
 def test_a_forced_export_of_an_open_day_uses_live_data(ctx, make_run, clock):
     run, _ = world(ctx, make_run, clock)
-    ctx.db.upsert_player(1, "Live Name", prog_index=7)
+    ctx.db.upsert_player(1, "Live Name", prog_index=7, fight_id=1)
     it = do(ctx, handlers.draft_export, organizer(), None, D3, True)
     assert "still open" in it.text and ctx.db.run_day(run["id"], D3)["snapshot_utc"] is None
     assert {p["id"]: p["prog"] for p in sig(ctx, run, D3)[0]["players"]}["1"] == 7
@@ -206,7 +206,7 @@ def test_a_forced_export_of_an_open_day_uses_live_data(ctx, make_run, clock):
 def test_the_whole_run_export_stays_live(ctx, make_run, clock):
     run, _ = world(ctx, make_run, clock)
     take_due_snapshots(ctx.db, clock["now"], ctx.cfg)
-    ctx.db.upsert_player(1, "Player 1", prog_index=7)
+    ctx.db.upsert_player(1, "Player 1", prog_index=7, fight_id=1)
     assert {p["id"]: p["prog"] for p in build_signups(ctx.db, run, ctx.cfg)[0]["players"]}["1"] == 7
 
 
@@ -235,7 +235,7 @@ def test_menu_note_after_an_edit_names_the_frozen_days_and_the_first_open_day(ct
 
 def test_menu_shows_no_note_when_no_signed_up_day_is_frozen(ctx, make_run, clock):
     run, _ = world(ctx, make_run, clock)
-    ctx.db.upsert_player(40, "New", roles=["melee"], prog_index=1)
+    ctx.db.upsert_player(40, "New", roles=["melee"], prog_index=1, fight_id=1)
     ctx.db.set_day_availability(run["id"], 40, D3, [S3_])                  # only the open day
     take_due_snapshots(ctx.db, clock["now"], ctx.cfg)
     assert snapshot_note(ctx, run, 40) == "" and snapshot_note(ctx, run, 999) == ""
@@ -252,8 +252,8 @@ def test_limits_command_shows_the_note_too(ctx, make_run, clock):
 def test_myschedule_shows_the_prog_locked_in_for_each_closed_day(ctx, make_run, clock):
     run, _ = world(ctx, make_run, clock)
     take_due_snapshots(ctx.db, clock["now"], ctx.cfg)
-    ctx.db.upsert_player(1, "Player 1", prog_index=11)
-    text = do(ctx, handlers.myschedule, player(1)).text
+    ctx.db.upsert_player(1, "Player 1", prog_index=11, fight_id=1)
+    text = shown(do(ctx, handlers.myschedule, player(1)))
     assert "Prog locked in at each closed day's cutoff:" in text
     assert "• Mon 02 Nov: 0: P1 Fresh" in text and "Tue 03 Nov: " not in text
     assert "Prog: 11:" in text                                              # the live profile line is still there
@@ -263,7 +263,7 @@ def test_note_and_menu_strings_stay_within_discords_limits(ctx, make_run, clock)
     from datetime import date
     run = make_run("Long", start=date(2026, 11, 1), end=date(2026, 11, 14), per_day=True)
     keys = [s["slot_key"] for s in ctx.db.run_slots(run["id"])]
-    ctx.db.upsert_player(5, "Ann", roles=["main_tank"], prog_index=18)
+    ctx.db.upsert_player(5, "Ann", roles=["main_tank"], prog_index=18, fight_id=1)
     for day in sorted({k[:10] for k in keys}):
         ctx.db.set_day_availability(run["id"], 5, day, [k for k in keys if k[:10] == day])
     at(clock, "2026-11-10T12:00")
@@ -285,8 +285,8 @@ def test_note_and_menu_strings_stay_within_discords_limits(ctx, make_run, clock)
                 await child.callback(done)
         assert len(done.response.edits[-1]["content"]) <= 2000
     run_async(scenario())
-    text = do(ctx, handlers.myschedule, player(5)).text
-    assert len(text) <= 2000
+    it = do(ctx, handlers.myschedule, player(5))
+    assert all(len(e) <= 6000 for m in it.response.sent for e in m.get("embeds") or [])
 
 
 # ---------------------------------------------------------------- the real solver
@@ -309,6 +309,19 @@ def test_real_solver_round_trip_survives_a_profile_edit_after_the_cutoff(ctx, ma
     done = subprocess.run([sys.executable, str(SOLVER_DIR / "solve.py"), str(signups), "-o", str(out),
                            "--config", str(cfg_path)], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
-    ctx.db.upsert_player(1, "Renamed", roles=["melee"], prog_index=12)         # edited while the solver ran
+    ctx.db.upsert_player(1, "Renamed", roles=["melee"], prog_index=12, fight_id=1)         # edited while the solver ran
     summary = import_draft(ctx.db, run, json.loads(out.read_text()), ctx.cfg, D2)
     assert summary["parties"] == 1 and summary["seated"] == 8
+
+
+def test_an_edit_in_the_minute_after_a_cutoff_does_not_land_in_that_days_snapshot(ctx, make_run, clock):
+    """Prog stays editable while Tuesday is open; Monday's snapshot is still keeping the prog Monday closed with."""
+    from bot.views import AvailabilityView
+    run, ids = world(ctx, make_run, clock)
+    p1 = ids[0]
+    before = ctx.db.get_player(p1, 1)["prog_index"]
+    view = AvailabilityView(ctx, run, p1, "P1")
+    view.prog_select._values = [str(before + 3)]
+    run_async(view.prog_select.callback(player(p1)))
+    assert ctx.db.get_player(p1, 1)["prog_index"] == before + 3
+    assert ctx.db.snapshot_rows(run["id"], D2)[str(p1)]["prog_index"] == before

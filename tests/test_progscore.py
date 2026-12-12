@@ -87,14 +87,14 @@ def test_remap_matches_by_phase_and_name_then_by_phase_position():
 def test_startup_sync_moves_stored_numbers_instead_of_clearing_them(ctx):
     doc = doc_of(ctx)
     assert not progscore.checkpoints_match(ctx.db, 1, doc)            # the test DB has the small 19-point file
-    ctx.db.upsert_player(5, "P5", prog_index=18, now=NOW)             # legacy "P4 Enrage"
-    ctx.db.upsert_player(6, "P6", prog_index=11, now=NOW)             # legacy "P3 Gaols cleanup"
+    ctx.db.upsert_player(5, "P5", prog_index=18, fight_id=1, now=NOW)             # legacy "P4 Enrage"
+    ctx.db.upsert_player(6, "P6", prog_index=11, fight_id=1, now=NOW)             # legacy "P3 Gaols cleanup"
     ctx.db.upsert_player(7, "P7", now=NOW)                            # no prog stays no prog
     assert sync_real_uwu(ctx)["changed"]
     assert progscore.checkpoints_match(ctx.db, 1, doc)
-    assert ctx.db.get_player(5)["prog_index"] == 19                   # Ultima Enrage
-    assert ctx.db.get_player(6)["prog_index"] == 9                    # Titan Gaols
-    assert ctx.db.get_player(7)["prog_index"] is None
+    assert ctx.db.get_player(5, 1)["prog_index"] == 19                   # Ultima Enrage
+    assert ctx.db.get_player(6, 1)["prog_index"] == 9                    # Titan Gaols
+    assert ctx.db.get_player(7, 1)["prog_index"] is None
     assert sync_real_uwu(ctx)["changed"] is False        # second start: nothing
 
 
@@ -109,7 +109,7 @@ def test_sync_moves_party_targets_snapshots_and_scorer_results(ctx, make_run):
     sync_real_uwu(ctx)
     row = ctx.db.conn.execute("SELECT confirmed_idx, latest_idx FROM prog_scores").fetchone()
     assert (row[0], row[1]) == (19, 9)
-    assert {r[0] for r in ctx.db.conn.execute("SELECT prog_index FROM players")} == {19}
+    assert {r[0] for r in ctx.db.conn.execute("SELECT prog_index FROM player_prog")} == {19}
 
 
 def test_a_new_prog_point_file_creates_its_fight(ctx, tmp_path):
@@ -177,17 +177,17 @@ def test_setprog_sets_and_validates(ctx):
     synced(ctx)
     it = organizer()
     run_async(handlers.debug_setprog(ctx, it, member(), 12))
-    assert ctx.db.get_player(7)["prog_index"] == 12 and "#12" in it.text
+    assert ctx.db.get_player(7, 1)["prog_index"] == 12 and "#12" in it.text
     it = organizer()
     run_async(handlers.debug_setprog(ctx, it, member(), 99))
-    assert "from 0 to 20" in it.text and ctx.db.get_player(7)["prog_index"] == 12
+    assert "from 0 to 20" in it.text and ctx.db.get_player(7, 1)["prog_index"] == 12
 
 
 def test_sync_command_reports_what_it_moved(ctx):
-    ctx.db.upsert_player(7, "Ann", prog_index=18, now=NOW)
+    ctx.db.upsert_player(7, "Ann", prog_index=18, fight_id=1, now=NOW)
     it = organizer()
     run_async(handlers.debug_sync_checkpoints(ctx, it))
-    assert "1 stored prog number" in it.text and ctx.db.get_player(7)["prog_index"] == 19
+    assert "1 stored prog number" in it.text and ctx.db.get_player(7, 1)["prog_index"] == 19
     assert len(ctx.db.checkpoints(1)) == 21
     it = organizer()
     run_async(handlers.debug_sync_checkpoints(ctx, it))
@@ -230,7 +230,7 @@ def test_score_sets_reached_prog(ctx, monkeypatch):
     it = organizer()
     run_async(handlers.debug_score(ctx, it, member()))
     assert progscore.get_scores(ctx.db, 1, 1074)["confirmed_idx"] == 9 and "Gaols" in it.text
-    assert ctx.db.get_player(7)["prog_index"] is None                   # what they selected is never touched
+    assert ctx.db.get_player(7, 1)["prog_index"] is None                   # what they selected is never touched
 
 
 def test_debug_score_shows_cleanup_passes(ctx, monkeypatch):
@@ -261,17 +261,17 @@ def test_confirmed_prog_is_kept_and_latest_is_tracked(ctx, monkeypatch):
     row = progscore.get_scores(ctx.db, 1, 1074)
     assert (row["confirmed_idx"], row["latest_idx"]) == (9, 3)
     assert row["confirmed_utc"] and row["latest_utc"]
-    assert ctx.db.get_player(7)["prog_index"] is None and "selected is unchanged: unset" in it.text
+    assert ctx.db.get_player(7, 1)["prog_index"] is None and "selected is unchanged: unset" in it.text
 
 
 def test_scoring_never_changes_the_selected_prog(ctx, monkeypatch):
     synced(ctx)
     ctx.fflogs = FakeLogs()
     add_char(ctx)
-    ctx.db.upsert_player(7, "Ann", prog_index=15, now=NOW)
+    ctx.db.upsert_player(7, "Ann", prog_index=15, fight_id=1, now=NOW)
     stub_scorer(monkeypatch, [UP_TO_TITAN])
     run_async(handlers.debug_score(ctx, organizer(), member()))
-    assert ctx.db.get_player(7)["prog_index"] == 15
+    assert ctx.db.get_player(7, 1)["prog_index"] == 15
 
 
 def test_default_fetch_reads_only_the_last_24_hours(ctx):
@@ -308,11 +308,11 @@ def test_score_with_no_pulls_leaves_prog_alone(ctx, monkeypatch):
     synced(ctx)
     ctx.fflogs = FakeLogs()
     add_char(ctx)
-    ctx.db.upsert_player(7, "Ann", prog_index=4, now=NOW)
+    ctx.db.upsert_player(7, "Ann", prog_index=4, fight_id=1, now=NOW)
     stub_scorer(monkeypatch, [])
     it = organizer()
     run_async(handlers.debug_score(ctx, it, member()))
-    assert ctx.db.get_player(7)["prog_index"] == 4 and "selected is unchanged" in it.text
+    assert ctx.db.get_player(7, 1)["prog_index"] == 4 and "selected is unchanged" in it.text
 
 
 def test_score_reports_fflogs_errors(ctx, monkeypatch):

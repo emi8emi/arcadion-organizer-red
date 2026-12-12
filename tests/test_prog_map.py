@@ -221,15 +221,20 @@ def test_null_report_skipped_zone_null_read(ctx, tmp_path):
     assert ctx.db.progress_of("LANN")[t["TEA"].fight_id]["best_report"] == "R1"
 
 
-def test_incremental_scan_stops_at_last_seen_report(ctx, tmp_path):
-    use_files(ctx, tmp_path, "TEA")
-    ctx.db.save_scan("LANN", 900, 2000.0, NOW)
-    logs = ScriptedLogs(reports=[("R1", 3000, 59), ("R2", 2000, 59), ("R3", 1000, 59)],
-                        fights={"R1": [fpull(1, 1075, 1, 50.0)]}, actors={"R1": ANN})
+def test_incremental_scan_rereads_the_last_day_and_stops_before_it(ctx, tmp_path):
+    """The newest report seen may have been a live log still uploading: it and the day before it are read again
+    (pulls added to it since), older ones are not."""
+    t = use_files(ctx, tmp_path, "TEA")
+    day = 86_400_000
+    ctx.db.save_scan("LANN", 900, 3.0 * day, NOW)
+    logs = ScriptedLogs(reports=[("R1", 5 * day, 59), ("R2", 3 * day, 59), ("R3", 1 * day, 59)],
+                        fights={"R1": [fpull(1, 1075, 1, 50.0)], "R2": [fpull(7, 1075, 3, 20.0)]},
+                        actors={"R1": ANN, "R2": ANN})
     res = scan(ctx, logs, incremental=True)
     read = " ".join(logs.asked("fights("))
-    assert '"R1"' in read and '"R2"' not in read and '"R3"' not in read and res.reports_listed == 1
-    assert ctx.db.character_scan("LANN")["newest_report_start"] == 3000
+    assert '"R1"' in read and '"R2"' in read and '"R3"' not in read and res.reports_listed == 2
+    assert ctx.db.progress_of("LANN")[t["TEA"].fight_id]["best_report"] == "R2"       # the pull added since
+    assert ctx.db.character_scan("LANN")["newest_report_start"] == 5 * day
 
 
 def test_only_five_pages_are_listed(ctx, tmp_path):
@@ -298,7 +303,7 @@ def test_feedback_prog_shows_the_map(ctx, tmp_path):
     assert "TEA: cleared (×3)" in text
     assert "DSR: P3: Nidhogg · Fresh (41.5%, 2026-11-20) https://www.fflogs.com/reports/AbCd#fight=12" in text
     assert "UCoB: no logs" in text and len(text) < 1500
-    assert "FFLogs map:" in "\n".join(report_lines(ctx, 7, ctx.db.fight(t["TEA"].fight_id)))
+    assert "FFLogs map:" in "\n".join(report_lines(ctx, 7, ctx.db.fight(t["TEA"].fight_id), 100))
     a = ctx.db.conn.execute("SELECT id FROM characters WHERE lodestone_id = 'LA'").fetchone()["id"]
     ch.delete_character(ctx.db, 7, a, now=NOW)
     assert "TEA: no logs" in "\n".join(map_lines(ctx, 7))
@@ -309,7 +314,7 @@ def test_a_long_prog_report_is_split_not_cut(ctx, tmp_path, monkeypatch):
     from conftest import organizer
     use_files(ctx, tmp_path, "TEA")
     lines = [f"line {i:03d} " + "x" * 60 for i in range(60)]                # ~4,000 characters
-    monkeypatch.setattr(prog_check, "report_lines", lambda ctx, pid, fight: lines)
+    monkeypatch.setattr(prog_check, "report_lines", lambda ctx, pid, fight, guild_id: lines)
     it = organizer()
     run_async(handlers.prog_check(ctx, it, type("M", (), {"id": 2})(), "TEA"))
     assert all(len(t) <= 2000 for t in it.texts) and len(it.texts) >= 3
@@ -459,6 +464,21 @@ def test_a_full_read_with_changed_prog_points_lets_an_inflated_reach_drop(ctx, t
     assert progscore.get_scores(ctx.db, char["id"], doc["encounter_id"])["confirmed_idx"] == 2
 
 
+def test_a_renamed_character_keeps_the_reach_of_its_old_reports_after_a_prog_point_change(ctx, tmp_path):
+    """Their best report lists them under their old name: not finding them in it is no reason to lower their reach."""
+    t = use_files(ctx, tmp_path, "TEA")
+    char = ann(ctx)
+    fid = t["TEA"].fight_id
+    ctx.db.upsert_progress("LANN", fid, {"checkpoint_idx": 5, "best_report": "R1", "best_fight_id": 1,
+                                         "best_phase_abs": 4, "best_boss_pct": 10.0}, NOW, points_hash="older", full=True)
+    old_name = [{"id": 1, "name": "Ann Oldname", "server": "Exodus"}]
+    logs = ScriptedLogs(reports=[("R2", 3000, 59), ("R1", 2000, 59)],
+                        fights={"R1": [fpull(1, 1075, 4, 10.0)], "R2": [fpull(2, 1075, 2, 50.0)]},
+                        actors={"R1": old_name, "R2": ANN})
+    scan(ctx, logs, char=char)
+    assert ctx.db.progress_of("LANN")[fid]["checkpoint_idx"] == 5
+
+
 # ---------------------------------------------------------------- cleanup passes
 
 def shipped_uwu(ctx, tmp_path):
@@ -523,3 +543,17 @@ def test_counting_after_a_prog_point_change_uses_the_new_logs(ctx, tmp_path, ful
     ctx.db.upsert_progress("LANN", uwu.fight_id, {"checkpoint_idx": 9}, NOW, points_hash="old points")
     scan(ctx, titan_logs(full))                           # rescored with the new points: Mario kart (6)
     assert ctx.db.cleanup_passes(["LANN"], uwu.fight_id, cleanup_passes.counted_with(uwu.doc)) == {"LANN": {5: 3}}
+
+
+def test_the_summary_never_credits_time_spent_inside_a_later_phase():
+    """The report list only says which phase a pull got to, not when: 'N s into phase 2' needs the full scorer."""
+    from types import SimpleNamespace
+    doc = {"encounter_id": 1, "points": [
+        {"idx": 0, "phase": "P1", "name": "Fresh", "mode": "all", "conditions": [{"type": "time", "gte": 0}]},
+        {"idx": 1, "phase": "P2", "name": "P2 start", "mode": "all", "conditions": [{"type": "phase", "id": 2}]},
+        {"idx": 2, "phase": "P2", "name": "P2 +60s", "mode": "all",
+         "conditions": [{"type": "time", "gte": 60, "since_phase": 2}]}]}
+    target = SimpleNamespace(doc=doc, parts=None)
+    pull = {"encounterID": 1, "startTime": 0, "endTime": 100_000, "kill": False, "lastPhaseAsAbsoluteIndex": 1,
+            "fightPercentage": 50.0}
+    assert prog_map.summary_checkpoint(target, pull) == 1

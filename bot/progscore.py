@@ -13,7 +13,6 @@ from datetime import datetime, timedelta, timezone
 
 from . import prog_scorer, progpoints
 from .config import ROOT
-from .db import iso
 from .fflogs_api import FFLogsError
 
 
@@ -93,35 +92,7 @@ def checkpoint_remap(old, new):
 
 def _apply_remap(db, fight_id, encounter, remap):
     """Rewrite every stored checkpoint number that belongs to this fight. Returns how many rows changed."""
-    changed = 0
-    conn = db.conn
-
-    def rewrite(select, update, params=()):
-        """`select` returns the row's key columns, then the checkpoint number last; `update` takes (new, *key)."""
-        nonlocal changed
-        for row in conn.execute(select, params).fetchall():
-            *key, old = tuple(row)
-            new = remap.get(old, old)
-            if new != old:
-                conn.execute(update, (new, *key))
-                changed += 1
-    runs = "(SELECT id FROM runs WHERE fight_id = ?)"
-    rewrite(f"SELECT run_id, day, discord_id, prog_index FROM day_snapshots "
-            f"WHERE prog_index IS NOT NULL AND run_id IN {runs}",
-            "UPDATE day_snapshots SET prog_index = ? WHERE run_id = ? AND day = ? AND discord_id = ?", (fight_id,))
-    rewrite(f"SELECT id, target_idx FROM parties WHERE target_idx IS NOT NULL AND run_id IN {runs}",
-            "UPDATE parties SET target_idx = ? WHERE id = ?", (fight_id,))
-    rewrite(f"SELECT party_id, target_idx FROM party_originals WHERE target_idx IS NOT NULL AND run_id IN {runs}",
-            "UPDATE party_originals SET target_idx = ? WHERE party_id = ?", (fight_id,))
-    if conn.execute("SELECT COUNT(DISTINCT fight_id) FROM checkpoints").fetchone()[0] <= 1:
-        # players.prog_index is not per fight, so it can only be moved while there is a single fight
-        rewrite("SELECT discord_id, prog_index FROM players WHERE prog_index IS NOT NULL",
-                "UPDATE players SET prog_index = ? WHERE discord_id = ?")
-    if encounter is not None:
-        for col in ("confirmed_idx", "latest_idx"):
-            rewrite(f"SELECT character_id, {col} FROM prog_scores WHERE encounter = {int(encounter)} AND {col} IS NOT NULL",
-                    f"UPDATE prog_scores SET {col} = ? WHERE character_id = ? AND encounter = {int(encounter)}")
-    return changed
+    return db.remap_checkpoints(fight_id, encounter, remap)
 
 
 def sync_fight(db, doc, fallback_short=None):
@@ -132,15 +103,11 @@ def sync_fight(db, doc, fallback_short=None):
     short = doc.get("encounter") or fallback_short
     if not short:
         raise ProgPointError("The prog point file needs an 'encounter' short name (like UWU).")
-    row = db.conn.execute("SELECT * FROM fights WHERE lower(short_name) = lower(?)", (short,)).fetchone()
+    row = db.fight_by_short(short)
     created = row is None
-    with db.conn:
+    with db.conn:                                       # one transaction: the fight, its checkpoints and the remap
         if created:
-            name = doc.get("display_name") or doc.get("encounter_name") or short
-            if db.conn.execute("SELECT 1 FROM fights WHERE name = ?", (name,)).fetchone():
-                name = f"{name} ({short})"
-            fight_id = db.conn.execute("INSERT INTO fights (name, short_name) VALUES (?, ?) RETURNING id",
-                                       (name, short)).fetchone()["id"]
+            fight_id = db.create_fight(doc.get("display_name") or doc.get("encounter_name") or short, short)
         else:
             fight_id = row["id"]
         old = [(c["idx"], c["phase"], c["name"]) for c in db.checkpoints(fight_id)]
@@ -149,9 +116,7 @@ def sync_fight(db, doc, fallback_short=None):
         remapped = 0
         if changed:
             remap = checkpoint_remap(old, new) if old else {}
-            db.conn.execute("DELETE FROM checkpoints WHERE fight_id = ?", (fight_id,))
-            db.conn.executemany("INSERT INTO checkpoints (fight_id, idx, phase, name) VALUES (?, ?, ?, ?)",
-                                [(fight_id, *r) for r in new])
+            db.replace_checkpoints(fight_id, new)
             if remap:
                 remapped = _apply_remap(db, fight_id, doc.get("encounter_id"), remap)
     return {"fight_id": fight_id, "created": created, "changed": changed, "remapped": remapped}
@@ -177,17 +142,12 @@ def sync_fights(db, folder):
 # ------------------------------------------------------------------ stored state
 
 def load_state(db, char_id, encounter):
-    row = db.conn.execute("SELECT state FROM prog_scores WHERE character_id = ? AND encounter = ?",
-                          (char_id, encounter)).fetchone()
+    row = db.prog_score(char_id, encounter)
     return json.loads(row["state"]) if row else None
 
 
 def save_state(db, char_id, encounter, state, now):
-    with db.conn:
-        db.conn.execute("""INSERT INTO prog_scores (character_id, encounter, state, updated_utc) VALUES (?, ?, ?, ?)
-                           ON CONFLICT (character_id, encounter)
-                           DO UPDATE SET state = excluded.state, updated_utc = excluded.updated_utc""",
-                        (char_id, encounter, json.dumps(state), iso(now)))
+    db.save_prog_state(char_id, encounter, json.dumps(state), now)
 
 
 # ------------------------------------------------------------------ the two modes
@@ -195,8 +155,7 @@ def save_state(db, char_id, encounter, state, now):
 # ------------------------------------------------------------------ confirmed prog (never goes down)
 
 def get_scores(db, char_id, encounter):
-    return db.conn.execute("SELECT * FROM prog_scores WHERE character_id = ? AND encounter = ?",
-                           (char_id, encounter)).fetchone()
+    return db.prog_score(char_id, encounter)
 
 
 def record_result(db, char_id, encounter, chosen, mode, state, now, replace=False):
@@ -206,16 +165,11 @@ def record_result(db, char_id, encounter, chosen, mode, state, now, replace=Fals
     row = get_scores(db, char_id, encounter)
     raised = bool(chosen) and (row["confirmed_idx"] is None or chosen["idx"] > row["confirmed_idx"])
     lowered = bool(chosen) and replace and row["confirmed_idx"] is not None and chosen["idx"] < row["confirmed_idx"]
-    with db.conn:
-        db.conn.execute("UPDATE prog_scores SET latest_idx = ?, latest_mode = ?, latest_utc = ? "
-                        "WHERE character_id = ? AND encounter = ?",
-                        (chosen["idx"] if chosen else None, mode, iso(now), char_id, encounter))
-        if raised or lowered:
-            at_ms = (state["pulls"].get(chosen.get("pull")) or {}).get("at")
-            when = datetime.fromtimestamp(at_ms / 1000, timezone.utc) if at_ms else now
-            db.conn.execute("UPDATE prog_scores SET confirmed_idx = ?, confirmed_mode = ?, confirmed_utc = ? "
-                            "WHERE character_id = ? AND encounter = ?",
-                            (chosen["idx"], mode, iso(when), char_id, encounter))
+    confirmed = None
+    if raised or lowered:
+        at_ms = (state["pulls"].get(chosen.get("pull")) or {}).get("at")
+        confirmed = (chosen["idx"], datetime.fromtimestamp(at_ms / 1000, timezone.utc) if at_ms else now)
+    db.set_prog_result(char_id, encounter, chosen["idx"] if chosen else None, mode, now, confirmed)
     return get_scores(db, char_id, encounter), raised
 
 
@@ -226,9 +180,7 @@ def store_reached(ctx, char, doc, state, replace=False):
     enc = doc["encounter_id"]
     stored = get_scores(ctx.db, char["id"], enc)
     if stored is None:
-        with ctx.db.conn:
-            ctx.db.conn.execute("INSERT INTO prog_scores (character_id, encounter, state, updated_utc) VALUES (?, ?, ?, ?) "
-                                "ON CONFLICT DO NOTHING", (char["id"], enc, json.dumps(state), iso(ctx.now())))
+        ctx.db.save_prog_state(char["id"], enc, json.dumps(state), ctx.now(), only_new=True)
         stored = get_scores(ctx.db, char["id"], enc)
     return record_result(ctx.db, char["id"], enc, state.get("highest"), "normal", state, ctx.now(), replace=replace)
 
@@ -250,7 +202,7 @@ async def recent_codes(ctx, char, count, hours):
                 "region": ctx.cfg.get("lodestone_region", "na").upper(), "limit": limit, "page": page})
         found = ((data or {}).get("characterData") or {}).get("character")
         if not found:
-            raise FFLogsError(f"Character {char['name']} not found on FFLogs.")
+            raise CharacterNotFound(f"Character {char['name']} not found on FFLogs.")
         reports = found["recentReports"]
         old = False
         for r in reports["data"]:                       # newest first
@@ -262,6 +214,72 @@ async def recent_codes(ctx, char, count, hours):
             break
         page += 1
     return codes[:count]
+
+
+class CharacterNotFound(FFLogsError):
+    """FFLogs doesn't know the character (or hides it): asking again won't help, unlike an outage."""
+
+
+async def _report_page(ctx, char, limit, page):
+    if char["fflogs_id"]:
+        data = await ctx.fflogs.query(prog_scorer.CHAR_ID_QUERY, {"id": int(char["fflogs_id"]), "limit": limit,
+                                                                  "page": page})
+    else:
+        data = await ctx.fflogs.query(prog_scorer.CHAR_QUERY, {
+            "name": char["name"], "server": char["world"].lower(),
+            "region": ctx.cfg.get("lodestone_region", "na").upper(), "limit": limit, "page": page})
+    found = ((data or {}).get("characterData") or {}).get("character")
+    if not found:
+        raise CharacterNotFound(f"Character {char['name']} not found on FFLogs.")
+    return found["recentReports"]
+
+
+async def window_codes(ctx, char, start, end, per_page=10, max_pages=3):
+    """Codes of the character's reports that overlap [start, end] (newest first). A report that began hours
+    earlier (one log for the whole evening) counts while it ran into the window. Raises CharacterNotFound."""
+    lo, hi = start.timestamp() * 1000, end.timestamp() * 1000
+    oldest = lo - timedelta(hours=24).total_seconds() * 1000          # no log runs longer than a day
+    codes = []
+    for page in range(1, max_pages + 1):
+        reports = await _report_page(ctx, char, per_page, page)
+        for r in reports["data"]:                                       # newest first
+            if r["startTime"] < oldest:
+                return codes
+            if r["startTime"] <= hi and (r.get("endTime") or r["startTime"]) >= lo:
+                codes.append(r["code"])
+        if not reports.get("has_more_pages") or not reports["data"]:
+            break
+    return codes
+
+
+async def score_reports(ctx, char, doc, fight_id, codes):
+    """Score the character's pulls in these reports into their stored state and return it. A fight FFLogs splits
+    into encounters (M12S) is scored part by part against its own points, a later part's pulls counting every
+    point of the earlier parts as reached."""
+    from . import prog_map
+    target = next((t for t in prog_map.load_targets(ctx) if t.fight_id == fight_id), None)
+    if target is None or not target.parts:
+        state, _ = await score_character(ctx, char, doc, codes=codes)
+        return state
+    enc = doc["encounter_id"]
+    state = load_state(ctx.db, char["id"], enc)
+    try:
+        if state is not None:
+            prog_scorer.check_state(state, doc, char["name"], enc)
+    except ScorerError:
+        state = None
+    state = state or prog_scorer.new_state(doc, char["name"], enc)
+    for i, (part_enc, _, part) in enumerate(target.encounters):
+        part_doc = prog_map._part_doc(target, part_enc)
+        earlier = {p["idx"] for p in doc["points"] if p["phase"] in target.parts[:target.parts.index(part)]}
+        scored, _ = await score_character(ctx, char, part_doc, codes=codes, persist=False)
+        for key, pull in scored["pulls"].items():
+            if pull.get("highest") is not None:
+                pull = {**pull, "reached": sorted(set(pull.get("reached") or []) | earlier)}
+            state["pulls"][key] = pull
+    prog_scorer.refresh_highest(state)
+    save_state(ctx.db, char["id"], enc, state, ctx.now())
+    return state
 
 
 def is_unreadable_report(error):

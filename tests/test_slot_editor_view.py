@@ -96,7 +96,7 @@ def test_the_picker_flags_problems_and_lists_clean_candidates_first(ctx, make_ru
     run, slot, pids = setup(ctx, make_run)
     add_player(ctx, run, 22, ["regen"], 9, [S2], name="High")                  # clean, can play regen
     ctx.db.conn.execute("UPDATE parties SET target_idx = 4 WHERE id = ?", (pids[0],))
-    ctx.db.conn.execute("UPDATE players SET prog_index = 2 WHERE discord_id = '20'")   # below the target now
+    ctx.db.conn.execute("UPDATE player_prog SET prog_index = 2 WHERE fight_id = 1 AND discord_id = '20'")   # below the target now
     ctx.db.conn.commit()
     view = open_editor(ctx, slot)
     view.subject = "3"                                                          # party 1's regen healer
@@ -191,7 +191,7 @@ def fill(view):
 
 def test_fill_gives_a_required_support_need_its_helper_first(ctx, make_run, clock):
     run, slot, pids = setup(ctx, make_run)                                      # everyone seated is at prog 0
-    ctx.db.set_support_need(run["fight_id"], "6", 1, True, "9", ctx.now())     # party 1's melee needs company
+    ctx.db.set_support_need(run["fight_id"], 100, "6", 1, True, "9", ctx.now())     # party 1's melee needs company
     short_party(ctx, pids[0], "5")                                              # an open melee seat
     ctx.db.conn.execute("DELETE FROM availability WHERE discord_id IN ('20', '21')")   # only the two below
     ctx.db.conn.commit()

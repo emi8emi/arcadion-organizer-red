@@ -1,5 +1,7 @@
 """/run edit: one panel to open, close and adjust an event."""
+import discord
 from datetime import date, datetime, timezone
+import pytest
 
 from bot import handlers, run_edit
 from bot.commands import RunGroup
@@ -44,16 +46,16 @@ def test_open_and_close_event_from_the_panel(ctx, make_run):
     assert ctx.db.run(run["id"])["status"] == "open" and "is open" in text_of(it)
     assert view.toggle.label == "Close event" and not view.close_day_button.disabled
     add_player(ctx, run, 1, ["melee"], 0, [SLOT])
-    it = click(None, view.toggle)
+    it = yes(click(None, view.toggle))
     assert ctx.db.run(run["id"])["status"] == "closed" and "closed for every day, with 1 players" in text_of(it)
-    assert view.toggle.disabled and view.close_day_button.disabled
+    assert view.toggle.label == "Reopen event" and view.close_day_button.disabled
 
 
 def test_close_one_day_now(ctx, make_run):
     run = make_run("Event A")
     _, view, _ = panel(ctx)
     day = view.day
-    it = click(None, view.close_day_button)
+    it = yes(click(None, view.close_day_button))
     assert "closed now" in text_of(it) and ctx.db.run(run["id"])["status"] == "open"
     assert ctx.db.run_day(run["id"], day)["snapshot_utc"] is not None
     assert view.close_day_button.disabled or view.day != day      # that day is done
@@ -80,7 +82,7 @@ def test_change_a_cutoff_and_reject_a_bad_one(ctx, make_run):
 def test_moving_a_cutoff_reopens_a_closed_event(ctx, make_run):
     run = make_run("Event A")
     _, view, _ = panel(ctx)
-    click(None, view.toggle)                                      # close the event
+    yes(click(None, view.toggle))                                 # close the event
     assert ctx.db.run(run["id"])["status"] == "closed"
     modal = run_edit.CutoffModal(view)
     modal.cutoff._value = "2026-10-27 18:00"
@@ -236,28 +238,45 @@ def test_the_stored_spec_follows_the_days(ctx):
     assert ctx.db.run(run["id"])["start_date"] == "2026-11-03"
 
 
-def test_delete_asks_first_then_removes_everything(ctx, make_run):
+def debug_delete(ctx, name="Event A"):
+    it = organizer()
+    run_async(run_edit.debug_delete(ctx, it, name))
+    return it, it.response.sent[0]["view"]
+
+
+def test_panel_has_cancel_not_delete(ctx, make_run):
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    labels = [c.label for c in view.children if isinstance(c, discord.ui.Button)]
+    assert "Cancel event" in labels and "Delete event" not in labels
+
+
+def test_cancel_from_the_panel_asks_first_and_undo_is_on_the_toggle(ctx, make_run, clock):
+    run = make_run("Event A")
+    clock["now"] = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
+    _, view, _ = panel(ctx)
+    it = click(None, view.cancel_button)
+    assert "Cancel **Event A**" in it.response.edits[-1]["content"] and ctx.db.run(run["id"])["cancelled_utc"] is None
+    done = yes(it)
+    assert "is cancelled" in text_of(done) and view.toggle.label == "Undo cancel" and not view.toggle.disabled
+    back = click(None, view.toggle)
+    assert "back on" in text_of(back) and ctx.db.run(run["id"])["cancelled_utc"] is None
+
+
+def test_debug_delete_event_still_deletes(ctx, make_run):
     run = make_run("Event A")
     add_player(ctx, run, 1, ["melee"], 0, [SLOT])
-    _, view, _ = panel(ctx)
-    it = click(None, view.delete_button)
-    confirm = it.response.edits[-1]["view"]
-    assert "Delete **Event A** for good" in it.response.edits[-1]["content"] and "1 signed-up players" in confirm.text()
+    it, confirm = debug_delete(ctx)
+    assert "Delete **Event A** for good" in it.response.sent[0]["content"] and "1 signed-up players" in confirm.text()
     assert ctx.db.run(run["id"]) is not None                     # nothing deleted yet
-    back = organizer()
-    run_async(confirm.children[1].callback(back))                 # Keep it
-    assert ctx.db.run(run["id"]) is not None and "**Event A**" in back.response.edits[-1]["content"]
     done = organizer()
     run_async(confirm.children[0].callback(done))                 # Yes, delete it
     assert ctx.db.run(run["id"]) is None and "was deleted" in done.response.edits[-1]["content"]
-    assert ctx.db.get_run(100) is None
 
 
-def test_delete_works_on_a_closed_event_and_only_for_the_panels_owner(ctx, make_run):
+def test_debug_delete_only_for_its_owner(ctx, make_run):
     run = make_run("Event A", status="closed")
-    _, view, _ = panel(ctx)
-    it = click(None, view.delete_button)
-    confirm = it.response.edits[-1]["view"]
+    _, confirm = debug_delete(ctx)
     assert run_async(confirm.interaction_check(organizer(user_id=999))) is False
     run_async(confirm.children[0].callback(organizer()))
     assert ctx.db.run(run["id"]) is None
@@ -272,3 +291,228 @@ def test_a_second_panel_left_open_after_the_event_was_deleted_says_so(ctx, make_
         it = organizer()
         assert run_async(view.interaction_check(it)) is False
         assert "no longer exists" in it.response.edits[-1]["content"] and it.response.edits[-1]["view"] is None
+
+
+# ---------------------------------------------------------------- closing an event by itself
+
+def test_an_open_event_closes_by_itself_once_its_last_slot_ended(ctx, make_run, clock):
+    run = make_run("Event A")
+    add_player(ctx, run, 1, ["melee"], 0, [SLOT])
+    clock["now"] = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+    assert run_async(run_edit.close_finished(ctx)) == [run["id"]]
+    assert ctx.db.run(run["id"])["status"] == "closed"
+    assert all(d["snapshot_utc"] for d in ctx.db.run_days(run["id"]))
+    assert run_async(run_edit.close_finished(ctx)) == []                   # nothing left to do
+
+
+def test_an_event_stays_open_while_its_last_day_is_still_being_played(ctx, make_run, clock):
+    run = make_run("Event A")                                   # every cutoff passed on 2026-10-30
+    clock["now"] = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)     # 2026-11-03's slots are still ahead
+    assert run_async(run_edit.close_finished(ctx)) == []
+    assert ctx.db.run(run["id"])["status"] == "open"
+
+
+def test_closing_by_itself_leaves_drafts_and_other_servers_alone(ctx, make_run, clock):
+    draft = make_run("Draft", status="draft")
+    other = make_run("Elsewhere", guild_id=200)
+    clock["now"] = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+    assert run_async(run_edit.close_finished(ctx)) == [other["id"]]
+    assert ctx.db.run(draft["id"])["status"] == "draft"
+    assert ctx.db.run(other["id"])["status"] == "closed"
+
+
+# ---------------------------------------------------------------- confirm closing, reopen
+
+def yes(it):
+    """Press the first button of the confirm step the panel just showed."""
+    confirm = it.response.edits[-1]["view"]
+    done = organizer()
+    run_async(confirm.children[0].callback(done))
+    return done
+
+
+def test_close_event_asks_first(ctx, make_run):
+    run = make_run("Event A")
+    _, view, _ = panel(ctx)
+    it = click(None, view.toggle)
+    assert "Close **Event A**" in it.response.edits[-1]["content"]
+    assert ctx.db.run(run["id"])["status"] == "open"
+    done = yes(it)
+    assert ctx.db.run(run["id"])["status"] == "closed" and "is closed for every day" in text_of(done)
+
+
+def test_close_day_asks_first(ctx, make_run):
+    run = make_run("Event A", per_day=True)
+    _, view, _ = panel(ctx)
+    it = click(None, view.close_day_button)
+    assert ctx.db.run_day(run["id"], view.day)["cutoff_utc"] == ctx.db.run_day(run["id"], view.day)["planned_cutoff_utc"]
+    yes(it)
+    row = ctx.db.run_day(run["id"], view.day)
+    assert row["cutoff_utc"] < row["planned_cutoff_utc"]
+
+
+def _per_day_run_after_day_one(ctx, make_run, clock):
+    run = make_run("Event A", per_day=True)
+    clock["now"] = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)           # 11-01 is past its cutoff, 11-02/03 are not
+    return run
+
+
+def test_reopen_event_restores_planned_cutoffs(ctx, make_run, clock):
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    planned = {r["day"]: r["planned_cutoff_utc"] for r in ctx.db.run_days(run["id"])}
+    before = {r["day"]: r["cutoff_utc"] for r in ctx.db.run_days(run["id"])}
+    run_edit.close_event(ctx, run, actor_id=1)
+    assert all(r["snapshot_utc"] for r in ctx.db.run_days(run["id"]))
+    text = run_edit.reopen_event(ctx, ctx.db.run(run["id"]), actor_id=1)
+    assert "reopened" in text and ctx.db.run(run["id"])["status"] == "open"
+    rows = {r["day"]: r for r in ctx.db.run_days(run["id"])}
+    assert rows["2026-11-01"]["cutoff_utc"] == before["2026-11-01"] and rows["2026-11-01"]["snapshot_utc"]
+    for d in ("2026-11-02", "2026-11-03"):
+        assert rows[d]["cutoff_utc"] == planned[d] and rows[d]["snapshot_utc"] is None
+
+
+def test_a_close_that_fails_half_way_changes_nothing(ctx, make_run, clock, monkeypatch):
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    before = [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])]
+
+    def broken(*a, **kw):
+        raise RuntimeError("crash")
+    monkeypatch.setattr(ctx.db, "set_run_status", broken)
+    with pytest.raises(RuntimeError):
+        run_edit.close_event(ctx, run, actor_id=1)
+    assert [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])] == before
+
+
+def test_a_reopen_that_fails_half_way_keeps_the_day_closed_with_its_snapshot(ctx, make_run, clock, monkeypatch):
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    run_edit.close_event(ctx, run, actor_id=1)
+    before = [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])]
+
+    def broken(*a, **kw):
+        raise RuntimeError("crash")
+    monkeypatch.setattr(ctx.db, "clear_snapshot", broken)
+    with pytest.raises(RuntimeError):
+        run_edit.reopen_event(ctx, ctx.db.run(run["id"]), actor_id=1)
+    assert [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])] == before
+
+
+def test_reopen_refused_when_nothing_qualifies(ctx, make_run, clock):
+    run = make_run("Event A", status="closed")                            # every cutoff passed on 10-30
+    clock["now"] = datetime(2026, 10, 31, tzinfo=UTC)
+    text = run_edit.reopen_event(ctx, run, actor_id=1)
+    assert text.startswith("No day can reopen") and ctx.db.run(run["id"])["status"] == "closed"
+
+
+def test_exported_day_stays_closed_on_reopen(ctx, make_run, clock):
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    run_edit.close_event(ctx, run, actor_id=1)
+    ctx.db.mark_exported(run["id"], "2026-11-02", clock["now"])
+    run_edit.reopen_event(ctx, ctx.db.run(run["id"]), actor_id=1)
+    rows = {r["day"]: r for r in ctx.db.run_days(run["id"])}
+    assert rows["2026-11-02"]["cutoff_utc"] < rows["2026-11-02"]["planned_cutoff_utc"]
+    assert rows["2026-11-03"]["cutoff_utc"] == rows["2026-11-03"]["planned_cutoff_utc"]
+
+
+def test_reopen_day_only_for_a_day_closed_early(ctx, make_run, clock):
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    d2 = ctx.db.run_day(run["id"], "2026-11-02")
+    assert not run_edit.can_reopen_day(ctx, run, d2)                       # still open
+    run_edit.close_day(ctx, run, d2, actor_id=1)
+    d2 = ctx.db.run_day(run["id"], "2026-11-02")
+    assert run_edit.can_reopen_day(ctx, run, d2)
+    assert not run_edit.can_reopen_day(ctx, run, ctx.db.run_day(run["id"], "2026-11-01"))   # closed on time
+    text = run_edit.reopen_day(ctx, ctx.db.run(run["id"]), d2, actor_id=1)
+    d2 = ctx.db.run_day(run["id"], "2026-11-02")
+    assert "reopened" in text and d2["cutoff_utc"] == d2["planned_cutoff_utc"] and d2["snapshot_utc"] is None
+
+
+def test_reopen_day_reopens_a_closed_event(ctx, make_run, clock):
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    run_edit.close_event(ctx, run, actor_id=1)
+    run_edit.reopen_day(ctx, ctx.db.run(run["id"]), ctx.db.run_day(run["id"], "2026-11-03"), actor_id=1)
+    assert ctx.db.run(run["id"])["status"] == "open"
+
+
+def test_panel_toggle_reads_reopen_then_finished(ctx, make_run, clock):
+    from bot.services import run_last_slot_end
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    run_edit.close_event(ctx, run, actor_id=1)
+    _, view, _ = panel(ctx)
+    assert view.toggle.label == "Reopen event" and not view.toggle.disabled
+    clock["now"] = run_last_slot_end(ctx, run)
+    view.sync()
+    assert view.toggle.label == "Event finished" and view.toggle.disabled
+
+
+def test_change_cutoff_sets_the_planned_cutoff_and_is_refused_once_finished(ctx, make_run, clock):
+    from bot.services import run_last_slot_end
+    run = make_run("Event A", per_day=True)
+    row = ctx.db.run_day(run["id"], "2026-11-03")
+    run_edit.move_cutoff(ctx, run, row, "2026-11-02 20:00", actor_id=1)
+    row = ctx.db.run_day(run["id"], "2026-11-03")
+    assert row["cutoff_utc"] == row["planned_cutoff_utc"] == "2026-11-03T01:00:00+00:00"
+    ctx.db.set_run_status(run["id"], "closed")
+    clock["now"] = run_last_slot_end(ctx, run)
+    text = run_edit.move_cutoff(ctx, ctx.db.run(run["id"]), row, "2026-11-02 20:00", actor_id=1)
+    assert "over" in text
+
+
+def test_close_and_reopen_are_logged(ctx, make_run, clock):
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    run_edit.close_event(ctx, run, actor_id=1)
+    run_edit.reopen_event(ctx, ctx.db.run(run["id"]), actor_id=1)
+    assert [r["action"] for r in ctx.db.run_log(run["id"])] == ["reopen", "close"]
+    assert ctx.db.run_log(run["id"])[0]["actor_id"] == "1"
+
+
+# ---------------------------------------------------------------- auto-close tells the organizers
+
+def _finished_clock(clock):
+    clock["now"] = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)     # the morning after the last slot
+
+
+def test_auto_close_tells_the_reminder_channel(ctx, make_run, clock):
+    from test_retries import REMIND, server
+    s = server(ctx)
+    run = make_run("Event A", guild_id=100)
+    _finished_clock(clock)
+    run_async(run_edit.close_finished(ctx))
+    assert s.chans[REMIND].sent == ["**Event A** closed by itself; its last slot ended."]
+
+
+def test_auto_close_note_is_retried_when_refused(ctx, make_run, clock):
+    from test_retries import G, REMIND, server
+    s = server(ctx)
+    s.chans[REMIND].blocked = True
+    run = make_run("Event A", guild_id=100)
+    _finished_clock(clock)
+    run_async(run_edit.close_finished(ctx))
+    assert ctx.db.run(run["id"])["status"] == "closed"
+    assert [(r["kind"], r["key"]) for r in ctx.db.retries_of(G)] == [("organizer_note", f"autoclose:{run['id']}")]
+
+
+def test_auto_close_without_a_reminder_channel_still_closes(ctx, make_run, clock):
+    run = make_run("Event A")
+    _finished_clock(clock)
+    assert run_async(run_edit.close_finished(ctx)) == [run["id"]]
+
+
+def test_auto_close_is_logged_as_the_bot(ctx, make_run, clock):
+    run = make_run("Event A")
+    _finished_clock(clock)
+    run_async(run_edit.close_finished(ctx))
+    [entry] = ctx.db.run_log(run["id"])
+    assert entry["action"] == "auto_close" and entry["actor_id"] is None
+
+
+def test_a_day_with_approved_parties_keeps_its_cutoff(ctx, make_run, clock):
+    """Reopening it would let players untick from posted parties, and no new draft could ever be imported for it."""
+    from test_approve import D2, FakeParties, approve, attach, setup_day
+    run, _ = setup_day(ctx, make_run)
+    attach(ctx, FakeParties())
+    approve(ctx)
+    row = next(r for r in ctx.db.run_days(run["id"]) if r["day"] == D2)
+    before = row["cutoff_utc"]
+    text = run_edit.move_cutoff(ctx, ctx.db.run(run["id"]), row, "2026-11-02 06:00")
+    assert "approved parties" in text
+    assert next(r for r in ctx.db.run_days(run["id"]) if r["day"] == D2)["cutoff_utc"] == before

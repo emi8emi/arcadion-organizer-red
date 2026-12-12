@@ -45,6 +45,7 @@ from .grid import GridConfig, day_cutoff, day_slots, local_to_utc, parse_hm
 SPEC_VERSION = 1
 MODES = ("roles", "availability")
 MAX_PARTY_SIZE = 100
+MAX_SLOTS_PER_DAY = 25                 # a player's slot menu holds 25
 TOP_KEYS = {"version", "name", "content", "mode", "party_size", "first_start", "last_start", "slot_minutes", "cutoff", "cutoff_timezone",
             "days", "announce"}
 DAY_KEYS = {"date", "first_start", "last_start", "slot_minutes", "cutoff_at"}
@@ -248,6 +249,10 @@ def resolve(spec, cfg, grid, db, now, stored=False):
         slots = day_slots(day, GridConfig(grid.tz, minutes, first, last))
         if not slots:
             err(f"{label} has no slots.")
+            continue
+        if len(slots) > MAX_SLOTS_PER_DAY and not stored:       # an older event keeps its layout
+            err(f"{label} has {len(slots)} slots, but a day can have at most {MAX_SLOTS_PER_DAY} (Discord's menu "
+                "limit). Use longer slots or a shorter window.")
             continue
         if "cutoff_at" in item:
             try:

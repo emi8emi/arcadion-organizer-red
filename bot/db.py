@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 27
+REQUIRED_SCHEMA_VERSION = 33
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -132,8 +132,8 @@ class DB:
                     "INSERT INTO slots (run_id, slot_key, start_utc, minutes) VALUES (?, ?, ?, ?)",
                     [(run_id, s.key, iso(s.start_utc), s.minutes) for s in slots])
                 self.conn.executemany(
-                    "INSERT INTO run_days (run_id, day, cutoff_utc) VALUES (?, ?, ?)",
-                    [(run_id, day, iso(cutoff)) for day, cutoff in sorted(cutoffs.items())])
+                    "INSERT INTO run_days (run_id, day, cutoff_utc, planned_cutoff_utc) VALUES (?, ?, ?, ?)",
+                    [(run_id, day, iso(cutoff), iso(cutoff)) for day, cutoff in sorted(cutoffs.items())])
         except psycopg.errors.UniqueViolation as e:
             if e.diag.constraint_name == "runs_guild_name_key":
                 raise DuplicateRun(name) from e
@@ -162,10 +162,39 @@ class DB:
         return self.conn.execute(
             "SELECT * FROM runs WHERE guild_id = ? AND status = 'open' ORDER BY id", (str(guild_id),)).fetchall()
 
-    def live_runs(self, guild_id):
-        """Runs that are not closed: drafts and open ones."""
+    def guild_runs(self, guild_id):
+        """Every run of the server, oldest first."""
+        return self.conn.execute("SELECT * FROM runs WHERE guild_id = ? ORDER BY id", (str(guild_id),)).fetchall()
+
+    def run_last_slot_end(self, run_id):
+        """UTC end of the run's last slot (scheduled length), or None for a run without slots."""
+        rows = self.conn.execute("SELECT start_utc, minutes FROM slots WHERE run_id = ?", (run_id,)).fetchall()
+        return max((parse_iso(r["start_utc"]) + timedelta(minutes=r["minutes"]) for r in rows), default=None)
+
+    def announced_runs(self, since=None):
+        """Every run on every server whose announcement message we posted. With `since`, a closed run is left out
+        when it has slots, none starts after `since` minus a day (slots are hours long) and it was not cancelled
+        after that either: those cards no longer change (the caller makes the exact check)."""
+        if since is None:
+            return self.conn.execute("SELECT * FROM runs WHERE announce_message_id IS NOT NULL ORDER BY id").fetchall()
+        edge = iso(since - timedelta(days=1))
         return self.conn.execute(
-            "SELECT * FROM runs WHERE guild_id = ? AND status <> 'closed' ORDER BY id", (str(guild_id),)).fetchall()
+            """SELECT * FROM runs r WHERE r.announce_message_id IS NOT NULL
+                 AND (r.status <> 'closed' OR r.cancelled_utc >= ?
+                      OR NOT EXISTS (SELECT 1 FROM slots s WHERE s.run_id = r.id)
+                      OR EXISTS (SELECT 1 FROM slots s WHERE s.run_id = r.id AND s.start_utc >= ?))
+               ORDER BY r.id""", (edge, edge)).fetchall()
+
+    def open_run_slot_ends(self):
+        """{run_id: when its last slot ends (scheduled)} for every open run on every server that has slots."""
+        rows = self.conn.execute(
+            "SELECT s.run_id, s.start_utc, s.minutes FROM slots s JOIN runs r ON r.id = s.run_id "
+            "WHERE r.status = 'open'").fetchall()
+        ends = {}
+        for r in rows:
+            end = parse_iso(r["start_utc"]) + timedelta(minutes=r["minutes"])
+            ends[r["run_id"]] = max(ends.get(r["run_id"], end), end)
+        return ends
 
     def due_scheduled_opens(self, now):
         """Drafts whose open_at has passed."""
@@ -195,8 +224,8 @@ class DB:
                 "INSERT INTO slots (run_id, slot_key, start_utc, minutes) VALUES (?, ?, ?, ?)",
                 [(run_id, sl.key, iso(sl.start_utc), sl.minutes) for sl in slots])
             self.conn.executemany(
-                "INSERT INTO run_days (run_id, day, cutoff_utc) VALUES (?, ?, ?)",
-                [(run_id, day, iso(cutoff)) for day, cutoff in sorted(cutoffs.items())])
+                "INSERT INTO run_days (run_id, day, cutoff_utc, planned_cutoff_utc) VALUES (?, ?, ?, ?)",
+                [(run_id, day, iso(cutoff), iso(cutoff)) for day, cutoff in sorted(cutoffs.items())])
             self._refresh_span(run_id)
 
     def day_blockers(self, run_id, day):
@@ -251,7 +280,8 @@ class DB:
 
     def set_announce_message(self, run_id, message_id):
         with self.conn:
-            self.conn.execute("UPDATE runs SET announce_message_id = ? WHERE id = ?", (str(message_id), run_id))
+            self.conn.execute("UPDATE runs SET announce_message_id = ? WHERE id = ?",
+                              (None if message_id is None else str(message_id), run_id))
 
     def set_run_status(self, run_id, status):
         with self.conn:
@@ -275,19 +305,83 @@ class DB:
         return self.conn.execute(
             "SELECT * FROM run_days WHERE run_id = ? AND day = ?", (run_id, day)).fetchone()
 
-    def set_cutoff(self, run_id, day, cutoff_utc, *, reset_export=False):
-        """Move one day's cutoff. `reset_export` forgets the export and reminders (the day reopened)."""
+    def set_cutoff(self, run_id, day, cutoff_utc, *, reset_export=False, planned=False):
+        """Move one day's cutoff. `reset_export` forgets the export and reminders (the day reopened). `planned` also
+        makes it the day's planned cutoff (an organizer's new plan; closing early leaves the planned one alone)."""
         with self.conn:
             self.conn.execute("UPDATE run_days SET cutoff_utc = ? WHERE run_id = ? AND day = ?",
                               (iso(cutoff_utc), run_id, day))
+            if planned:
+                self.conn.execute("UPDATE run_days SET planned_cutoff_utc = ? WHERE run_id = ? AND day = ?",
+                                  (iso(cutoff_utc), run_id, day))
             if reset_export:
                 self.conn.execute("UPDATE run_days SET exported_utc = NULL, last_reminded_utc = NULL "
                                   "WHERE run_id = ? AND day = ?", (run_id, day))
 
-    def mark_exported(self, run_id, day, now):
+    # ------------------------------------------------------------ cancelling, the card, the event log
+
+    def set_day_cancelled(self, run_id, day, when):
+        """Mark one day cancelled at `when` (None: not cancelled)."""
         with self.conn:
+            self.conn.execute("UPDATE run_days SET cancelled_utc = ? WHERE run_id = ? AND day = ?",
+                              (None if when is None else iso(when), run_id, day))
+
+    def set_run_cancel(self, run_id, cancelled_utc, cancelled_by, undo_until):
+        with self.conn:
+            self.conn.execute("UPDATE runs SET cancelled_utc = ?, cancelled_by = ?, cancel_undo_until_utc = ?, "
+                              "cancel_notice_utc = NULL WHERE id = ?",
+                              (iso(cancelled_utc), str(cancelled_by), iso(undo_until), run_id))
+
+    def clear_run_cancel(self, run_id):
+        """Undo a cancel: the event's cancel fields and every day's cancelled mark."""
+        with self.conn:
+            self.conn.execute("UPDATE runs SET cancelled_utc = NULL, cancelled_by = NULL, "
+                              "cancel_undo_until_utc = NULL, cancel_notice_utc = NULL WHERE id = ?", (run_id,))
+            self.conn.execute("UPDATE run_days SET cancelled_utc = NULL WHERE run_id = ?", (run_id,))
+
+    def cancel_notices_due(self, now):
+        """Cancelled runs whose undo window is over and whose party notices were not handled yet."""
+        return self.conn.execute(
+            "SELECT * FROM runs WHERE cancelled_utc IS NOT NULL AND cancel_notice_utc IS NULL "
+            "AND cancel_undo_until_utc <= ? ORDER BY id", (iso(now),)).fetchall()
+
+    def set_cancel_notice(self, run_id, when):
+        with self.conn:
+            self.conn.execute("UPDATE runs SET cancel_notice_utc = ? WHERE id = ?", (iso(when), run_id))
+
+    def set_card_hash(self, run_id, h):
+        with self.conn:
+            self.conn.execute("UPDATE runs SET card_hash = ? WHERE id = ?", (h, run_id))
+
+    def mark_tz_asked(self, discord_id, now):
+        with self.conn:
+            self.conn.execute("UPDATE players SET tz_asked_utc = ? WHERE discord_id = ?", (iso(now), str(discord_id)))
+
+    def log_run(self, run_id, actor_id, action, now, detail=None):
+        """One line of an event's history. `actor_id` None = the bot did it."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO run_log (run_id, at_utc, actor_id, action, detail) VALUES (?, ?, ?, ?, ?::jsonb)",
+                (run_id, iso(now), None if actor_id is None else str(actor_id), action,
+                 None if detail is None else json.dumps(detail)))
+
+    def run_log(self, run_id, limit=5):
+        return self.conn.execute("SELECT * FROM run_log WHERE run_id = ? ORDER BY at_utc DESC, id DESC LIMIT ?",
+                                 (run_id, limit)).fetchall()
+
+    def mark_exported(self, run_id, day, now):
+        """The day was exported; the event's name at its first export stays its name in that day's exports."""
+        with self.conn:
+            self.conn.execute("UPDATE run_days SET export_name = COALESCE(export_name, "
+                              "(SELECT name FROM runs WHERE id = ?)) WHERE run_id = ? AND day = ?", (run_id, run_id, day))
             self.conn.execute("UPDATE run_days SET exported_utc = ? WHERE run_id = ? AND day = ?",
                               (iso(now), run_id, day))
+
+    def set_export_role_helpers(self, run_id, day, ids):
+        """The helper-role holders a day's export used (import reads them back instead of the live member list)."""
+        with self.conn:
+            self.conn.execute("UPDATE run_days SET export_role_helpers = ? WHERE run_id = ? AND day = ?",
+                              (json.dumps(sorted(str(i) for i in ids)), run_id, day))
 
     def mark_reminded(self, run_id, day, now):
         with self.conn:
@@ -306,7 +400,7 @@ class DB:
         return self.conn.execute(
             """SELECT d.*, r.guild_id, r.name AS run_name FROM run_days d JOIN runs r ON r.id = d.run_id
                WHERE r.status IN ('open', 'closed') AND r.mode = 'roles' AND d.exported_utc IS NULL
-                 AND d.cutoff_utc <= ?
+                 AND d.cancelled_utc IS NULL AND d.cutoff_utc <= ?
                ORDER BY d.cutoff_utc, r.id, d.day""", (iso(now),)).fetchall()
 
     def played_counts(self, run_id, before_day):
@@ -324,12 +418,21 @@ class DB:
 
     # ------------------------------------------------------------ players
 
-    def get_player(self, discord_id):
-        return self.conn.execute(
-            "SELECT * FROM players WHERE discord_id = ?", (str(discord_id),)).fetchone()
+    # players.prog_index (one number for every fight) is no longer read: prog is per fight, in player_prog.
+    PLAYER_COLUMNS = "p.discord_id, p.display_name, p.roles, p.timezone, p.updated_utc, p.tz, p.tz_asked_utc"
 
-    def upsert_player(self, discord_id, display_name, *, roles=None, prog_index=None, tz=None, now=None):
-        """Create the player if new; update only the fields that are given."""
+    def get_player(self, discord_id, fight_id=None):
+        """The players row, with `prog_index` this player picked for `fight_id` (None without a fight)."""
+        return self.conn.execute(
+            f"SELECT {self.PLAYER_COLUMNS}, pp.prog_index FROM players p "
+            "LEFT JOIN player_prog pp ON pp.discord_id = p.discord_id AND pp.fight_id = ? "
+            "WHERE p.discord_id = ?", (fight_id, str(discord_id))).fetchone()
+
+    def upsert_player(self, discord_id, display_name, *, roles=None, prog_index=None, fight_id=None, tz=None,
+                      now=None):
+        """Create the player if new; update only the fields that are given. A prog is always for one fight."""
+        if prog_index is not None and fight_id is None:
+            raise ValueError("a prog is picked for a fight: pass fight_id")
         did = str(discord_id)
         stamp = iso(now) if now else None
         with self.conn:
@@ -340,10 +443,13 @@ class DB:
             if roles is not None:
                 self.conn.execute("UPDATE players SET roles = ? WHERE discord_id = ?", (join_roles(roles), did))
             if prog_index is not None:
-                self.conn.execute("UPDATE players SET prog_index = ? WHERE discord_id = ?", (prog_index, did))
+                self.conn.execute(
+                    "INSERT INTO player_prog (discord_id, fight_id, prog_index, updated_utc) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (discord_id, fight_id) DO UPDATE SET prog_index = EXCLUDED.prog_index, "
+                    "updated_utc = EXCLUDED.updated_utc", (did, fight_id, prog_index, stamp))
             if tz is not None:                         # players.tz (migration 0025); players.timezone is unused
                 self.conn.execute("UPDATE players SET tz = ? WHERE discord_id = ?", (tz, did))
-        return self.get_player(did)
+        return self.get_player(did, fight_id)
 
     def panel_guilds(self):
         """Ids of the servers with a posted player panel."""
@@ -360,14 +466,16 @@ class DB:
 
     # ------------------------------------------------------------ availability
 
-    def players_by_ids(self, discord_ids):
-        """{discord_id: players row} in one query (missing players are left out)."""
+    def players_by_ids(self, discord_ids, fight_id=None):
+        """{discord_id: players row} in one query (missing players are left out); prog as in get_player."""
         ids = sorted({str(d) for d in discord_ids})
         if not ids:
             return {}
         marks = ", ".join("?" for _ in ids)
         return {r["discord_id"]: r for r in self.conn.execute(
-            f"SELECT * FROM players WHERE discord_id IN ({marks})", ids).fetchall()}
+            f"SELECT {self.PLAYER_COLUMNS}, pp.prog_index FROM players p "
+            "LEFT JOIN player_prog pp ON pp.discord_id = p.discord_id AND pp.fight_id = ? "
+            f"WHERE p.discord_id IN ({marks})", [fight_id, *ids]).fetchall()}
 
     def ticked_keys_many(self, run_id, discord_ids):
         """{discord_id: set of slot keys ticked in the run}, one query."""
@@ -421,18 +529,22 @@ class DB:
             (run_id, str(discord_id))).fetchall()
         return [r["slot_key"] for r in rows]
 
-    def double_bookings(self, run_id, discord_id):
-        """Slots this player ticked in this run that overlap a slot they ticked in another run that is still live
-        (draft or open): [(start_utc, other run name)], earliest first. Events can run at the same time, so the
-        same person may sign up for both; this only lets the bot warn them."""
+    def double_bookings(self, run_id, discord_id, now=None):
+        """Slots this player ticked in this run that overlap a slot they ticked in another run that is not cancelled
+        (a closed one is waiting for its draft, so that seat may still come): [(start_utc, other run name)], earliest
+        first. Events can run at the same time, so the same person may sign up for both; this only lets the bot warn
+        them."""
         rows = self.conn.execute(
             """SELECT s.id, s.start_utc, s.minutes, s.run_id, r.name, r.status
                FROM availability a JOIN slots s ON s.id = a.slot_id JOIN runs r ON r.id = s.run_id
-               WHERE a.discord_id = ? AND r.status <> 'closed'
+               LEFT JOIN run_days d ON d.run_id = s.run_id AND d.day = substr(s.slot_key, 1, 10)
+               WHERE a.discord_id = ? AND r.cancelled_utc IS NULL AND d.cancelled_utc IS NULL
                  AND r.guild_id = (SELECT guild_id FROM runs WHERE id = ?)""",
             (str(discord_id), run_id)).fetchall()
         spans = [(parse_iso(r["start_utc"]), parse_iso(r["start_utc"]) + timedelta(minutes=r["minutes"]), r)
                  for r in rows]
+        if now is not None:                              # slots already over can't clash any more
+            spans = [x for x in spans if x[1] > now]
         mine = [x for x in spans if x[2]["run_id"] == run_id]
         out = []
         for start, end, r in mine:
@@ -470,10 +582,12 @@ class DB:
             """SELECT s.slot_key, p.discord_id,
                       CASE WHEN ds.discord_id IS NOT NULL THEN ds.display_name ELSE p.display_name END AS display_name,
                       CASE WHEN ds.discord_id IS NOT NULL THEN ds.roles ELSE p.roles END AS roles,
-                      CASE WHEN ds.discord_id IS NOT NULL THEN ds.prog_index ELSE p.prog_index END AS prog_index
+                      CASE WHEN ds.discord_id IS NOT NULL THEN ds.prog_index ELSE pp.prog_index END AS prog_index
                FROM availability a
                JOIN slots s ON s.id = a.slot_id
                JOIN players p ON p.discord_id = a.discord_id
+               JOIN runs r ON r.id = a.run_id
+               LEFT JOIN player_prog pp ON pp.discord_id = a.discord_id AND pp.fight_id = r.fight_id
                LEFT JOIN day_snapshots ds ON ds.run_id = a.run_id AND ds.discord_id = a.discord_id
                     AND ds.day = substr(s.slot_key, 1, 10) AND ? = 1
                WHERE a.run_id = ? ORDER BY s.start_utc, p.discord_id""", (use, run_id)).fetchall()
@@ -497,8 +611,9 @@ class DB:
             ids = [r["discord_id"] for r in self.conn.execute(
                 """SELECT DISTINCT a.discord_id FROM availability a JOIN slots s ON s.id = a.slot_id
                    WHERE a.run_id = ? AND substr(s.slot_key, 1, 10) = ? ORDER BY a.discord_id""", (run_id, day))]
+            fight_id = self.run(run_id)["fight_id"]
             for did in ids:
-                p = self.get_player(did)
+                p = self.get_player(did, fight_id)
                 lim = self.get_limits(run_id, did, cfg)
                 self.conn.execute(
                     """INSERT INTO day_snapshots (run_id, day, discord_id, display_name, roles, prog_index,
@@ -523,7 +638,7 @@ class DB:
         return self.conn.execute(
             """SELECT d.*, r.guild_id, r.name AS run_name FROM run_days d JOIN runs r ON r.id = d.run_id
                WHERE r.status IN ('open', 'closed') AND d.snapshot_utc IS NULL AND d.exported_utc IS NULL
-                 AND d.cutoff_utc <= ? ORDER BY d.cutoff_utc, r.id, d.day""", (iso(now),)).fetchall()
+                 AND d.cancelled_utc IS NULL AND d.cutoff_utc <= ? ORDER BY d.cutoff_utc, r.id, d.day""", (iso(now),)).fetchall()
 
     # ------------------------------------------------------------ characters on signups
 
@@ -591,22 +706,26 @@ class DB:
 
     # ------------------------------------------------------------ helpers
 
-    def grant_helper(self, fight_id, discord_id, granted_by, now):
+    # Helper grants and support needs are per server (server_* tables, migration 0030).
+    def grant_helper(self, fight_id, guild_id, discord_id, granted_by, now):
         with self.conn:
             self.conn.execute(
-                "INSERT INTO helper_grants (fight_id, discord_id, granted_by, granted_utc) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT (fight_id, discord_id) DO UPDATE SET granted_by = excluded.granted_by, "
-                "granted_utc = excluded.granted_utc", (fight_id, str(discord_id), str(granted_by), iso(now)))
+                "INSERT INTO server_helper_grants (fight_id, guild_id, discord_id, granted_by, granted_utc) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT (fight_id, guild_id, discord_id) DO UPDATE SET "
+                "granted_by = excluded.granted_by, granted_utc = excluded.granted_utc",
+                (fight_id, str(guild_id), str(discord_id), str(granted_by), iso(now)))
 
-    def revoke_helper(self, fight_id, discord_id):
+    def revoke_helper(self, fight_id, guild_id, discord_id):
         with self.conn:
             cur = self.conn.execute(
-                "DELETE FROM helper_grants WHERE fight_id = ? AND discord_id = ?", (fight_id, str(discord_id)))
+                "DELETE FROM server_helper_grants WHERE fight_id = ? AND guild_id = ? AND discord_id = ?",
+                (fight_id, str(guild_id), str(discord_id)))
         return cur.rowcount > 0
 
-    def helper_ids(self, fight_id):
+    def helper_ids(self, fight_id, guild_id):
         rows = self.conn.execute(
-            "SELECT discord_id FROM helper_grants WHERE fight_id = ?", (fight_id,)).fetchall()
+            "SELECT discord_id FROM server_helper_grants WHERE fight_id = ? AND guild_id = ?",
+            (fight_id, str(guild_id))).fetchall()
         return {r["discord_id"] for r in rows}
 
     def set_helper_role(self, fight_id, guild_id, role_id, set_by, now):
@@ -628,24 +747,27 @@ class DB:
                                 (fight_id, str(guild_id))).fetchone()
         return int(row["role_id"]) if row else None
 
-    def set_support_need(self, fight_id, discord_id, helpers, required, set_by, now):
+    def set_support_need(self, fight_id, guild_id, discord_id, helpers, required, set_by, now):
         with self.conn:
             self.conn.execute(
-                "INSERT INTO support_needs (fight_id, discord_id, helpers, required, set_by, set_utc) "
-                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (fight_id, discord_id) DO UPDATE SET helpers = excluded.helpers, "
-                "required = excluded.required, set_by = excluded.set_by, set_utc = excluded.set_utc",
-                (fight_id, str(discord_id), int(helpers), bool(required), str(set_by), iso(now)))
+                "INSERT INTO server_support_needs (fight_id, guild_id, discord_id, helpers, required, set_by, set_utc) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (fight_id, guild_id, discord_id) DO UPDATE SET "
+                "helpers = excluded.helpers, required = excluded.required, set_by = excluded.set_by, "
+                "set_utc = excluded.set_utc",
+                (fight_id, str(guild_id), str(discord_id), int(helpers), bool(required), str(set_by), iso(now)))
 
-    def clear_support_need(self, fight_id, discord_id):
+    def clear_support_need(self, fight_id, guild_id, discord_id):
         with self.conn:
             cur = self.conn.execute(
-                "DELETE FROM support_needs WHERE fight_id = ? AND discord_id = ?", (fight_id, str(discord_id)))
+                "DELETE FROM server_support_needs WHERE fight_id = ? AND guild_id = ? AND discord_id = ?",
+                (fight_id, str(guild_id), str(discord_id)))
         return cur.rowcount > 0
 
-    def support_needs(self, fight_id):
-        """{discord_id: {"helpers": n, "required": bool}}"""
+    def support_needs(self, fight_id, guild_id):
+        """{discord_id: {"helpers": n, "required": bool}} of one server."""
         rows = self.conn.execute(
-            "SELECT discord_id, helpers, required FROM support_needs WHERE fight_id = ?", (fight_id,)).fetchall()
+            "SELECT discord_id, helpers, required FROM server_support_needs WHERE fight_id = ? AND guild_id = ?",
+            (fight_id, str(guild_id))).fetchall()
         return {r["discord_id"]: {"helpers": r["helpers"], "required": bool(r["required"])} for r in rows}
 
     # ------------------------------------------------------------ parties / drafts
@@ -745,7 +867,8 @@ class DB:
     def player_parties(self, run_id, discord_id, statuses=("confirmed", "done")):
         marks = ",".join("?" for _ in statuses)
         return self.conn.execute(
-            f"""SELECT s.slot_key, s.start_utc, s.minutes, p.party_index, p.status, m.role
+            f"""SELECT s.slot_key, s.start_utc, s.minutes, p.party_index, p.status, m.role,
+                       p.id AS party_id, p.thread_id, p.slot_id
                 FROM party_members m JOIN parties p ON p.id = m.party_id JOIN slots s ON s.id = p.slot_id
                 WHERE p.run_id = ? AND m.discord_id = ? AND p.status IN ({marks}) ORDER BY s.start_utc""",
             (run_id, str(discord_id), *statuses)).fetchall()
@@ -872,17 +995,18 @@ class DB:
 
     # ---------------------------------------------------------------- Discord actions waiting on a permission
 
-    def add_retry(self, kind, key, guild_id, channel_id, what, payload, error, now, next_try):
-        """Store a failed action, or count another failure of a stored one (payload replaced by the caller's merge).
-        Returns True when it is new."""
+    def add_retry(self, kind, key, guild_id, channel_id, what, payload, error, now, next_try, renew=False):
+        """Store a failed action, or count another failure of a stored one (payload replaced by the caller's merge;
+        `renew` restarts its age, for new work merged in). Returns True when it is new."""
         with self.conn:
             row = self.conn.execute("SELECT id FROM discord_retries WHERE kind = ? AND key = ?",
                                     (kind, str(key))).fetchone()
             if row:
                 self.conn.execute("""UPDATE discord_retries SET attempts = attempts + 1, next_utc = ?, last_error = ?,
-                                     payload = ?, what = ?, channel_id = ? WHERE id = ?""",
+                                     payload = ?, what = ?, channel_id = ?,
+                                     created_utc = CASE WHEN ? THEN ? ELSE created_utc END WHERE id = ?""",
                                   (iso(next_try), error, payload, what,
-                                   None if channel_id is None else str(channel_id), row["id"]))
+                                   None if channel_id is None else str(channel_id), bool(renew), iso(now), row["id"]))
                 return False
             self.conn.execute("""INSERT INTO discord_retries (kind, key, guild_id, channel_id, what, payload,
                                      created_utc, next_utc, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -1135,14 +1259,41 @@ class DB:
             self.conn.execute("UPDATE prog_jobs SET status = ?, finished_utc = ?, last_error = ? WHERE id = ?",
                               (status, iso(now), (error or "")[:300] or None, job_id))
 
-    def retry_prog_job(self, job_id, due, error=None):
+    def retry_prog_job(self, job_id, due, error=None, failed=False, counted=True):
+        """Run the job again at `due`: a wait for logs to be uploaded (attempts), or after an FFLogs failure (errors).
+        `counted=False`: just wait (FFLogs' hourly budget is spent), neither count goes up."""
+        col = "errors" if failed else "attempts"
+        bump = f"{col} = {col} + 1, " if counted else ""
         with self.conn:
-            self.conn.execute("UPDATE prog_jobs SET attempts = attempts + 1, due_utc = ?, last_error = ? WHERE id = ?",
+            self.conn.execute(f"UPDATE prog_jobs SET {bump}due_utc = ?, last_error = ? WHERE id = ?",
                               (iso(due), (error or "")[:300] or None, job_id))
 
+    def count_fflogs_find(self, lodestone_id, found, now):
+        """A party search listed this character's reports: did they have the party's pulls?"""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO fflogs_find_stats (lodestone_id, tried, found, last_utc) VALUES (?, 1, ?, ?) "
+                "ON CONFLICT (lodestone_id) DO UPDATE SET tried = fflogs_find_stats.tried + 1, "
+                "found = fflogs_find_stats.found + EXCLUDED.found, last_utc = EXCLUDED.last_utc",
+                (str(lodestone_id), int(bool(found)), iso(now)))
+
+    def fflogs_find_stats(self, lodestone_ids):
+        """{lodestone_id: (tried, found)} for the characters that were ever looked for."""
+        ids = [str(i) for i in lodestone_ids]
+        if not ids:
+            return {}
+        return {r["lodestone_id"]: (r["tried"], r["found"]) for r in self.conn.execute(
+            "SELECT lodestone_id, tried, found FROM fflogs_find_stats WHERE lodestone_id = ANY(?)", (ids,))}
+
+    def queued_party_searches(self, but=None):
+        """How many parties have an FFLogs search waiting (hand-given logs not counted), other than `but`."""
+        return self.conn.execute(
+            "SELECT COUNT(DISTINCT party_id) FROM prog_jobs WHERE status = 'queued' AND reason = 'party_end' "
+            "AND report_code IS NULL AND party_id IS DISTINCT FROM ?", (but,)).fetchone()[0]
+
     def queued_prog_jobs_of_party(self, party_id):
-        return self.conn.execute("SELECT id, attempts FROM prog_jobs WHERE party_id = ? AND status = 'queued'",
-                                 (party_id,)).fetchall()
+        return self.conn.execute("SELECT id, attempts, report_code FROM prog_jobs WHERE party_id = ? "
+                                 "AND status = 'queued'", (party_id,)).fetchall()
 
     def fflogs_state_of_players(self, fight_id, discord_ids):
         """{discord_id: {"idx": highest prog map checkpoint of this fight or None, "scanned": any finished scan}}
@@ -1248,7 +1399,8 @@ class DB:
         `points_hash` is the fingerprint of the prog points the row's checkpoint was scored with. A `full` read (all
         recent reports) made with other points than the stored row's replaces `checkpoint_idx` instead of keeping the
         max, so a reach inflated by older points can drop, but only when that read re-read the report the stored best
-        came from (`seen_reports`, the codes it read; None = not known, allowed): a best pull past the newest reports, or
+        came from (`seen_reports`, the codes it read, less any the character could not be found in, as after a
+        rename; None = not known, allowed): a best pull past the newest reports, or
         in an archived report, cannot be rescored, so it is kept. Either way a full read marks the row with
         `points_hash` (it has been looked at with these points, found something or not). An incremental read keeps the
         max and the old mark, so the row stays due a full read. Returns True when the checkpoint was replaced."""
@@ -1339,6 +1491,262 @@ class DB:
                                    "WHERE lodestone_id = ANY(?)", (list(lodestone_ids),)):
             out.setdefault(r["lodestone_id"], dict.fromkeys(keys))["newest_report_start"] = r["newest_report_start"]
         return out
+
+    # ------------------------------------------------------------ small lookups used across modules
+
+    def days_with_parties(self, run_id):
+        return [r["day"] for r in self.conn.execute(
+            """SELECT DISTINCT substr(s.slot_key, 1, 10) AS day FROM parties p JOIN slots s ON s.id = p.slot_id
+               WHERE p.run_id = ? ORDER BY day""", (run_id,))]
+
+    def player_display_name(self, discord_id):
+        row = self.conn.execute("SELECT display_name FROM players WHERE discord_id = ?", (str(discord_id),)).fetchone()
+        return row["display_name"] if row else None
+
+    def run_guild_ids(self):
+        """Every server that has an event here."""
+        return {r["guild_id"] for r in self.conn.execute("SELECT DISTINCT guild_id FROM runs").fetchall()}
+
+    def play_counts(self, ids):
+        """{discord_id: parties played} for `ids`."""
+        marks = ", ".join("?" for _ in ids)
+        return {r["discord_id"]: r["n"] for r in self.conn.execute(
+            f"SELECT discord_id, COUNT(*) AS n FROM play_log WHERE discord_id IN ({marks}) GROUP BY discord_id", ids)}
+
+    def no_show_counts(self, ids):
+        """{discord_id: times swapped out or removed as a no-show} for `ids`."""
+        marks = ", ".join("?" for _ in ids)
+        return {r["player_id"]: r["n"] for r in self.conn.execute(
+            f"SELECT player_id, COUNT(*) AS n FROM party_changes WHERE reason_code = 'no_show' "
+            f"AND kind IN ('swap', 'remove') AND player_id IN ({marks}) GROUP BY player_id", ids)}
+
+    def signup_ids(self, run_id):
+        """Everyone with an availability row in the event."""
+        return {r[0] for r in self.conn.execute("SELECT discord_id FROM availability WHERE run_id = ?", (run_id,))}
+
+    # ------------------------------------------------------------ confirmations (bot/confirmations.py)
+
+    def slot(self, slot_id):
+        return self.conn.execute("SELECT * FROM slots WHERE id = ?", (slot_id,)).fetchone()
+
+    def slot_parties_with(self, slot_id, statuses):
+        """The slot's parties with one of `statuses`, in party order."""
+        marks = ",".join("?" for _ in statuses)
+        return self.conn.execute(f"SELECT * FROM parties WHERE slot_id = ? AND status IN ({marks}) ORDER BY party_index",
+                                 (slot_id, *statuses)).fetchall()
+
+    def confirmations_of_slot(self, slot_id):
+        return self.conn.execute("SELECT * FROM confirmations WHERE slot_id = ?", (slot_id,)).fetchall()
+
+    def add_pending_confirmations(self, run_id, slot_id, ids, now):
+        with self.conn:
+            for did in ids:
+                self.conn.execute("INSERT INTO confirmations (run_id, slot_id, discord_id, status, requested_utc) "
+                                  "VALUES (?, ?, ?, 'pending', ?)", (run_id, slot_id, did, iso(now)))
+
+    def answer_confirmation(self, run_id, slot_id, discord_id, status, now, code=None, text=None):
+        with self.conn:
+            cur = self.conn.execute(
+                """UPDATE confirmations SET status = ?, answered_utc = ?, reason_code = ?, reason_text = ?
+                   WHERE run_id = ? AND slot_id = ? AND discord_id = ?""",
+                (status, iso(now), code, text, run_id, slot_id, discord_id))
+            if cur.rowcount == 0:
+                self.conn.execute(
+                    """INSERT INTO confirmations (run_id, slot_id, discord_id, status, requested_utc, answered_utc,
+                                                  reason_code, reason_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (run_id, slot_id, discord_id, status, iso(now), iso(now), code, text))
+
+    def forget_confirmations(self, slot_id, ids):
+        with self.conn:
+            for did in ids:
+                self.conn.execute("DELETE FROM confirmations WHERE slot_id = ? AND discord_id = ?", (slot_id, did))
+
+    def confirm_prompts_of_slot(self, slot_id):
+        return self.conn.execute("SELECT * FROM confirm_prompts WHERE slot_id = ?", (slot_id,)).fetchall()
+
+    def save_confirm_prompt(self, slot_id, kind, channel_id, message_id, now, reminded_utc):
+        with self.conn:
+            self.conn.execute("INSERT INTO confirm_prompts (slot_id, kind, channel_id, message_id, posted_utc, "
+                              "reminded_utc) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (slot_id, kind) DO UPDATE SET "
+                              "channel_id = excluded.channel_id, message_id = excluded.message_id, "
+                              "posted_utc = excluded.posted_utc, reminded_utc = excluded.reminded_utc",
+                              (slot_id, kind, str(channel_id), str(message_id), iso(now), reminded_utc))
+
+    def slots_with_posted_confirmed_parties(self):
+        """Slots (id, start) with a confirmed party that has a thread, on days not cancelled, by start."""
+        return self.conn.execute(
+            """SELECT DISTINCT s.id, s.start_utc FROM slots s JOIN parties p ON p.slot_id = s.id
+               WHERE p.status = 'confirmed' AND (s.thread_id IS NOT NULL OR p.thread_id IS NOT NULL)
+                 AND NOT EXISTS (SELECT 1 FROM run_days d WHERE d.run_id = s.run_id
+                                 AND d.day = substr(s.slot_key, 1, 10) AND d.cancelled_utc IS NOT NULL)
+               ORDER BY s.start_utc, s.id""").fetchall()
+
+    # ------------------------------------------------------------ fights, checkpoints, prog_scores (bot/progscore.py)
+
+    def fight_by_short(self, short):
+        return self.conn.execute("SELECT * FROM fights WHERE lower(short_name) = lower(?)", (short,)).fetchone()
+
+    def create_fight(self, name, short):
+        """A new fight; a name already taken gets its short name added. Returns its id."""
+        if self.conn.execute("SELECT 1 FROM fights WHERE name = ?", (name,)).fetchone():
+            name = f"{name} ({short})"
+        return self.conn.execute("INSERT INTO fights (name, short_name) VALUES (?, ?) RETURNING id",
+                                 (name, short)).fetchone()["id"]
+
+    def replace_checkpoints(self, fight_id, rows):
+        """rows: [(idx, phase, name)]."""
+        self.conn.execute("DELETE FROM checkpoints WHERE fight_id = ?", (fight_id,))
+        self.conn.executemany("INSERT INTO checkpoints (fight_id, idx, phase, name) VALUES (?, ?, ?, ?)",
+                              [(fight_id, *r) for r in rows])
+
+    def remap_checkpoints(self, fight_id, encounter, remap):
+        """Rewrite every stored checkpoint number that belongs to this fight ({old: new}). Returns rows changed."""
+        changed = 0
+
+        def rewrite(select, update, params=()):
+            """`select` returns the row's key columns, then the checkpoint number last; `update` takes (new, *key)."""
+            nonlocal changed
+            for row in self.conn.execute(select, params).fetchall():
+                *key, old = tuple(row)
+                new = remap.get(old, old)
+                if new != old:
+                    self.conn.execute(update, (new, *key))
+                    changed += 1
+        runs = "(SELECT id FROM runs WHERE fight_id = ?)"
+        rewrite(f"SELECT run_id, day, discord_id, prog_index FROM day_snapshots "
+                f"WHERE prog_index IS NOT NULL AND run_id IN {runs}",
+                "UPDATE day_snapshots SET prog_index = ? WHERE run_id = ? AND day = ? AND discord_id = ?", (fight_id,))
+        rewrite(f"SELECT id, target_idx FROM parties WHERE target_idx IS NOT NULL AND run_id IN {runs}",
+                "UPDATE parties SET target_idx = ? WHERE id = ?", (fight_id,))
+        rewrite(f"SELECT party_id, target_idx FROM party_originals WHERE target_idx IS NOT NULL AND run_id IN {runs}",
+                "UPDATE party_originals SET target_idx = ? WHERE party_id = ?", (fight_id,))
+        rewrite("SELECT discord_id, fight_id, prog_index FROM player_prog WHERE fight_id = ?",
+                "UPDATE player_prog SET prog_index = ? WHERE discord_id = ? AND fight_id = ?", (fight_id,))
+        if encounter is not None:
+            for col in ("confirmed_idx", "latest_idx"):
+                rewrite(f"SELECT character_id, {col} FROM prog_scores WHERE encounter = {int(encounter)} "
+                        f"AND {col} IS NOT NULL",
+                        f"UPDATE prog_scores SET {col} = ? WHERE character_id = ? AND encounter = {int(encounter)}")
+        return changed
+
+    def prog_score(self, char_id, encounter):
+        return self.conn.execute("SELECT * FROM prog_scores WHERE character_id = ? AND encounter = ?",
+                                 (char_id, encounter)).fetchone()
+
+    def prog_scores_of_character(self, char_id):
+        return self.conn.execute("SELECT * FROM prog_scores WHERE character_id = ? ORDER BY encounter",
+                                 (char_id,)).fetchall()
+
+    def save_prog_state(self, char_id, encounter, state_json, now, only_new=False):
+        """Store a character's scorer state; `only_new` leaves an existing row alone."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO prog_scores (character_id, encounter, state, updated_utc) VALUES (?, ?, ?, ?) "
+                + ("ON CONFLICT DO NOTHING" if only_new else
+                   "ON CONFLICT (character_id, encounter) DO UPDATE SET state = excluded.state, "
+                   "updated_utc = excluded.updated_utc"),
+                (char_id, encounter, state_json, iso(now)))
+
+    def set_prog_result(self, char_id, encounter, latest_idx, mode, now, confirmed=None):
+        """Store a scoring run's highest as `latest`; with `confirmed` ((idx, when)), also the confirmed prog."""
+        with self.conn:
+            self.conn.execute("UPDATE prog_scores SET latest_idx = ?, latest_mode = ?, latest_utc = ? "
+                              "WHERE character_id = ? AND encounter = ?", (latest_idx, mode, iso(now), char_id, encounter))
+            if confirmed is not None:
+                self.conn.execute("UPDATE prog_scores SET confirmed_idx = ?, confirmed_mode = ?, confirmed_utc = ? "
+                                  "WHERE character_id = ? AND encounter = ?",
+                                  (confirmed[0], mode, iso(confirmed[1]), char_id, encounter))
+
+    # ------------------------------------------------------------ characters and claims (bot/characters.py)
+
+    def characters_of(self, discord_id):
+        return self.conn.execute("SELECT * FROM characters WHERE discord_id = ? ORDER BY id",
+                                 (str(discord_id),)).fetchall()
+
+    def character(self, char_id, discord_id=None):
+        """A character by row id; with `discord_id`, only if it belongs to that player (else None)."""
+        if discord_id is None:
+            return self.conn.execute("SELECT * FROM characters WHERE id = ?", (char_id,)).fetchone()
+        return self.conn.execute("SELECT * FROM characters WHERE id = ? AND discord_id = ?",
+                                 (char_id, str(discord_id))).fetchone()
+
+    def character_named(self, name, world, discord_id=None):
+        """A character by name and world (any case); with `discord_id`, only that player's."""
+        if discord_id is None:
+            return self.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
+                                     (name, world)).fetchone()
+        return self.conn.execute(
+            "SELECT * FROM characters WHERE discord_id = ? AND lower(name) = lower(?) AND lower(world) = lower(?)",
+            (str(discord_id), name, world)).fetchone()
+
+    def _hand_over_party_searches(self, where, params):
+        """A waiting party search is stored under one member's character only to have a row to hang on; before that
+        character is deleted (which would cascade the search away), give it to another character of the party's
+        members."""
+        self.conn.execute(
+            f"""UPDATE prog_jobs j SET character_id = (
+                    SELECT c.id FROM party_members m JOIN characters c ON c.discord_id = m.discord_id
+                    WHERE m.party_id = j.party_id AND NOT ({where}) ORDER BY c.id LIMIT 1)
+                WHERE j.reason = 'party_end' AND j.status = 'queued' AND j.report_code IS NULL
+                  AND j.character_id IN (SELECT id FROM characters c WHERE {where})
+                  AND EXISTS (SELECT 1 FROM party_members m JOIN characters c ON c.discord_id = m.discord_id
+                              WHERE m.party_id = j.party_id AND NOT ({where}))""",
+            (*params, *params, *params))
+
+    def delete_character(self, char_id, discord_id):
+        """True when the player's character was deleted."""
+        with self.conn:
+            self._hand_over_party_searches("c.id = ?", (char_id,))
+            cur = self.conn.execute("DELETE FROM characters WHERE id = ? AND discord_id = ?",
+                                    (char_id, str(discord_id)))
+        return cur.rowcount > 0
+
+    def claim(self, discord_id):
+        return self.conn.execute("SELECT * FROM character_claims WHERE discord_id = ?", (str(discord_id),)).fetchone()
+
+    def start_claim(self, discord_id, name, world, token, now):
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO character_claims (discord_id, name, world, token, token_utc) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT (discord_id) DO UPDATE SET name = excluded.name, world = excluded.world,
+                     token = excluded.token, token_utc = excluded.token_utc, last_try_utc = NULL""",
+                (str(discord_id), name, world, token, iso(now)))
+
+    def renew_claim(self, discord_id, token, now):
+        with self.conn:
+            self.conn.execute("UPDATE character_claims SET token = ?, token_utc = ? WHERE discord_id = ?",
+                              (token, iso(now), str(discord_id)))
+
+    def touch_claim(self, discord_id, now):
+        with self.conn:
+            self.conn.execute("UPDATE character_claims SET last_try_utc = ? WHERE discord_id = ?",
+                              (iso(now), str(discord_id)))
+
+    def complete_claim(self, discord_id, lodestone_id, name, world, now):
+        """Store the verified character (taking it from another player who held it) and end the claim.
+        Returns (character row, displaced owner id or None)."""
+        did = str(discord_id)
+        with self.conn:
+            other = self.conn.execute("SELECT discord_id FROM characters WHERE lodestone_id = ? AND discord_id != ?",
+                                      (lodestone_id, did)).fetchone()
+            if other:
+                self._hand_over_party_searches("c.lodestone_id = ?", (lodestone_id,))
+                self.conn.execute("DELETE FROM characters WHERE lodestone_id = ?", (lodestone_id,))
+            self.conn.execute(
+                """INSERT INTO characters (discord_id, lodestone_id, name, world, verified_utc) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT (lodestone_id) DO UPDATE SET name = excluded.name, world = excluded.world,
+                     verified_utc = excluded.verified_utc""",
+                (did, lodestone_id, name, world, iso(now)))
+            self.conn.execute("DELETE FROM character_claims WHERE discord_id = ?", (did,))
+        row = self.conn.execute("SELECT * FROM characters WHERE lodestone_id = ?", (lodestone_id,)).fetchone()
+        return row, (other["discord_id"] if other else None)
+
+    def sync_character(self, char_id, name, world, fflogs_id, now):
+        """Store what FFLogs says about a character. Returns the updated row."""
+        with self.conn:
+            self.conn.execute("UPDATE characters SET name = ?, world = ?, fflogs_id = ?, synced_utc = ? WHERE id = ?",
+                              (name, world, fflogs_id, iso(now), char_id))
+        return self.character(char_id)
 
     def characters_with_scores(self, char_ids):
         """{character_id: {"lodestone_id", "scores": {encounter: (confirmed_idx, confirmed_utc)}}}"""
@@ -1550,12 +1958,14 @@ class DB:
         return [r for r in rows if (since is None or r["created_utc"] >= iso(since))
                 and (include_dismissed or r["dismissed_utc"] is None)]
 
-    def parties_ended_after(self, discord_id, fight_id, after_utc):
-        """Ids of parties of this fight the player was in that ended after `after_utc` (their later, "clean" parties)."""
+    def parties_ended_after(self, discord_id, fight_id, after_utc, until_utc):
+        """Ids of parties of this fight the player was in that ended after `after_utc` and by `until_utc` (their later,
+        "clean" parties, as known then)."""
         rows = self.conn.execute(
             """SELECT p.id FROM party_members m JOIN parties p ON p.id = m.party_id JOIN runs r ON r.id = p.run_id
-               WHERE m.discord_id = ? AND r.fight_id = ? AND p.ended_utc IS NOT NULL AND p.ended_utc > ?""",
-            (str(discord_id), fight_id, after_utc)).fetchall()
+               WHERE m.discord_id = ? AND r.fight_id = ? AND p.ended_utc IS NOT NULL AND p.ended_utc > ?
+                 AND p.ended_utc <= ?""",
+            (str(discord_id), fight_id, after_utc, until_utc)).fetchall()
         return [r["id"] for r in rows]
 
     def dismiss_holdback(self, holdback_id, by, now, note=""):
@@ -1634,9 +2044,12 @@ class DB:
         if party is None or party["ended_utc"] or party["status"] not in ("confirmed", "done"):
             return False
         with self.conn:
-            self.conn.execute("UPDATE parties SET status = 'done', ended_utc = ?, ended_by = ?, scheduled_end_utc = ? "
-                              "WHERE id = ?", (iso(now), str(by), iso(scheduled_end) if scheduled_end else None,
-                                               party_id))
+            won = self.conn.execute(                    # only one ender wins, even against another process
+                "UPDATE parties SET status = 'done', ended_utc = ?, ended_by = ?, scheduled_end_utc = ? "
+                "WHERE id = ? AND ended_utc IS NULL RETURNING id",
+                (iso(now), str(by), iso(scheduled_end) if scheduled_end else None, party_id)).fetchone()
+            if won is None:
+                return False
             self.conn.executemany(
                 "INSERT INTO play_log (slot_id, discord_id, minutes) VALUES (?, ?, ?) "
                 "ON CONFLICT (slot_id, discord_id) DO UPDATE SET minutes = excluded.minutes",

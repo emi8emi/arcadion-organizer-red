@@ -2,6 +2,7 @@
 
 `ctx.get_channel` is an async callable (channel id -> channel or thread) that the bot sets. Tests pass fakes.
 """
+import asyncio
 import logging
 
 import discord
@@ -69,12 +70,23 @@ async def party_thread(ctx, run, slot, party, channel):
     return thread
 
 
+_posting = {}                                             # (run id, day) -> lock: one posting of a day at a time
+
+
 async def post_day_parties(ctx, run, day, channel, skip_ended=False):
     """Create one thread per approved party of the day and post its message there, then ask its members to confirm.
     Returns (parties posted, errors).
 
     Safe to run again after a failure: a party that has a thread reuses it and a party that was announced is skipped.
+    Two postings of the same day (approve pressed twice, or approve while a retry posts it) take turns, so the second
+    finds the parties posted instead of making a second thread for each.
     """
+    lock = _posting.setdefault((run["id"], day), asyncio.Lock())
+    async with lock:
+        return await _post_day_parties(ctx, run, day, channel, skip_ended)
+
+
+async def _post_day_parties(ctx, run, day, channel, skip_ended):
     checkpoints = ctx.db.checkpoints(run["fight_id"])
     posted, errors, refused = 0, [], False
     for slot, parties in ctx.db.approved_slots(run["id"], day):

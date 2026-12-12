@@ -35,8 +35,8 @@ every problem at once.
 * Only `name` and `days` are required (and `content` for `roles` events). `days` is a list (a date, or an object that can override
   `first_start`, `last_start`, `slot_minutes` and `cutoff_at` for that day) or a range `{"from", "to"}`. Pick any
   days: skip some, or spread them over weeks, up to `max_run_days`.
-* A day's slot starts are `first_start`, then every `slot_minutes`, up to and including `last_start`. They no longer
-  have to sit on the old 08:00 grid. Slot times are in the grid timezone (`timezone` in `config.json`);
+* A day's slot starts are `first_start`, then every `slot_minutes`, up to and including `last_start`, at most 25 a day
+  (a player's slot menu holds 25). They no longer have to sit on the old 08:00 grid. Slot times are in the grid timezone (`timezone` in `config.json`);
   `cutoff_at`, `cutoff.time` and `open_at` are read in `cutoff_timezone` (default: the grid timezone; the guided
   form fills in the organizer's own timezone). It must be a real zone name like Europe/London: legacy names like EST
   are refused.

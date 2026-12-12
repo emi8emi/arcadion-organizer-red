@@ -13,7 +13,7 @@ solver export does contain from/to entries, because the solver reads them.
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from .db import parse_iso
+from .db import iso, parse_iso
 
 # category -> (label, default compatibility weight); cfg["feedback_weights"] overrides the weights
 FEEDBACK_CATEGORIES = {"toxic": ("Toxic or hostile behaviour", 1.0),
@@ -405,7 +405,7 @@ def demoted_players(db, cfg, as_of, fight_id):
         if not (any(len(who) >= one for who in parties.values()) or big >= parties_needed):
             continue
         flagged = set(parties)
-        clean = [p for p in db.parties_ended_after(target, fight_id, last[target]) if p not in flagged]
+        clean = [p for p in db.parties_ended_after(target, fight_id, last[target], iso(as_of)) if p not in flagged]
         if len(clean) >= cfg.get("demote_recover_parties", 2):
             continue
         out[target] = {"reporters": len(set().union(*parties.values())), "parties": len(parties), "clean": len(clean),

@@ -293,8 +293,9 @@ async def confirm_end(ctx, interaction, party_id, override):
         return await interaction.response.edit_message(content="Someone already ended this party.", view=None)
     if now < parse_iso(party["start_utc"]):
         return await interaction.response.edit_message(content="The slot has not started yet.", view=None)
-    ctx.db.end_party(party_id, now, interaction.user.id, minutes_played(party, now),
-                     actor_id=interaction.user.id, override=override, scheduled_end=slot_end(party))
+    if not ctx.db.end_party(party_id, now, interaction.user.id, minutes_played(party, now),
+                            actor_id=interaction.user.id, override=override, scheduled_end=slot_end(party)):
+        return await interaction.response.edit_message(content="Someone already ended this party.", view=None)
     await interaction.response.edit_message(content="✅ Marked as ended. The rating button is in the thread.", view=None)
     from .prog_queue import enqueue_party_end
     enqueue_party_end(ctx, party_id)                 # look the members up on FFLogs once the logs are up

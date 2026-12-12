@@ -23,7 +23,8 @@ docker compose up -d --build                         # bot + db + migrate; test 
 ```
 
 Dashboard: `cd dashboard/server && uv run uvicorn app.main:app --port 8000`; web (SvelteKit 5): `cd dashboard/web && npm run dev`
-(proxies `/api` to :8000).
+(proxies `/api` to :8000). Dashboard auth tests need its env: `cd dashboard/server && uv run --with pytest python -m
+pytest` (skipped from the root).
 
 Tests: each test process migrates one Postgres schema and empties its tables before each test (`shared_db_url`;
 the plain `db_url` fixture still gives a fresh schema for tests that look at migrations). DB URL comes

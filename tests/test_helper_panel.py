@@ -97,11 +97,11 @@ def test_flagging_a_player_who_needs_support(ctx, make_run):
     modal = helper_panel.SupportModal(view)
     modal.who._values, modal.count._values, modal.mode._values = [CY], ["3"], ["hard"]
     run_async(modal.on_submit(organizer(user_id=500)))
-    assert ctx.db.support_needs(1)["3"] == {"helpers": 3, "required": True} and "(required)" in view.text()
+    assert ctx.db.support_needs(1, 100)["3"] == {"helpers": 3, "required": True} and "(required)" in view.text()
     assert [o.value for o in view.remove.options] == ["s:3"]
     assert "no longer needs support" in pick(view, view.remove, ["s:3"]).text
-    assert ctx.db.support_needs(1) == {}
-    assert "between 1 and 7" in helper_panel.flag(ctx, ctx.db.fight(1), CY, 9, False, 500)
+    assert ctx.db.support_needs(1, 100) == {}
+    assert "between 1 and 7" in helper_panel.flag(ctx, ctx.db.fight(1), 100, CY, 9, False, 500)
 
 
 def test_the_panel_belongs_to_the_organizer_who_opened_it(ctx):

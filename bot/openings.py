@@ -15,25 +15,16 @@ log = logging.getLogger("raidbot")
 ANNOUNCE_COLOR = 0x8E6CEF
 
 
-async def announcement(ctx, run, rows):
-    """The message posted when an event opens: (content, embed). The content is only the role ping (pings inside an
-    embed don't notify); the card holds the organizer's text, one field per day with its signup cutoff, and a lyric
-    footer when the server has a lyrics source (/settings set lyrics)."""
+async def announcement(ctx, run):
+    """The message posted when an event opens: (content, embed, view), as `announce_card.render_card` builds it,
+    plus a lyric footer when the server has a lyrics source (/settings set lyrics)."""
+    from .announce_card import render_card
     from .lyrics import footer
-    spec = events.spec_from_run(ctx.db, run, ctx.cfg, ctx.grid)
-    a = spec.get("announce") or {}
-    ping = f"<@&{a['ping_role_id']}>" if a.get("ping_role_id") else None
-    text = (a.get("message") + "\n\n") if a.get("message") else ""
-    card = discord.Embed(title=f"{run['name']} — signups are open!"[:256], color=ANNOUNCE_COLOR,
-                         description=(text + "➜ Sign up with **/availability**. Each day closes at its time below.")[:4000])
-    for r in rows[:25]:
-        cut = cutoff_of(r)
-        card.add_field(name=f"📅 {day_label(r['day'])}", inline=True,
-                       value=f"closes {discord.utils.format_dt(cut, 'f')}\n({discord.utils.format_dt(cut, 'R')})")
+    content, card, view = render_card(ctx, run)
     lyric = await footer(ctx, run["guild_id"])
     if lyric:
         card.set_footer(text=lyric)
-    return ping, card
+    return content, card, view
 
 
 async def announce(ctx, run, rows):
@@ -44,6 +35,8 @@ async def announce(ctx, run, rows):
         return ""
     try:
         await post_announcement(ctx, run, rows, channel_id)
+    except OtherServer:
+        return f"\n⚠ <#{channel_id}> is not a channel of this server, so I didn't post the announcement there."
     except Exception as e:
         log.warning("could not post the announcement of %s in channel %s", run["name"], channel_id, exc_info=True)
         text = (f"\n⚠ I could not post the announcement in <#{channel_id}>. I need View Channel and Send Messages "
@@ -57,13 +50,22 @@ async def announce(ctx, run, rows):
     return f"\nAnnounced in <#{channel_id}>."
 
 
+class OtherServer(Exception):
+    """The announce channel (an id typed into an event file) belongs to another server."""
+
+
 async def post_announcement(ctx, run, rows, channel_id):
-    """Post the announcement now (raises what Discord raises) and remember it."""
+    """Post the announcement now (raises what Discord raises, or OtherServer) and remember it, with the card's hash."""
+    from .announce_card import card_hash
     channel = await ctx.get_channel(int(channel_id))
-    content, card = await announcement(ctx, run, rows)
-    message = await channel.send(content, embed=card,
+    guild = getattr(channel, "guild", None)
+    if guild is not None and str(guild.id) != str(run["guild_id"]):
+        raise OtherServer(channel_id)
+    content, card, view = await announcement(ctx, ctx.db.run(run["id"]))
+    message = await channel.send(content, embed=card, **({"view": view} if view else {}),
                                  allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False))
     ctx.db.set_announce_message(run["id"], message.id)
+    ctx.db.set_card_hash(run["id"], card_hash(content, card, view))
 
 
 @retries.runner("announce")
@@ -75,11 +77,14 @@ async def _retry_announce(ctx, payload):
     channel_id = (spec.get("announce") or {}).get("channel_id")
     if not channel_id:
         return None
-    await post_announcement(ctx, run, ctx.db.run_days(run["id"]), channel_id)
+    try:
+        await post_announcement(ctx, run, ctx.db.run_days(run["id"]), channel_id)
+    except OtherServer:
+        return None
     return True
 
 
-async def open_run(ctx, guild_id, run):
+async def open_run(ctx, guild_id, run, actor_id=None):
     """Open a draft run. Returns (ok, text); the text is the reply for an organizer."""
     if run["status"] == "open":
         return False, f"**{run['name']}** is already open."
@@ -90,6 +95,7 @@ async def open_run(ctx, guild_id, run):
         return False, ("Every day of this run is already past its cutoff, so nobody could sign up. "
                        "Move a day's cutoff in /run edit first.")
     ctx.db.set_run_status(run["id"], "open")
+    ctx.db.log_run(run["id"], actor_id, "open", ctx.now())
     ctx.db.clear_open_at(run["id"])
     closed = len(rows) - len(still_open)
     text = (f"**{run['name']}** is open. Players sign up with /availability; "

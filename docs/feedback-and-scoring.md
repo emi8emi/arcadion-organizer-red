@@ -79,7 +79,8 @@ the database for pair-compatibility work later, but nobody is asked for them and
       `prog_scores` are rebuilt from the cache. A character FFLogs does not know (or hides) is asked again only at the
       next recheck.
     * **Jobs:** a newly verified character gets a `register` job; there is no scheduled refresh: a character is looked at
-      again (an incremental `refresh`, only reports newer than the last scan) when its player signs up or a prog point
+      again (an incremental `refresh`: reports newer than the last scan, plus those of the day before the newest one
+      it saw, which may have been a live log still uploading) when its player signs up or a prog point
       file changes while they are signed up (see the stale-prog recheck above). `prog_refresh_days` (0 = off) brings
       back a scan of every linked character that often; a new prog point file queues `register`
       jobs for characters with nothing mapped on it. `prog_register_per_minute` (1) per minute. **Budget guard:**
@@ -106,15 +107,28 @@ the database for pair-compatibility work later, but nobody is asked for them and
   * **`/debug apilist <name> <world> [sizes]`** (organizers): measures what listing the newest N reports (default 30, 60
     and 90) costs when every report carries its pulls of the fight (`fights(encounterID)` with `kill`, `lastPhase`,
     `fightPercentage`), and shows how many reports had pulls, the top phase and whether the fight was cleared. Stores nothing.
-  * **Party ended** (button, or the automatic end): each member's character is looked up `prog_party_delay_minutes` (15)
-    later, reading only pulls inside the party's window: from the earlier of the slot's start and **🎮 We started** to
-    the real end (**🏁 We actually finished**, else the end), ± `prog_window_margin_minutes` (30). A margin stops at a
-    party with a player in common right before or after (its end, its 🎮 or slot start), so back-to-back parties don't
-    take each other's pulls; the party's own time is never cut. No pulls yet: retried after 2 h and 12 h.
-    The party's **furthest checkpoint** is the highest one at least two members reached in the window. Every member's
-    first lookup is waited for; once two members have logs, the ones being retried are given up on.
-  * **🏁 We actually finished** after the lookups: waiting lookups get the wider window and run 15 minutes after the press
-    (so the last pulls are uploaded); members already looked up are looked up again. Pressed once per party.
+  * **Party ended** (button, or the automatic end): one search for the party, `prog_party_delay_minutes` (15) later,
+    reading only pulls inside the party's window: from the earlier of the slot's start and **🎮 We started** to the
+    real end (**🏁 We actually finished**, else the end), ± `prog_window_margin_minutes` (30). A margin stops at a party
+    with a player in common right before or after (its end, its 🎮 or slot start), so back-to-back parties don't take
+    each other's pulls; the party's own time is never cut. A report counts when it ran into the window, so one log
+    for the whole evening that started hours earlier is read.
+    * **Who is looked up:** the characters the members brought, the one FFLogs found most often before first
+      (`fflogs_find_stats`, by Lodestone id; someone never tried counts as even). The first whose reports have the
+      party's pulls ends the listing: that report has everyone in it, so the other members are scored from it without
+      a listing of their own. A character FFLogs doesn't know (or hides) is passed over, not retried.
+    * **Alts:** when nobody's brought character turns anything up, the members' other characters are tried, but only
+      while this hour's party budget (`prog_party_budget_share`) still covers every party waiting to be searched, at
+      `prog_party_search_points` (30, a rough figure) each, on top of this one.
+    * **Nothing found:** searched again after 2 h and 12 h (`prog_party_retry_minutes`, logs not uploaded yet), then
+      recorded as no logs. **FFLogs trouble** delays the search 10, 20, … minutes (at most 2 h) and gives up after
+      `prog_job_max_errors` (12) failures in a row.
+    * **Split fights** (M12S): each part's pulls are scored against that part's points; a later part counts every point
+      of the earlier ones as reached.
+    The party's **furthest checkpoint** is the highest one at least two members reached in the window (one is enough
+    when only one has logs); a member counts through any of their characters.
+  * **🏁 We actually finished** after the search: a waiting search gets the wider window and runs 15 minutes after the
+    press (so the last pulls are uploaded); a finished one runs again. Pressed once per party.
   * **Organizers' channel** (no pings; posted by the FFLogs minute loop, once per stored result): how far the party got,
     how many members had logs, up to 5 report links and the party's thread, with **✅ Correct** / **❌ Wrong** (the latest
     press is stored with who and when, `party_fflogs.verdict`). When nothing was found it says so, and **📎 Add log

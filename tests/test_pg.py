@@ -59,3 +59,45 @@ def test_a_statement_outside_a_block_commits_by_itself(db_url):
     assert other.execute("SELECT COUNT(*) FROM players").fetchone()[0] == 1
     assert not conn.in_transaction
     conn.close(), other.close()
+
+
+def test_a_query_stuck_behind_a_lock_gives_up_instead_of_freezing_the_bot(db_url):
+    """DB calls run on the event loop: one waiting on a migration's table lock must fail, not hang every command."""
+    import time
+    import psycopg
+    conn, other = Conn(db_url), Conn(db_url)
+    conn.execute("CREATE TABLE IF NOT EXISTS lock_probe (x INTEGER)")
+    assert conn.execute("SHOW statement_timeout").fetchone()[0] == "30s"
+    with other:
+        other.execute("LOCK TABLE lock_probe IN ACCESS EXCLUSIVE MODE")          # like an ALTER TABLE in progress
+        began = time.monotonic()
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            conn.execute("SELECT * FROM lock_probe")
+        assert time.monotonic() - began < 10
+
+
+def test_the_first_transaction_after_the_database_dropped_the_connection_reconnects(db_url):
+    conn, admin = Conn(db_url), Conn(db_url)
+    conn.execute("CREATE TABLE IF NOT EXISTS reconnect_probe (x INTEGER)")
+    pid = conn.execute("SELECT pg_backend_pid()").fetchone()[0]
+    admin.execute("SELECT pg_terminate_backend(?)", (pid,))                     # like a database restart
+    with conn:
+        conn.execute("INSERT INTO reconnect_probe VALUES (1)")
+    assert admin.execute("SELECT count(*) FROM reconnect_probe").fetchone()[0] == 1
+
+
+def test_credentials_can_come_from_the_environment_instead_of_the_url(db_url, monkeypatch):
+    """docker-compose passes PGUSER / PGPASSWORD, so a password with @ / : # % can't break the URL."""
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+    parts = conninfo_to_dict(db_url)
+    monkeypatch.setenv("PGUSER", parts.pop("user"))
+    monkeypatch.setenv("PGPASSWORD", parts.pop("password", "") or "")
+    conn = Conn(make_conninfo(**parts))
+    assert conn.execute("SELECT 1").fetchone()[0] == 1
+
+
+def test_compose_keeps_the_password_out_of_the_database_url():
+    from pathlib import Path
+    compose = (Path(__file__).resolve().parent.parent / "docker-compose.yml").read_text()
+    urls = [line for line in compose.splitlines() if "DATABASE_URL:" in line]
+    assert urls and not any("POSTGRES_PASSWORD" in line for line in urls)

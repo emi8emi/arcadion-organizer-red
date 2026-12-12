@@ -54,7 +54,7 @@ def test_a_backed_claim_is_an_event(ctx, make_run, clock):
 
 def test_a_claim_confirmed_soon_after_counts_late_does_not(ctx, make_run, clock):
     run, pa = setup(ctx, make_run, clock)
-    ctx.db.conn.execute("UPDATE players SET prog_index = 3 WHERE discord_id IN ('1', '2')")
+    ctx.db.conn.execute("UPDATE player_prog SET prog_index = 3 WHERE fight_id = 1 AND discord_id IN ('1', '2')")
     char(ctx, 1, confirmed=3, confirmed_utc=NOW + timedelta(days=10))
     char(ctx, 2, confirmed=3, confirmed_utc=NOW + timedelta(days=40))
     snapshot(ctx, run)
@@ -64,7 +64,7 @@ def test_a_claim_confirmed_soon_after_counts_late_does_not(ctx, make_run, clock)
 
 def test_unbacked_needs_thirty_days_and_play_since(ctx, make_run, clock):
     run, pa = setup(ctx, make_run, clock)
-    ctx.db.conn.execute("UPDATE players SET prog_index = 5 WHERE discord_id IN ('1', '2')")
+    ctx.db.conn.execute("UPDATE player_prog SET prog_index = 5 WHERE fight_id = 1 AND discord_id IN ('1', '2')")
     char(ctx, 1, confirmed=1)
     char(ctx, 2, confirmed=1)
     snapshot(ctx, run)
@@ -115,7 +115,7 @@ def test_override_replaces_the_band(ctx):
 def test_a_claim_confirmed_late_is_never_unbacked(ctx, make_run, clock):
     """FFLogs moved past the claim only later (confirmed_utc moves with every new high): no event, never a 0."""
     run, pa = setup(ctx, make_run, clock)
-    ctx.db.conn.execute("UPDATE players SET prog_index = 3 WHERE discord_id = '2'")
+    ctx.db.conn.execute("UPDATE player_prog SET prog_index = 3 WHERE fight_id = 1 AND discord_id = '2'")
     char(ctx, 2, confirmed=5, confirmed_utc=NOW + timedelta(days=60))
     snapshot(ctx, run)
     ctx.db.upsert_progress("L2", 1, {"last_played_utc": iso(NOW + timedelta(days=60))}, NOW)

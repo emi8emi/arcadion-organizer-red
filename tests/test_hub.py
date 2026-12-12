@@ -32,8 +32,8 @@ def test_who_signed_up_shows_prog_roles_helpers_and_support(ctx, make_run, clock
     add_player(ctx, run, 1, ["main_tank", "off_tank"], 2, [S2], name="Alice")
     add_player(ctx, run, 2, ["regen"], 8, [S2], name="Bob")
     add_player(ctx, run, 3, ["melee"], 5, [S2], name="Cy")
-    ctx.db.grant_helper(run["fight_id"], "2", "9", ctx.now())
-    ctx.db.set_support_need(run["fight_id"], "1", 2, True, "9", ctx.now())
+    ctx.db.grant_helper(run["fight_id"], 100, "2", "9", ctx.now())
+    ctx.db.set_support_need(run["fight_id"], 100, "1", 2, True, "9", ctx.now())
     ctx.db.set_limits(run["id"], "3", ctx.cfg, drop_checkpoints=2)                # Cy (prog 5) plays down to 3
     ctx.db.upsert_player(4, "Dee", now=ctx.now())
     ctx.db.set_day_availability(run["id"], "4", D2, [S2])                         # ticked without roles or prog

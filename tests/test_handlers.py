@@ -10,7 +10,7 @@ from bot import handlers
 from bot.db import split_roles
 from bot.solver_io import fingerprint, build_signups, import_draft
 from bot.views import AvailabilityView, DoneButton, LimitsButton
-from conftest import (pick_roles, add_party_players, draft_for_day, NOW, ORGANIZER_ROLE_ID, SLOT, FakeAttachment, add_player, draft_for, fill_one_party,
+from conftest import (shown, pick_roles, add_party_players, draft_for_day, NOW, ORGANIZER_ROLE_ID, SLOT, FakeAttachment, add_player, draft_for, fill_one_party,
                       organizer, player, run_async)
 
 
@@ -221,7 +221,7 @@ def test_menu_saves_every_click(ctx, make_run):
         msg = it.response.sent[0]
         view = msg["view"]
         assert isinstance(view, AvailabilityView) and msg["ephemeral"] is True
-        assert len(view.children) == 7           # Roles, Limits, Done, prog, day, character, slots
+        assert len(view.children) == 8           # Roles, Limits, Done, Timezone, prog, day, character, slots
         assert [o.value for o in view.prog_select.options] == [str(i) for i in range(20)]
         assert [o.value for o in view.day_select.options] == ["2026-11-01", "2026-11-02", "2026-11-03"]
         assert "Prog: **not set**" in msg["content"] and msg["content"].count("<t:") == 4   # the picked day's cutoff plus one per day
@@ -234,7 +234,7 @@ def test_menu_saves_every_click(ctx, make_run):
 
         view.prog_select._values = ["11"]
         await view.prog_select.callback(player(5))
-        assert ctx.db.get_player(5)["prog_index"] == 11
+        assert ctx.db.get_player(5, 1)["prog_index"] == 11
         assert [o.value for o in view.prog_select.options if o.default] == ["11"]
 
         view.day_select._values = ["2026-11-02"]
@@ -278,7 +278,7 @@ def test_menu_limits_modal_saves_and_validates(ctx, make_run):
         await button.callback(early)
         assert not early.response.modals and "Pick prog first" in early.text
 
-        ctx.db.upsert_player(5, "Ann", prog_index=11, now=NOW)
+        ctx.db.upsert_player(5, "Ann", prog_index=11, fight_id=1, now=NOW)
         off = player(5)                                         # the per-run field is hidden unless enable_per_run_limit
         await button.callback(off)
         assert off.response.modals[0].per_run is None and len(off.response.modals[0].children) == 2
@@ -319,7 +319,7 @@ def test_menu_limits_modal_saves_and_validates(ctx, make_run):
 
 def test_limits_modal_preselects_the_lowest_checkpoint_until_something_is_saved(ctx, make_run):
     run = make_run()
-    ctx.db.upsert_player(5, "Ann", prog_index=11, now=NOW)
+    ctx.db.upsert_player(5, "Ann", prog_index=11, fight_id=1, now=NOW)
 
     async def preselected():
         it = player(5, "Ann")
@@ -411,17 +411,17 @@ def test_myschedule_shows_ticks_and_only_confirmed_parties(ctx, make_run):
     run = make_run()
     ids = fill_one_party(ctx, run, SLOT)
     it = do(ctx, handlers.myschedule, player(1))
-    assert "Slots you ticked (1)" in it.text and "<t:" in it.text and "Roles: Main tank" in it.text
-    assert "confirmed parties" not in it.text
+    assert "ticked <t:" in shown(it) and "Roles: Main tank" in shown(it)
+    assert "✅" not in shown(it)
 
     import_draft(ctx.db, run, draft_for(ctx, run, [str(i) for i in ids]), ctx.cfg)
     it = do(ctx, handlers.myschedule, player(1))
-    assert "draft is with the organizers" in it.text and "as Main tank" not in it.text      # drafts stay private
+    assert "draft is with the organizers" in shown(it) and "as Main tank" not in shown(it)  # drafts stay private
 
     with ctx.db.conn:
         ctx.db.conn.execute("UPDATE parties SET status = 'confirmed'")
     it = do(ctx, handlers.myschedule, player(1))
-    assert "Your confirmed parties" in it.text and "as Main tank" in it.text
+    assert "✅" in shown(it) and "as Main tank" in shown(it)
 
 
 def test_myschedule_without_runs(ctx):
@@ -478,6 +478,69 @@ def test_import_stores_a_draft(ctx, make_run):
     assert "Draft stored" in it.text and "1 parties in 1 slots, 8 players seated" in it.text
     assert "nothing is posted to players" in it.text and "Only 0 signed up" in it.text
     assert len(ctx.db.parties(run["id"])) == 1
+
+
+def test_a_draft_of_a_forced_export_is_imported_without_naming_its_day(ctx, make_run):
+    from conftest import draft_for_day
+    run = make_run(status="open", per_day=True)
+    ids = fill_one_party(ctx, run, SLOT)
+    do(ctx, handlers.draft_export, organizer(), None, "2026-11-02", True)
+    body = json.dumps(draft_for_day(ctx, run, "2026-11-02", SLOT, [str(i) for i in ids])).encode()
+    it = do(ctx, handlers.draft_import, organizer(), FakeAttachment(body))
+    assert "Draft stored" in it.text
+
+
+def test_a_draft_matching_no_day_asks_which_day_it_is_for(ctx, make_run):
+    from conftest import NOW, draft_for_day
+    run = make_run(status="closed", per_day=True)
+    ids = fill_one_party(ctx, run, SLOT)
+    for day in ("2026-11-02", "2026-11-03"):
+        ctx.db.mark_exported(run["id"], day, NOW)
+    body = json.dumps(draft_for_day(ctx, run, "2026-11-02", SLOT, [str(i) for i in ids],
+                                    input_fingerprint="0" * 64)).encode()
+    it = do(ctx, handlers.draft_import, organizer(), FakeAttachment(body))
+    assert "doesn't match" in it.text and "day:" in it.text and ctx.db.parties(run["id"]) == []
+
+
+def test_a_draft_of_a_cancelled_day_says_the_day_was_cancelled(ctx, make_run):
+    from conftest import draft_for_day
+    run = make_run(status="closed", per_day=True)
+    ids = fill_one_party(ctx, run, SLOT)
+    do(ctx, handlers.draft_export, organizer(), None, "2026-11-02")
+    body = json.dumps(draft_for_day(ctx, run, "2026-11-02", SLOT, [str(i) for i in ids])).encode()
+    ctx.db.set_day_cancelled(run["id"], "2026-11-02", NOW)
+    it = do(ctx, handlers.draft_import, organizer(), FakeAttachment(body))
+    assert "was cancelled" in it.text and ctx.db.parties(run["id"]) == []
+
+
+def test_finding_a_drafts_day_only_rebuilds_days_that_were_exported(ctx, make_run, monkeypatch):
+    """Each try is a full export on the event loop: days never exported can't have made the draft."""
+    from conftest import draft_for_day
+    run = make_run(status="closed", per_day=True)
+    ids = fill_one_party(ctx, run, SLOT)
+    do(ctx, handlers.draft_export, organizer(), None, "2026-11-02")
+    built, real = [], handlers.build_signups
+    monkeypatch.setattr(handlers, "build_signups", lambda db, run, cfg, day, *a: built.append(day) or real(db, run, cfg, day, *a))
+    draft = draft_for_day(ctx, run, "2026-11-02", SLOT, [str(i) for i in ids], input_fingerprint="0" * 64)
+    handlers._day_of_draft(ctx, run, draft)
+    assert built == ["2026-11-02"]
+
+
+def test_a_restart_with_the_member_list_not_loaded_yet_does_not_make_a_draft_stale(ctx, make_run):
+    """The export's helper-role holders are kept: right after a restart the bot may not see role members yet."""
+    from bot.solver_io import fingerprint
+    from conftest import draft_for_day
+    run = make_run(status="closed", per_day=True)
+    ids = fill_one_party(ctx, run, SLOT)
+    ctx.db.set_helper_role(run["fight_id"], run["guild_id"], 777, "1", NOW)
+    ctx.role_members = lambda guild, role: [ids[2]]
+    it = do(ctx, handlers.draft_export, organizer(), None, "2026-11-02")
+    exported = json.loads(it.response.sent[0]["file"].fp.read())
+    assert any(p["helper"] for p in exported["players"])
+    ctx.role_members = lambda guild, role: []                          # restarted: the member cache is still empty
+    draft = draft_for_day(ctx, run, "2026-11-02", SLOT, [str(i) for i in ids], input_fingerprint=fingerprint(exported))
+    it = do(ctx, handlers.draft_import, organizer(), FakeAttachment(json.dumps(draft).encode()))
+    assert "Draft stored" in it.text
 
 
 def test_import_refuses_a_stale_draft(ctx, make_run):
@@ -589,3 +652,20 @@ def test_a_long_export_reply_goes_on_in_follow_ups(ctx, make_run, monkeypatch):
     assert it.response.sent and it.followup.sent
     assert all(len(m["content"]) <= 2000 for m in it.response.sent + it.followup.sent)
     assert "Player 39" in it.followup.sent[-1]["content"]
+
+
+def test_a_schedule_too_long_for_one_message_is_trimmed_not_dropped(ctx, make_run, monkeypatch):
+    run = make_run()
+    add_player(ctx, run, 5, ["melee"], 0, [SLOT])
+
+    def huge(ctx_, run_, uid):
+        card = discord.Embed(title=run_["name"])
+        for i in range(25):
+            card.add_field(name=f"Day {i}", value="x" * 1000, inline=False)
+        return card
+    monkeypatch.setattr(handlers, "schedule_card", huge)
+    it = player(5)
+    run_async(handlers.myschedule(ctx, it))
+    cards = it.response.sent[0]["embeds"]
+    assert len(cards) == 1 and 0 < len(cards[0].fields) < 25 and len(cards[0]) <= 6000
+    assert "more days" in (cards[0].footer.text or "")

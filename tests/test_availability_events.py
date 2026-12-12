@@ -1,12 +1,14 @@
 """Availability-only events (when2meet style): the spec, the form, the player view, the heatmap and the guards."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 import discord
 
 from bot import event_form, events, handlers, heatmap
 from bot.reminders import due_reminders
 from bot.views import AvailabilityView
-from conftest import NOW, SLOT, add_player, organizer, player, run_async
+from conftest import shown, NOW, SLOT, add_player, organizer, player, run_async
 
 UTC = timezone.utc
 
@@ -92,7 +94,7 @@ def test_players_only_get_days_and_slots(ctx):
     run = make(ctx)
     view = AvailabilityView(ctx, run, 1, "P1")
     kinds = {type(c).__name__ for c in view.children}
-    assert kinds == {"DaySelect", "SlotSelect", "DoneButton"}
+    assert kinds == {"DaySelect", "SlotSelect", "DoneButton", "TimezoneButton"}
     text = view.render()
     assert "Looking for groups of 8" in text and "No roles" not in text and "Prog" not in text
     view.slot_select._values = [SLOT]
@@ -109,7 +111,7 @@ def test_limits_and_myschedule_for_an_availability_event(ctx):
     ctx.db.set_day_availability(run["id"], 1, "2026-11-02", [SLOT])
     mine = player(1)
     run_async(handlers.myschedule(ctx, mine))
-    assert "availability only" in mine.text and "Slots you ticked (1)" in mine.text and "Roles" not in mine.text
+    assert "availability only" in shown(mine) and "ticked <t:" in shown(mine) and "Roles" not in shown(mine)
 
 
 # ---------------------------------------------------------------- the organizer's view
@@ -183,3 +185,35 @@ def test_a_menu_follows_days_removed_while_it_is_open(ctx):
     assert run_async(view.interaction_check(player(1))) is True
     assert view.days == [second] and view.day == second
     view.sync()                                                                   # no KeyError for the removed day
+
+
+def test_ticks_past_the_menu_survive_a_click(ctx, make_run):
+    """An older event with more than 25 slots a day: the menu shows 25, and a click keeps the ticks it can't show."""
+    from bot.views import AvailabilityView
+    run = make_run()
+    day = "2026-11-02"
+    with ctx.db.conn:                                                   # 20 more short slots that day
+        for i in range(20):
+            ctx.db.conn.execute("INSERT INTO slots (run_id, slot_key, start_utc, minutes) VALUES (?, ?, ?, 30)",
+                                (run["id"], f"{day}T07:{i:02d}", f"{day}T11:{i:02d}:00+00:00"))
+    keys = [s["slot_key"] for s in ctx.db.run_slots(run["id"]) if s["slot_key"][:10] == day]
+    assert len(keys) > 25
+    add_player(ctx, run, 1, ["melee"], 0, [keys[0], keys[-1]])
+    view = AvailabilityView(ctx, run, 1, "P1")
+    view.day = day
+    view.sync()
+    view.slot_select._values = [keys[1]]
+    view.slot_select._selected_values = [keys[1]]
+    run_async(view.slot_select.callback(player(1)))
+    assert sorted(ctx.db.ticked_keys(run["id"], 1)) == sorted([keys[1], keys[-1]])
+
+
+@pytest.mark.parametrize("availability_only", [True, False])
+def test_the_header_says_a_closed_day_is_closed(ctx, make_run, clock, availability_only):
+    from bot.views import AvailabilityView
+    run = make(ctx) if availability_only else make_run(per_day=True)
+    clock["now"] = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)      # 11-02 closed, later days open
+    view = AvailabilityView(ctx, ctx.db.run(run["id"]), 1, "P1")
+    view.day = "2026-11-02"
+    head = view.render().split("\n")[1 if not availability_only and "⚠" in view.render().split("\n")[0] else 0]
+    assert "Editing **Mon 02 Nov** (closed)" in head
