@@ -1,6 +1,8 @@
 """Availability-only events (when2meet style): the spec, the form, the player view, the heatmap and the guards."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 import discord
 
 from bot import event_form, events, handlers, heatmap
@@ -204,3 +206,14 @@ def test_ticks_past_the_menu_survive_a_click(ctx, make_run):
     view.slot_select._selected_values = [keys[1]]
     run_async(view.slot_select.callback(player(1)))
     assert sorted(ctx.db.ticked_keys(run["id"], 1)) == sorted([keys[1], keys[-1]])
+
+
+@pytest.mark.parametrize("availability_only", [True, False])
+def test_the_header_says_a_closed_day_is_closed(ctx, make_run, clock, availability_only):
+    from bot.views import AvailabilityView
+    run = make(ctx) if availability_only else make_run(per_day=True)
+    clock["now"] = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)      # 11-02 closed, later days open
+    view = AvailabilityView(ctx, ctx.db.run(run["id"]), 1, "P1")
+    view.day = "2026-11-02"
+    head = view.render().split("\n")[1 if not availability_only and "⚠" in view.render().split("\n")[0] else 0]
+    assert "Editing **Mon 02 Nov** (closed)" in head

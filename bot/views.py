@@ -153,15 +153,16 @@ class AvailabilityView(discord.ui.View):
                 day_lines.append(f"{day_label(r['day'])}: {discord.utils.format_dt(cutoff_of(r), 'R')}")
             else:
                 day_lines.append(f"{day_label(r['day'])}: closed")
+        closes = (f"closes {discord.utils.format_dt(cutoff_of(picked), 'R')}"
+                  if day_accepts_signups(self.ctx, run, picked) else "closed")
         if self.simple:
-            parts = [f"**{run['name']}** | Editing **{day_label(self.day)}** (closes "
-                     f"{discord.utils.format_dt(cutoff_of(picked), 'R')})",
+            parts = [f"**{run['name']}** | Editing **{day_label(self.day)}** ({closes})",
                      f"Tick every slot you can make. Looking for groups of {run['party_size']}.",
                      f"Ticked: {len(keys)} slots | Cutoffs: " + " | ".join(day_lines)]
         else:
             parts = [] if split_roles(player["roles"] if player else "") else [NO_ROLES_WARNING]
             parts += [
-                f"**{run['name']}** | Editing **{day_label(self.day)}** (closes {discord.utils.format_dt(cutoff_of(picked), 'R')})",
+                f"**{run['name']}** | Editing **{day_label(self.day)}** ({closes})",
                 f"Prog: **{checkpoint_label(self.checkpoints, prog)}** | {self._character_line()}",
                 f"Ticked: {len(keys)} slots | Cutoffs: " + " | ".join(day_lines)
             ]
