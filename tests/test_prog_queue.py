@@ -965,3 +965,20 @@ def test_fflogs_trouble_is_retried_with_growing_waits_and_then_given_up(ctx, mak
         due(ctx, clock, minutes)
     assert ctx.db.queued_prog_jobs_of_party(pa) == []
     assert ctx.db.party_fflogs(pa)["status"] == "no_logs"
+
+
+def test_a_party_that_fails_to_finalize_does_not_stop_the_tick(ctx, make_run, clock, pulls, monkeypatch):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    start = parse_iso(ctx.db.party(pa)["start_utc"])
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(ms(start + timedelta(minutes=20)), UP_TO(5))]
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    job = ctx.db.conn.execute("SELECT * FROM prog_jobs WHERE party_id = ?", (pa,)).fetchone()
+
+    def broken(ctx_, party_id):
+        raise RuntimeError("run deleted meanwhile")
+    monkeypatch.setattr(prog_queue, "finalize_party", broken)
+    clock["now"] = clock["now"] + timedelta(minutes=16)
+    ctx.now = lambda: clock["now"]
+    assert run_async(prog_queue.run_job(ctx, job)) is True                 # the tick goes on to the next job

@@ -295,8 +295,7 @@ async def run_job(ctx, job):
         if errors >= ctx.cfg.get("prog_job_max_errors", 12):
             log.warning("FFLogs job %s given up after %d failures: %s", job["id"], errors, e)
             ctx.db.finish_prog_job(job["id"], "failed", ctx.now(), f"FFLogs kept failing: {e}")
-            if job["party_id"]:
-                finalize_party(ctx, job["party_id"])
+            _finalize(ctx, job["party_id"])
             return False
         log.warning("FFLogs job %s delayed: %s", job["id"], e)
         wait = min(BACKOFF_FFLOGS * errors, timedelta(hours=2))               # longer each time
@@ -305,9 +304,19 @@ async def run_job(ctx, job):
     except Exception as e:                            # a broken job must not stop the others
         log.exception("FFLogs job %s failed", job["id"])
         ctx.db.finish_prog_job(job["id"], "failed", ctx.now(), f"{type(e).__name__}: {e}")
-    if job["party_id"]:
-        finalize_party(ctx, job["party_id"])
+    _finalize(ctx, job["party_id"])
     return True
+
+
+def _finalize(ctx, party_id):
+    """finalize_party for a job's party; a broken party (its event deleted meanwhile) is logged, not raised, so the
+    rest of the tick still runs."""
+    if not party_id:
+        return
+    try:
+        finalize_party(ctx, party_id)
+    except Exception:
+        log.exception("finalizing the FFLogs check of party %s failed", party_id)
 
 
 async def _scan(ctx, char, incremental):
