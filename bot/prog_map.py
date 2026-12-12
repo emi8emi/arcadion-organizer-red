@@ -199,8 +199,15 @@ def iso_ms(ms):
     return iso(datetime.fromtimestamp(ms / 1000, timezone.utc))
 
 
+REREAD_MS = 24 * 3600 * 1000      # an incremental read lists again the reports of the day before the newest seen
+
+
 async def _list(meter, fflogs_id, stop_at, pages=MAX_PAGES):
-    """[(code, startTime, zone id or None)] newest first, at most 500; stops at a report already seen."""
+    """[(code, startTime, zone id or None)] newest first, at most 500. With `stop_at` (the newest report start seen),
+    stops at reports more than REREAD_MS older than it: the newest seen may have been a live log still uploading, so
+    it and its day are read again (a read only adds to what is stored)."""
+    if stop_at is not None:
+        stop_at -= REREAD_MS
     out = []
     for page in range(1, pages + 1):
         data = await meter.query("query ($id: Int!, $page: Int!) { characterData { character(id: $id) { "

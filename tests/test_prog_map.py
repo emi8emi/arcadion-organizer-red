@@ -221,15 +221,20 @@ def test_null_report_skipped_zone_null_read(ctx, tmp_path):
     assert ctx.db.progress_of("LANN")[t["TEA"].fight_id]["best_report"] == "R1"
 
 
-def test_incremental_scan_stops_at_last_seen_report(ctx, tmp_path):
-    use_files(ctx, tmp_path, "TEA")
-    ctx.db.save_scan("LANN", 900, 2000.0, NOW)
-    logs = ScriptedLogs(reports=[("R1", 3000, 59), ("R2", 2000, 59), ("R3", 1000, 59)],
-                        fights={"R1": [fpull(1, 1075, 1, 50.0)]}, actors={"R1": ANN})
+def test_incremental_scan_rereads_the_last_day_and_stops_before_it(ctx, tmp_path):
+    """The newest report seen may have been a live log still uploading: it and the day before it are read again
+    (pulls added to it since), older ones are not."""
+    t = use_files(ctx, tmp_path, "TEA")
+    day = 86_400_000
+    ctx.db.save_scan("LANN", 900, 3.0 * day, NOW)
+    logs = ScriptedLogs(reports=[("R1", 5 * day, 59), ("R2", 3 * day, 59), ("R3", 1 * day, 59)],
+                        fights={"R1": [fpull(1, 1075, 1, 50.0)], "R2": [fpull(7, 1075, 3, 20.0)]},
+                        actors={"R1": ANN, "R2": ANN})
     res = scan(ctx, logs, incremental=True)
     read = " ".join(logs.asked("fights("))
-    assert '"R1"' in read and '"R2"' not in read and '"R3"' not in read and res.reports_listed == 1
-    assert ctx.db.character_scan("LANN")["newest_report_start"] == 3000
+    assert '"R1"' in read and '"R2"' in read and '"R3"' not in read and res.reports_listed == 2
+    assert ctx.db.progress_of("LANN")[t["TEA"].fight_id]["best_report"] == "R2"       # the pull added since
+    assert ctx.db.character_scan("LANN")["newest_report_start"] == 5 * day
 
 
 def test_only_five_pages_are_listed(ctx, tmp_path):

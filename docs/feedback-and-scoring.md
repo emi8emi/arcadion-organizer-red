@@ -79,7 +79,8 @@ the database for pair-compatibility work later, but nobody is asked for them and
       `prog_scores` are rebuilt from the cache. A character FFLogs does not know (or hides) is asked again only at the
       next recheck.
     * **Jobs:** a newly verified character gets a `register` job; there is no scheduled refresh: a character is looked at
-      again (an incremental `refresh`, only reports newer than the last scan) when its player signs up or a prog point
+      again (an incremental `refresh`: reports newer than the last scan, plus those of the day before the newest one
+      it saw, which may have been a live log still uploading) when its player signs up or a prog point
       file changes while they are signed up (see the stale-prog recheck above). `prog_refresh_days` (0 = off) brings
       back a scan of every linked character that often; a new prog point file queues `register`
       jobs for characters with nothing mapped on it. `prog_register_per_minute` (1) per minute. **Budget guard:**
