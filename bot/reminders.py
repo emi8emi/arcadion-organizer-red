@@ -94,7 +94,7 @@ async def send_due_reminders(ctx, get_channel):
 
 async def _tell_organizers(ctx, get_channel, text):
     """Post `text` in the reminder channel of every server that runs events here. Returns how many posts went out."""
-    guilds = {r["guild_id"] for r in ctx.db.conn.execute("SELECT DISTINCT guild_id FROM runs").fetchall()}
+    guilds = ctx.db.run_guild_ids()
     if ctx.cfg.get("home_guild_id"):
         guilds.add(str(ctx.cfg["home_guild_id"]))
     sent = 0

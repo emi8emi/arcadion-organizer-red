@@ -36,15 +36,12 @@ def cancel_label(code, text=None):
 # ---------------------------------------------------------------- database
 
 def get_slot(db, slot_id):
-    return db.conn.execute("SELECT * FROM slots WHERE id = ?", (slot_id,)).fetchone()
+    return db.slot(slot_id)
 
 
 def slot_parties(db, slot_id, statuses=("draft", "confirmed", "done")):
     """[(party row, [member rows])] of the slot, in party order."""
-    marks = ",".join("?" for _ in statuses)
-    rows = db.conn.execute(f"SELECT * FROM parties WHERE slot_id = ? AND status IN ({marks}) ORDER BY party_index",
-                           (slot_id, *statuses)).fetchall()
-    return [(p, db.party_members(p["id"])) for p in rows]
+    return [(p, db.party_members(p["id"])) for p in db.slot_parties_with(slot_id, statuses)]
 
 
 def member_ids(db, slot_id, statuses=("draft", "confirmed", "done")):
@@ -53,34 +50,20 @@ def member_ids(db, slot_id, statuses=("draft", "confirmed", "done")):
 
 def statuses(db, slot_id):
     """{discord_id: confirmations row} for the slot."""
-    return {r["discord_id"]: r for r in db.conn.execute(
-        "SELECT * FROM confirmations WHERE slot_id = ?", (slot_id,))}
+    return {r["discord_id"]: r for r in db.confirmations_of_slot(slot_id)}
 
 
 def request(db, run_id, slot_id, ids, now):
     """Make sure every id has a row. Missing rows become pending; confirmed and declined ones are kept.
     Returns the ids whose status is pending afterwards (the ones worth pinging)."""
     have = statuses(db, slot_id)
-    with db.conn:
-        for did in ids:
-            if did not in have:
-                db.conn.execute("INSERT INTO confirmations (run_id, slot_id, discord_id, status, requested_utc) "
-                                "VALUES (?, ?, ?, 'pending', ?)", (run_id, slot_id, did, iso(now)))
+    db.add_pending_confirmations(run_id, slot_id, [did for did in ids if did not in have], now)
     after = statuses(db, slot_id)
     return [d for d in ids if after[d]["status"] == "pending"]
 
 
 def answer(db, run_id, slot_id, discord_id, status, now, code=None, text=None):
-    with db.conn:
-        cur = db.conn.execute(
-            """UPDATE confirmations SET status = ?, answered_utc = ?, reason_code = ?, reason_text = ?
-               WHERE run_id = ? AND slot_id = ? AND discord_id = ?""",
-            (status, iso(now), code, text, run_id, slot_id, discord_id))
-        if cur.rowcount == 0:
-            db.conn.execute(
-                """INSERT INTO confirmations (run_id, slot_id, discord_id, status, requested_utc, answered_utc,
-                                              reason_code, reason_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (run_id, slot_id, discord_id, status, iso(now), iso(now), code, text))
+    db.answer_confirmation(run_id, slot_id, discord_id, status, now, code, text)
 
 
 def after_import(db, run_id, day):
@@ -88,26 +71,18 @@ def after_import(db, run_id, day):
     are no longer seated in that slot. Confirmations of players still seated in the same slot are kept."""
     for slot in db.slots_on(run_id, day):
         seated = set(member_ids(db, slot["id"]))
-        with db.conn:
-            for did, row in statuses(db, slot["id"]).items():
-                if row["status"] == "declined" or did not in seated:
-                    db.conn.execute("DELETE FROM confirmations WHERE slot_id = ? AND discord_id = ?",
-                                    (slot["id"], did))
+        db.forget_confirmations(slot["id"], [did for did, row in statuses(db, slot["id"]).items()
+                                             if row["status"] == "declined" or did not in seated])
 
 
 def prompt_rows(db, slot_id):
-    return {r["kind"]: r for r in db.conn.execute("SELECT * FROM confirm_prompts WHERE slot_id = ?", (slot_id,))}
+    return {r["kind"]: r for r in db.confirm_prompts_of_slot(slot_id)}
 
 
 def save_prompt(db, slot_id, kind, channel_id, message_id, now, reminded=False):
     old = prompt_rows(db, slot_id).get(kind)
     reminded_utc = iso(now) if reminded else (old["reminded_utc"] if old else None)
-    with db.conn:
-        db.conn.execute("INSERT INTO confirm_prompts (slot_id, kind, channel_id, message_id, posted_utc, "
-                        "reminded_utc) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (slot_id, kind) DO UPDATE SET "
-                        "channel_id = excluded.channel_id, message_id = excluded.message_id, "
-                        "posted_utc = excluded.posted_utc, reminded_utc = excluded.reminded_utc",
-                        (slot_id, kind, str(channel_id), str(message_id), iso(now), reminded_utc))
+    db.save_confirm_prompt(slot_id, kind, channel_id, message_id, now, reminded_utc)
 
 
 def counts(db, slot_id, ids):
@@ -383,12 +358,7 @@ async def send_confirmation_reminders(ctx):
     now, sent = ctx.now(), 0
     db = ctx.db
     window = timedelta(hours=ctx.cfg.get("confirm_reminder_hours", 3))
-    rows = db.conn.execute(
-        """SELECT DISTINCT s.id, s.start_utc FROM slots s JOIN parties p ON p.slot_id = s.id
-           WHERE p.status = 'confirmed' AND (s.thread_id IS NOT NULL OR p.thread_id IS NOT NULL)
-             AND NOT EXISTS (SELECT 1 FROM run_days d WHERE d.run_id = s.run_id
-                             AND d.day = substr(s.slot_key, 1, 10) AND d.cancelled_utc IS NOT NULL)
-           ORDER BY s.start_utc, s.id""").fetchall()
+    rows = db.slots_with_posted_confirmed_parties()
     for r in rows:
         if not (now < parse_iso(r["start_utc"]) <= now + window):
             continue

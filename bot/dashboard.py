@@ -90,9 +90,7 @@ async def collect(ctx, run, day):
 
 
 def days_with_parties(ctx, run):
-    return [r["day"] for r in ctx.db.conn.execute(
-        """SELECT DISTINCT substr(s.slot_key, 1, 10) AS day FROM parties p JOIN slots s ON s.id = p.slot_id
-           WHERE p.run_id = ? ORDER BY day""", (run["id"],))]
+    return ctx.db.days_with_parties(run["id"])
 
 
 def row_label(row, tz=None):

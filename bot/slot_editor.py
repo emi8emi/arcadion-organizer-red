@@ -118,7 +118,7 @@ class SlotEditView(discord.ui.View):
         return [d for d in db.standby_pool(self.slot_id) if d not in taken]
 
     def run_id(self):
-        return self.ctx.db.conn.execute("SELECT run_id FROM slots WHERE id = ?", (self.slot_id,)).fetchone()[0]
+        return self.ctx.db.slot(self.slot_id)["run_id"]
 
     def fight_id(self):
         """The event's fight: prog is per fight."""
@@ -267,8 +267,7 @@ class SlotEditView(discord.ui.View):
         ids = self.standby()
         if self.f_scope == "run":
             taken = {did for st in party_edit.load(self.ctx, self.slot_id).values() for did in st["members"]}
-            ids = sorted({r[0] for r in db.conn.execute("SELECT discord_id FROM availability WHERE run_id = ?",
-                                                        (self.run_id(),))} - taken)
+            ids = sorted(db.signup_ids(self.run_id()) - taken)
         out = []
         self.players(ids)
         for d in ids:
@@ -410,7 +409,7 @@ class SlotEditView(discord.ui.View):
         """The whole editor text (render_parts splits it for Discord)."""
         ctx, db = self.ctx, self.ctx.db
         plan = self.preview()
-        slot = db.conn.execute("SELECT * FROM slots WHERE id = ?", (self.slot_id,)).fetchone()
+        slot = db.slot(self.slot_id)
         run = db.run(slot["run_id"])
         cps = db.checkpoints(run["fight_id"])
         prog_of = lambda g: checkpoint_name(cps, g) if g is not None else "no prog"               # noqa: E731

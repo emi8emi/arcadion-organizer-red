@@ -281,7 +281,7 @@ async def run_job(ctx, job):
     job = ctx.db.prog_job(job["id"])                   # fresh: given up on, or its window widened, since it was listed
     if job is None or job["status"] != "queued":
         return True
-    char = ctx.db.conn.execute("SELECT * FROM characters WHERE id = ?", (job["character_id"],)).fetchone()
+    char = ctx.db.character(job["character_id"])
     if char is None:
         ctx.db.finish_prog_job(job["id"], "failed", ctx.now(), "character removed")
         return True

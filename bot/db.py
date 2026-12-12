@@ -1490,6 +1490,246 @@ class DB:
             out.setdefault(r["lodestone_id"], dict.fromkeys(keys))["newest_report_start"] = r["newest_report_start"]
         return out
 
+    # ------------------------------------------------------------ small lookups used across modules
+
+    def days_with_parties(self, run_id):
+        return [r["day"] for r in self.conn.execute(
+            """SELECT DISTINCT substr(s.slot_key, 1, 10) AS day FROM parties p JOIN slots s ON s.id = p.slot_id
+               WHERE p.run_id = ? ORDER BY day""", (run_id,))]
+
+    def player_display_name(self, discord_id):
+        row = self.conn.execute("SELECT display_name FROM players WHERE discord_id = ?", (str(discord_id),)).fetchone()
+        return row["display_name"] if row else None
+
+    def run_guild_ids(self):
+        """Every server that has an event here."""
+        return {r["guild_id"] for r in self.conn.execute("SELECT DISTINCT guild_id FROM runs").fetchall()}
+
+    def play_counts(self, ids):
+        """{discord_id: parties played} for `ids`."""
+        marks = ", ".join("?" for _ in ids)
+        return {r["discord_id"]: r["n"] for r in self.conn.execute(
+            f"SELECT discord_id, COUNT(*) AS n FROM play_log WHERE discord_id IN ({marks}) GROUP BY discord_id", ids)}
+
+    def no_show_counts(self, ids):
+        """{discord_id: times swapped out or removed as a no-show} for `ids`."""
+        marks = ", ".join("?" for _ in ids)
+        return {r["player_id"]: r["n"] for r in self.conn.execute(
+            f"SELECT player_id, COUNT(*) AS n FROM party_changes WHERE reason_code = 'no_show' "
+            f"AND kind IN ('swap', 'remove') AND player_id IN ({marks}) GROUP BY player_id", ids)}
+
+    def signup_ids(self, run_id):
+        """Everyone with an availability row in the event."""
+        return {r[0] for r in self.conn.execute("SELECT discord_id FROM availability WHERE run_id = ?", (run_id,))}
+
+    # ------------------------------------------------------------ confirmations (bot/confirmations.py)
+
+    def slot(self, slot_id):
+        return self.conn.execute("SELECT * FROM slots WHERE id = ?", (slot_id,)).fetchone()
+
+    def slot_parties_with(self, slot_id, statuses):
+        """The slot's parties with one of `statuses`, in party order."""
+        marks = ",".join("?" for _ in statuses)
+        return self.conn.execute(f"SELECT * FROM parties WHERE slot_id = ? AND status IN ({marks}) ORDER BY party_index",
+                                 (slot_id, *statuses)).fetchall()
+
+    def confirmations_of_slot(self, slot_id):
+        return self.conn.execute("SELECT * FROM confirmations WHERE slot_id = ?", (slot_id,)).fetchall()
+
+    def add_pending_confirmations(self, run_id, slot_id, ids, now):
+        with self.conn:
+            for did in ids:
+                self.conn.execute("INSERT INTO confirmations (run_id, slot_id, discord_id, status, requested_utc) "
+                                  "VALUES (?, ?, ?, 'pending', ?)", (run_id, slot_id, did, iso(now)))
+
+    def answer_confirmation(self, run_id, slot_id, discord_id, status, now, code=None, text=None):
+        with self.conn:
+            cur = self.conn.execute(
+                """UPDATE confirmations SET status = ?, answered_utc = ?, reason_code = ?, reason_text = ?
+                   WHERE run_id = ? AND slot_id = ? AND discord_id = ?""",
+                (status, iso(now), code, text, run_id, slot_id, discord_id))
+            if cur.rowcount == 0:
+                self.conn.execute(
+                    """INSERT INTO confirmations (run_id, slot_id, discord_id, status, requested_utc, answered_utc,
+                                                  reason_code, reason_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (run_id, slot_id, discord_id, status, iso(now), iso(now), code, text))
+
+    def forget_confirmations(self, slot_id, ids):
+        with self.conn:
+            for did in ids:
+                self.conn.execute("DELETE FROM confirmations WHERE slot_id = ? AND discord_id = ?", (slot_id, did))
+
+    def confirm_prompts_of_slot(self, slot_id):
+        return self.conn.execute("SELECT * FROM confirm_prompts WHERE slot_id = ?", (slot_id,)).fetchall()
+
+    def save_confirm_prompt(self, slot_id, kind, channel_id, message_id, now, reminded_utc):
+        with self.conn:
+            self.conn.execute("INSERT INTO confirm_prompts (slot_id, kind, channel_id, message_id, posted_utc, "
+                              "reminded_utc) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (slot_id, kind) DO UPDATE SET "
+                              "channel_id = excluded.channel_id, message_id = excluded.message_id, "
+                              "posted_utc = excluded.posted_utc, reminded_utc = excluded.reminded_utc",
+                              (slot_id, kind, str(channel_id), str(message_id), iso(now), reminded_utc))
+
+    def slots_with_posted_confirmed_parties(self):
+        """Slots (id, start) with a confirmed party that has a thread, on days not cancelled, by start."""
+        return self.conn.execute(
+            """SELECT DISTINCT s.id, s.start_utc FROM slots s JOIN parties p ON p.slot_id = s.id
+               WHERE p.status = 'confirmed' AND (s.thread_id IS NOT NULL OR p.thread_id IS NOT NULL)
+                 AND NOT EXISTS (SELECT 1 FROM run_days d WHERE d.run_id = s.run_id
+                                 AND d.day = substr(s.slot_key, 1, 10) AND d.cancelled_utc IS NOT NULL)
+               ORDER BY s.start_utc, s.id""").fetchall()
+
+    # ------------------------------------------------------------ fights, checkpoints, prog_scores (bot/progscore.py)
+
+    def fight_by_short(self, short):
+        return self.conn.execute("SELECT * FROM fights WHERE lower(short_name) = lower(?)", (short,)).fetchone()
+
+    def create_fight(self, name, short):
+        """A new fight; a name already taken gets its short name added. Returns its id."""
+        if self.conn.execute("SELECT 1 FROM fights WHERE name = ?", (name,)).fetchone():
+            name = f"{name} ({short})"
+        return self.conn.execute("INSERT INTO fights (name, short_name) VALUES (?, ?) RETURNING id",
+                                 (name, short)).fetchone()["id"]
+
+    def replace_checkpoints(self, fight_id, rows):
+        """rows: [(idx, phase, name)]."""
+        self.conn.execute("DELETE FROM checkpoints WHERE fight_id = ?", (fight_id,))
+        self.conn.executemany("INSERT INTO checkpoints (fight_id, idx, phase, name) VALUES (?, ?, ?, ?)",
+                              [(fight_id, *r) for r in rows])
+
+    def remap_checkpoints(self, fight_id, encounter, remap):
+        """Rewrite every stored checkpoint number that belongs to this fight ({old: new}). Returns rows changed."""
+        changed = 0
+
+        def rewrite(select, update, params=()):
+            """`select` returns the row's key columns, then the checkpoint number last; `update` takes (new, *key)."""
+            nonlocal changed
+            for row in self.conn.execute(select, params).fetchall():
+                *key, old = tuple(row)
+                new = remap.get(old, old)
+                if new != old:
+                    self.conn.execute(update, (new, *key))
+                    changed += 1
+        runs = "(SELECT id FROM runs WHERE fight_id = ?)"
+        rewrite(f"SELECT run_id, day, discord_id, prog_index FROM day_snapshots "
+                f"WHERE prog_index IS NOT NULL AND run_id IN {runs}",
+                "UPDATE day_snapshots SET prog_index = ? WHERE run_id = ? AND day = ? AND discord_id = ?", (fight_id,))
+        rewrite(f"SELECT id, target_idx FROM parties WHERE target_idx IS NOT NULL AND run_id IN {runs}",
+                "UPDATE parties SET target_idx = ? WHERE id = ?", (fight_id,))
+        rewrite(f"SELECT party_id, target_idx FROM party_originals WHERE target_idx IS NOT NULL AND run_id IN {runs}",
+                "UPDATE party_originals SET target_idx = ? WHERE party_id = ?", (fight_id,))
+        rewrite("SELECT discord_id, fight_id, prog_index FROM player_prog WHERE fight_id = ?",
+                "UPDATE player_prog SET prog_index = ? WHERE discord_id = ? AND fight_id = ?", (fight_id,))
+        if encounter is not None:
+            for col in ("confirmed_idx", "latest_idx"):
+                rewrite(f"SELECT character_id, {col} FROM prog_scores WHERE encounter = {int(encounter)} "
+                        f"AND {col} IS NOT NULL",
+                        f"UPDATE prog_scores SET {col} = ? WHERE character_id = ? AND encounter = {int(encounter)}")
+        return changed
+
+    def prog_score(self, char_id, encounter):
+        return self.conn.execute("SELECT * FROM prog_scores WHERE character_id = ? AND encounter = ?",
+                                 (char_id, encounter)).fetchone()
+
+    def prog_scores_of_character(self, char_id):
+        return self.conn.execute("SELECT * FROM prog_scores WHERE character_id = ? ORDER BY encounter",
+                                 (char_id,)).fetchall()
+
+    def save_prog_state(self, char_id, encounter, state_json, now, only_new=False):
+        """Store a character's scorer state; `only_new` leaves an existing row alone."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO prog_scores (character_id, encounter, state, updated_utc) VALUES (?, ?, ?, ?) "
+                + ("ON CONFLICT DO NOTHING" if only_new else
+                   "ON CONFLICT (character_id, encounter) DO UPDATE SET state = excluded.state, "
+                   "updated_utc = excluded.updated_utc"),
+                (char_id, encounter, state_json, iso(now)))
+
+    def set_prog_result(self, char_id, encounter, latest_idx, mode, now, confirmed=None):
+        """Store a scoring run's highest as `latest`; with `confirmed` ((idx, when)), also the confirmed prog."""
+        with self.conn:
+            self.conn.execute("UPDATE prog_scores SET latest_idx = ?, latest_mode = ?, latest_utc = ? "
+                              "WHERE character_id = ? AND encounter = ?", (latest_idx, mode, iso(now), char_id, encounter))
+            if confirmed is not None:
+                self.conn.execute("UPDATE prog_scores SET confirmed_idx = ?, confirmed_mode = ?, confirmed_utc = ? "
+                                  "WHERE character_id = ? AND encounter = ?",
+                                  (confirmed[0], mode, iso(confirmed[1]), char_id, encounter))
+
+    # ------------------------------------------------------------ characters and claims (bot/characters.py)
+
+    def characters_of(self, discord_id):
+        return self.conn.execute("SELECT * FROM characters WHERE discord_id = ? ORDER BY id",
+                                 (str(discord_id),)).fetchall()
+
+    def character(self, char_id, discord_id=None):
+        """A character by row id; with `discord_id`, only if it belongs to that player (else None)."""
+        if discord_id is None:
+            return self.conn.execute("SELECT * FROM characters WHERE id = ?", (char_id,)).fetchone()
+        return self.conn.execute("SELECT * FROM characters WHERE id = ? AND discord_id = ?",
+                                 (char_id, str(discord_id))).fetchone()
+
+    def character_named(self, name, world, discord_id=None):
+        """A character by name and world (any case); with `discord_id`, only that player's."""
+        if discord_id is None:
+            return self.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
+                                     (name, world)).fetchone()
+        return self.conn.execute(
+            "SELECT * FROM characters WHERE discord_id = ? AND lower(name) = lower(?) AND lower(world) = lower(?)",
+            (str(discord_id), name, world)).fetchone()
+
+    def delete_character(self, char_id, discord_id):
+        """True when the player's character was deleted."""
+        with self.conn:
+            cur = self.conn.execute("DELETE FROM characters WHERE id = ? AND discord_id = ?",
+                                    (char_id, str(discord_id)))
+        return cur.rowcount > 0
+
+    def claim(self, discord_id):
+        return self.conn.execute("SELECT * FROM character_claims WHERE discord_id = ?", (str(discord_id),)).fetchone()
+
+    def start_claim(self, discord_id, name, world, token, now):
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO character_claims (discord_id, name, world, token, token_utc) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT (discord_id) DO UPDATE SET name = excluded.name, world = excluded.world,
+                     token = excluded.token, token_utc = excluded.token_utc, last_try_utc = NULL""",
+                (str(discord_id), name, world, token, iso(now)))
+
+    def renew_claim(self, discord_id, token, now):
+        with self.conn:
+            self.conn.execute("UPDATE character_claims SET token = ?, token_utc = ? WHERE discord_id = ?",
+                              (token, iso(now), str(discord_id)))
+
+    def touch_claim(self, discord_id, now):
+        with self.conn:
+            self.conn.execute("UPDATE character_claims SET last_try_utc = ? WHERE discord_id = ?",
+                              (iso(now), str(discord_id)))
+
+    def complete_claim(self, discord_id, lodestone_id, name, world, now):
+        """Store the verified character (taking it from another player who held it) and end the claim.
+        Returns (character row, displaced owner id or None)."""
+        did = str(discord_id)
+        with self.conn:
+            other = self.conn.execute("SELECT discord_id FROM characters WHERE lodestone_id = ? AND discord_id != ?",
+                                      (lodestone_id, did)).fetchone()
+            if other:
+                self.conn.execute("DELETE FROM characters WHERE lodestone_id = ?", (lodestone_id,))
+            self.conn.execute(
+                """INSERT INTO characters (discord_id, lodestone_id, name, world, verified_utc) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT (lodestone_id) DO UPDATE SET name = excluded.name, world = excluded.world,
+                     verified_utc = excluded.verified_utc""",
+                (did, lodestone_id, name, world, iso(now)))
+            self.conn.execute("DELETE FROM character_claims WHERE discord_id = ?", (did,))
+        row = self.conn.execute("SELECT * FROM characters WHERE lodestone_id = ?", (lodestone_id,)).fetchone()
+        return row, (other["discord_id"] if other else None)
+
+    def sync_character(self, char_id, name, world, fflogs_id, now):
+        """Store what FFLogs says about a character. Returns the updated row."""
+        with self.conn:
+            self.conn.execute("UPDATE characters SET name = ?, world = ?, fflogs_id = ?, synced_utc = ? WHERE id = ?",
+                              (name, world, fflogs_id, iso(now), char_id))
+        return self.character(char_id)
+
     def characters_with_scores(self, char_ids):
         """{character_id: {"lodestone_id", "scores": {encounter: (confirmed_idx, confirmed_utc)}}}"""
         out = {}

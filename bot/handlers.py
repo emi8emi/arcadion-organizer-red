@@ -1077,8 +1077,7 @@ async def debug_apicost(ctx, interaction, name, world):
     if ctx.fflogs is None:
         return await say(interaction, "FFLogs is not configured (fflogs_client_id / fflogs_client_secret).")
     from . import apicost
-    char = ctx.db.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
-                               (name.strip(), world.strip())).fetchone()
+    char = ctx.db.character_named(name.strip(), world.strip())
     char = ({k: char[k] for k in char.keys()} if char is not None       # any character FFLogs knows, registered or not
             else {"id": None, "name": name.strip(), "world": world.strip(), "fflogs_id": None})
     await interaction.response.defer(ephemeral=True)
@@ -1103,8 +1102,7 @@ async def debug_apilist(ctx, interaction, name, world, sizes="30,60,90"):
         return await say(interaction, "Sizes: up to four numbers from 1 to 100, like 30,60,90.")
     from . import apicost
     from .prog_queue import scoreable_fights
-    char = ctx.db.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
-                               (name.strip(), world.strip())).fetchone()
+    char = ctx.db.character_named(name.strip(), world.strip())
     if char is None:
         char = {"id": None, "name": name.strip(), "world": world.strip(), "fflogs_id": None}
     fights = scoreable_fights(ctx)

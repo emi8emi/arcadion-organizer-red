@@ -171,8 +171,7 @@ class HelperView(discord.ui.View):
 
 
 def name_of(ctx, did):
-    row = ctx.db.conn.execute("SELECT display_name FROM players WHERE discord_id = ?", (str(did),)).fetchone()
-    return (row["display_name"] if row and row["display_name"] else f"player {did}")
+    return ctx.db.player_display_name(did) or f"player {did}"
 
 
 class SupportModal(discord.ui.Modal):

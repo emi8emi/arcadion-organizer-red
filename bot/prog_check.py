@@ -30,8 +30,7 @@ def reached_rows(ctx, player_id, fight):
         if encounter is not None:
             out.append((c, progscore.get_scores(ctx.db, c["id"], encounter)))
         else:
-            rows = ctx.db.conn.execute("SELECT * FROM prog_scores WHERE character_id = ? ORDER BY encounter",
-                                       (c["id"],)).fetchall()
+            rows = ctx.db.prog_scores_of_character(c["id"])
             out.extend((c, r) for r in rows or [None])
     return out
 
