@@ -10,6 +10,7 @@ import logging
 import discord
 
 from .db import parse_iso
+from .services import notice_above
 
 from . import handlers, retries
 from .character_menu import open_menu as open_character_menu
@@ -163,10 +164,11 @@ async def save_timezone(ctx, interaction, tz, owner=None, then=None):
         run = ctx.db.run(owner.run_id)
         ticks = open_tick_labels(ctx, owner.run_id, interaction.user.id, now)
         if ticks:
-            text += (" Your ticked slots are now shown as: " + ", ".join(ticks)
+            shown = ", ".join(ticks[:12]) + (f" and {len(ticks) - 12} more" if len(ticks) > 12 else "")
+            text += (" Your ticked slots are now shown as: " + shown
                      + ". Still the times you meant? If not, fix them below.")
         view = AvailabilityView(ctx, run, interaction.user.id, interaction.user.display_name)
-        return await interaction.response.edit_message(content=f"{text}\n\n{view.render()}"[:2000], view=view)
+        return await interaction.response.edit_message(content=notice_above(text, view.render()), view=view)
     await handlers.say(interaction, text)
 
 

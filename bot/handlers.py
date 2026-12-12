@@ -21,7 +21,7 @@ from . import heatmap
 from .config import ROOT, role_label
 from .db import DraftConflict, DuplicateRun, parse_iso
 from .grid import parse_date, parse_local_datetime
-from .services import (day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
+from .services import (notice_above, day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
                        profile_text, server_setting, signup_open, tick_lines, user_tz, valid_timezone,
                        validate_limits)
 from .snapshots import ensure_snapshot, freeze_closed_days
@@ -318,7 +318,7 @@ async def availability(ctx, interaction, timezone=None, run_id=None):
 
             async def then(answer, notice):
                 view = AvailabilityView(ctx, ctx.db.run(run["id"]), answer.user.id, answer.user.display_name)
-                await answer.response.edit_message(content=f"{notice}\n\n{view.render()}"[:2000], view=view)
+                await answer.response.edit_message(content=notice_above(notice, view.render()), view=view)
             await it.response.send_message(FIRST_TZ_QUESTION, ephemeral=True,
                                            view=TimezoneView(ctx, it.user.id, it.guild_id, then=then))
         else:

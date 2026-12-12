@@ -176,6 +176,16 @@ def clip_message(text, limit=1990):
     return cut[:cut.rfind("\n")] if "\n" in cut else cut
 
 
+def notice_above(notice, body, limit=2000):
+    """A notice over a message body (the signup menu text): the body is kept whole, the notice shortened to fit."""
+    room = limit - len(body) - 2
+    if room < 40:
+        return clip_message(body, limit)
+    if len(notice) > room:
+        notice = notice[:room - 1].rstrip() + "…"
+    return f"{notice}\n\n{body}"
+
+
 def validate_limits(per_day, per_run, drop, n_checkpoints):
     """Error text for out-of-range limits, or None. None values are 'not changing' and pass."""
     if per_day is not None and not 1 <= per_day <= MAX_PER_DAY:

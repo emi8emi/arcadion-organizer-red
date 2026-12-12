@@ -166,6 +166,19 @@ def test_changing_timezone_lists_open_ticks_and_keeps_them(ctx, make_run, clock)
     assert ctx.db.ticked_keys(run["id"], 1) == ["2026-11-02T17:00", "2026-11-03T17:00"]
 
 
+def test_a_long_tick_list_never_pushes_the_signup_out_of_the_message(ctx, make_run, clock):
+    from bot.panel import TimezoneView
+    from conftest import add_player
+    run = make_run(per_day=True)
+    keys = [s["slot_key"] for s in ctx.db.run_slots(run["id"])]
+    add_player(ctx, run, 1, ["melee"], 0, keys)                             # every slot of every day
+    owner = AvailabilityView(ctx, run, 1, "P1")
+    it = pick(TimezoneView(ctx, 1, 100, owner=owner), "Europe/London")
+    content = it.response.edits[-1]["content"]
+    body = it.response.edits[-1]["view"].render()
+    assert len(content) <= 2000 and content.endswith(body) and "more" in content.split("\n")[0]
+
+
 def test_ticks_on_closed_days_are_not_listed(ctx, make_run, clock):
     from bot.panel import TimezoneView
     from conftest import add_player
@@ -316,3 +329,10 @@ def test_an_event_saved_with_an_old_timezone_name_can_still_get_days(ctx):
     ctx.db.set_spec(run["id"], {**ctx.db.run(run["id"])["spec"], "cutoff_timezone": "EST"})
     _, view, _ = panel(ctx)
     assert "added 1 day(s)" in submit_days(view, "2026-11-20")
+
+
+def test_notice_above_keeps_the_body_whole():
+    from bot.services import notice_above
+    body = "B" * 1900
+    out = notice_above("N" * 500, body)
+    assert len(out) <= 2000 and out.endswith(body) and out.startswith("N")
