@@ -155,6 +155,11 @@ class DebugGroup(app_commands.Group):
         super().__init__(name="debug", description="Organizers: testing helpers", guild_only=True)
         self.ctx = ctx
 
+    @app_commands.command(name="delete_event", description="Testing: delete an event for good (organizers cancel instead)")
+    @app_commands.describe(name="Run name")
+    async def delete_event(self, interaction: discord.Interaction, name: str):
+        await run_edit.debug_delete(self.ctx, interaction, name)
+
     @app_commands.command(name="complete", description="Testing: mark approved slots as ended so voting can start")
     @app_commands.describe(name="Run name (default: the newest run)",
                            day="Optional: only this day, like 2026-11-02 (default: every day of the run)")

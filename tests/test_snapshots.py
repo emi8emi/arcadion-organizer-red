@@ -11,7 +11,7 @@ from bot import handlers
 from bot.services import snapshot_note
 from bot.snapshots import LATE_WARNING, ensure_snapshot, take_due_snapshots
 from bot.solver_io import build_signups, fingerprint, import_draft
-from conftest import FakeAttachment, S2, confirm, add_party_players, at, draft_for_day, organizer, player, run_async
+from conftest import shown, FakeAttachment, S2, confirm, add_party_players, at, draft_for_day, organizer, player, run_async
 
 UTC = timezone.utc
 D2, D3 = "2026-11-02", "2026-11-03"
@@ -253,7 +253,7 @@ def test_myschedule_shows_the_prog_locked_in_for_each_closed_day(ctx, make_run, 
     run, _ = world(ctx, make_run, clock)
     take_due_snapshots(ctx.db, clock["now"], ctx.cfg)
     ctx.db.upsert_player(1, "Player 1", prog_index=11)
-    text = do(ctx, handlers.myschedule, player(1)).text
+    text = shown(do(ctx, handlers.myschedule, player(1)))
     assert "Prog locked in at each closed day's cutoff:" in text
     assert "• Mon 02 Nov: 0: P1 Fresh" in text and "Tue 03 Nov: " not in text
     assert "Prog: 11:" in text                                              # the live profile line is still there
@@ -285,8 +285,8 @@ def test_note_and_menu_strings_stay_within_discords_limits(ctx, make_run, clock)
                 await child.callback(done)
         assert len(done.response.edits[-1]["content"]) <= 2000
     run_async(scenario())
-    text = do(ctx, handlers.myschedule, player(5)).text
-    assert len(text) <= 2000
+    it = do(ctx, handlers.myschedule, player(5))
+    assert all(len(e) <= 6000 for m in it.response.sent for e in m.get("embeds") or [])
 
 
 # ---------------------------------------------------------------- the real solver

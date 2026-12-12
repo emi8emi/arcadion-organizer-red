@@ -9,6 +9,8 @@ import logging
 
 import discord
 
+from .db import parse_iso
+
 from . import handlers, retries
 from .character_menu import open_menu as open_character_menu
 
@@ -74,20 +76,36 @@ def timezone_text(ctx, interaction):
     return f"🕒 Times show in **{tz}** ({whose}). Pick yours below, or **Other…** to type one like America/Bogota."
 
 
-class TimezoneView(discord.ui.View):
-    """Ephemeral: common timezones with their time right now, the server's default, or Other… (a form)."""
+FIRST_TZ_QUESTION = "🕒 Before you sign up: which of these matches your clock right now?"
 
-    def __init__(self, ctx, user_id, guild_id):
+
+def needs_tz_question(ctx, user_id):
+    """Ask the timezone before a first signup: the player has none and was never asked (keeping the default counts)."""
+    if not ctx.cfg.get("ask_timezone_first", True):
+        return False
+    player = ctx.db.get_player(str(user_id))
+    return player is None or (not player["tz"] and not player["tz_asked_utc"])
+
+
+class TimezoneView(discord.ui.View):
+    """Ephemeral: common timezones with their time right now, the server's default, or Other… (a form).
+
+    `then(interaction, notice)` (the first-signup question) carries on into the signup once answered; `owner` (the
+    Timezone button of an open signup view) redraws that signup in the new times."""
+
+    def __init__(self, ctx, user_id, guild_id, then=None, owner=None):
         super().__init__(timeout=300)
         from zoneinfo import ZoneInfo
-        self.ctx, self.guild_id = ctx, guild_id
+        from .services import user_tz
+        self.ctx, self.guild_id, self.then, self.owner = ctx, guild_id, then, owner
         player = ctx.db.get_player(str(user_id))
         mine = player["tz"] if player is not None else None
         now = ctx.now()
         options = [discord.SelectOption(label=f"{tz} · now {now.astimezone(ZoneInfo(tz)):%H:%M}"[:100], value=tz,
                                         default=(tz == mine)) for tz in COMMON_TZ]
-        options.append(discord.SelectOption(label="Use the server's default", value="-",
-                                            default=bool(player) and not mine))
+        server = user_tz(ctx, None, guild_id)
+        options.append(discord.SelectOption(label=f"Keep {server}" if then else "Use the server's default", value="-",
+                                            default=bool(player) and not mine and not then))
         options.append(discord.SelectOption(label="Other… (type a timezone)", value="other"))
         self.select = discord.ui.Select(placeholder="Your timezone", options=options[:25])
         self.select.callback = self.chosen
@@ -96,14 +114,14 @@ class TimezoneView(discord.ui.View):
     async def chosen(self, interaction):
         value = self.select.values[0]
         if value == "other":
-            return await interaction.response.send_modal(TimezoneModal(self.ctx))
-        await save_timezone(self.ctx, interaction, None if value == "-" else value)
+            return await interaction.response.send_modal(TimezoneModal(self.ctx, self.then, self.owner))
+        await save_timezone(self.ctx, interaction, None if value == "-" else value, owner=self.owner, then=self.then)
 
 
 class TimezoneModal(discord.ui.Modal):
-    def __init__(self, ctx):
+    def __init__(self, ctx, then=None, owner=None):
         super().__init__(title="Your timezone")
-        self.ctx = ctx
+        self.ctx, self.then, self.owner = ctx, then, owner
         self.name = discord.ui.TextInput(label="Timezone", placeholder="America/Bogota", max_length=40)
         self.add_item(self.name)
 
@@ -114,15 +132,41 @@ class TimezoneModal(discord.ui.Modal):
             return await handlers.say(interaction, f"'{tz}' is not a timezone name. Use Region/City, like "
                                                    "America/Bogota or Europe/Madrid (/availability timezone: "
                                                    "can search the list).")
-        await save_timezone(self.ctx, interaction, tz)
+        await save_timezone(self.ctx, interaction, tz, owner=self.owner, then=self.then)
 
 
-async def save_timezone(ctx, interaction, tz):
+def open_tick_labels(ctx, run_id, user_id, tz):
+    """The player's ticks on days still taking signups, as 'Tue 22:00' in `tz` (ticks are fixed slots; only their
+    labels follow the timezone)."""
+    from zoneinfo import ZoneInfo
+    from .services import day_accepts_signups
+    run = ctx.db.run(run_id)
+    open_days = {d["day"] for d in ctx.db.run_days(run_id) if day_accepts_signups(ctx, run, d)}
+    start = {s["slot_key"]: parse_iso(s["start_utc"]) for s in ctx.db.run_slots(run_id)}
+    zone = ZoneInfo(tz)
+    return [f"{start[k].astimezone(zone):%a %H:%M}" for k in ctx.db.ticked_keys(run_id, user_id)
+            if k[:10] in open_days and k in start]
+
+
+async def save_timezone(ctx, interaction, tz, owner=None, then=None):
     from .services import user_tz
+    ctx.db.upsert_player(interaction.user.id, interaction.user.display_name, now=ctx.now())
     ctx.db.set_player_tz(interaction.user.id, tz)
+    ctx.db.mark_tz_asked(interaction.user.id, ctx.now())
     now = user_tz(ctx, interaction.user.id, interaction.guild_id)
     text = (f"🕒 Saved: times show in **{now}** now." if tz else
             f"🕒 Done: you follow the server's default, **{now}**.")
+    if then is not None:
+        return await then(interaction, text)
+    if owner is not None:
+        from .views import AvailabilityView
+        run = ctx.db.run(owner.run_id)
+        ticks = open_tick_labels(ctx, owner.run_id, interaction.user.id, now)
+        if ticks:
+            text += (" Your ticked slots are now shown as: " + ", ".join(ticks)
+                     + ". Still the times you meant? If not, fix them below.")
+        view = AvailabilityView(ctx, run, interaction.user.id, interaction.user.display_name)
+        return await interaction.response.edit_message(content=f"{text}\n\n{view.render()}"[:2000], view=view)
     await handlers.say(interaction, text)
 
 

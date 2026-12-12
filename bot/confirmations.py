@@ -386,6 +386,8 @@ async def send_confirmation_reminders(ctx):
     rows = db.conn.execute(
         """SELECT DISTINCT s.id, s.start_utc FROM slots s JOIN parties p ON p.slot_id = s.id
            WHERE p.status = 'confirmed' AND (s.thread_id IS NOT NULL OR p.thread_id IS NOT NULL)
+             AND NOT EXISTS (SELECT 1 FROM run_days d WHERE d.run_id = s.run_id
+                             AND d.day = substr(s.slot_key, 1, 10) AND d.cancelled_utc IS NOT NULL)
            ORDER BY s.start_utc, s.id""").fetchall()
     for r in rows:
         if not (now < parse_iso(r["start_utc"]) <= now + window):

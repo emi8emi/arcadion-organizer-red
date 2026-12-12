@@ -21,7 +21,7 @@ from . import heatmap
 from .config import ROOT, role_label
 from .db import DraftConflict, DuplicateRun, parse_iso
 from .grid import parse_date, parse_local_datetime
-from .services import (find_channel, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
+from .services import (day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
                        profile_text, server_setting, signup_open, tick_lines, user_tz, valid_timezone,
                        validate_limits)
 from .snapshots import ensure_snapshot
@@ -74,9 +74,9 @@ async def find_run(ctx, interaction, name=None):
     """The run named `name`. Without a name: the newest run, unless several runs are live (draft or open) at
     once, because guessing which event an organizer means could change the wrong one."""
     if not name:
-        live = ctx.db.live_runs(interaction.guild_id)
+        live = organizer_runs(ctx, interaction.guild_id)
         if len(live) > 1:
-            names = ", ".join(f"**{r['name']}** ({r['status']})" for r in live[:10])
+            names = ", ".join(f"**{r['name']}** ({event_phase(ctx, r)})" for r in live[:10])
             await say(interaction, f"Several events are live: {names}. Give the event's name in the `name` option.")
             return None
     run = ctx.db.get_run(interaction.guild_id, name)
@@ -191,7 +191,7 @@ async def run_open(ctx, interaction, name=None):
     if run is None:
         return
     await interaction.response.defer(ephemeral=True)             # posting the announcement can take a moment
-    _, text = await run_edit.open_event(ctx, run)
+    _, text = await run_edit.open_event(ctx, run, interaction.user.id)
     await say(interaction, text)
 
 
@@ -206,8 +206,10 @@ async def run_close(ctx, interaction, name=None, day=None):
         row = await find_day(ctx, interaction, run, day)
         if row is None:
             return
-        return await say(interaction, run_edit.close_day(ctx, run, row))
-    await say(interaction, run_edit.close_event(ctx, run))
+        await say(interaction, run_edit.close_day(ctx, run, row, interaction.user.id))
+        return await refresh_card_safely(ctx, run)
+    await say(interaction, run_edit.close_event(ctx, run, interaction.user.id))
+    await refresh_card_safely(ctx, run)
 
 
 async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None):
@@ -221,7 +223,27 @@ async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None
     if row is None:
         return
     await say(interaction, run_edit.move_cutoff(ctx, run, row, new_cutoff, timezone,
-                                                user_tz(ctx, interaction.user.id, interaction.guild_id)))
+                                                user_tz(ctx, interaction.user.id, interaction.guild_id),
+                                                actor_id=interaction.user.id))
+    await refresh_card_safely(ctx, run)
+
+
+LOG_WORDS = {"open": "opened the event", "close": "closed the event", "auto_close": "closed the event (its last slot ended)",
+             "reopen": "reopened the event", "close_day": "closed {day}", "reopen_day": "reopened {day}",
+             "change_cutoff": "moved {day}'s cutoff", "change_days": "changed the days",
+             "cancel": "cancelled the event", "undo_cancel": "took the cancel back",
+             "edit_details": "edited the details"}
+
+
+def run_log_lines(ctx, run):
+    """The event's last few changes, newest first: '<time> — <who> <what>'."""
+    lines = []
+    for e in ctx.db.run_log(run["id"]):
+        detail = e["detail"] or {}
+        words = LOG_WORDS.get(e["action"], e["action"]).format(day=day_label(detail["day"]) if detail.get("day") else "a day")
+        who = f"<@{e['actor_id']}>" if e["actor_id"] else "the bot"
+        lines.append(f"{discord.utils.format_dt(parse_iso(e['at_utc']), 'f')} — {who} {words}")
+    return lines
 
 
 async def run_status(ctx, interaction, name=None, day=None):
@@ -238,6 +260,9 @@ async def run_status(ctx, interaction, name=None, day=None):
             return await say(interaction, DAY_HINT)
     _ensure_snapshots(ctx, run, key)
     first, *rest = heatmap.render(ctx.db, run, ctx.cfg, key, preface=day_summary_lines(ctx, run, key))
+    log_lines = run_log_lines(ctx, run)
+    if log_lines:
+        rest.append("\n".join(["**Recent changes:**", *log_lines]))
     await say(interaction, first)
     for msg in rest:
         await interaction.followup.send(msg, ephemeral=True)
@@ -273,7 +298,7 @@ async def choose_run(ctx, interaction, proceed):
                                             ephemeral=True)
 
 
-async def availability(ctx, interaction, timezone=None):
+async def availability(ctx, interaction, timezone=None, run_id=None):
     if timezone is not None:
         timezone = timezone.strip()
         if not valid_timezone(timezone):
@@ -281,25 +306,36 @@ async def availability(ctx, interaction, timezone=None):
                                           "Europe/London or America/Chicago.")
 
     async def proceed(it, run):
+        from .panel import FIRST_TZ_QUESTION, TimezoneView, needs_tz_question
         ok, why = signup_open(ctx, run)
         if not ok:
             return await say(it, why)
+        ask = not timezone and needs_tz_question(ctx, it.user.id)
         ctx.db.upsert_player(it.user.id, it.user.display_name, tz=timezone, now=ctx.now())
-        view = AvailabilityView(ctx, run, it.user.id, it.user.display_name)
-        await it.response.send_message(view.render(), view=view, ephemeral=True)
+        if timezone:
+            ctx.db.mark_tz_asked(it.user.id, ctx.now())
+        if ask:                                              # first signup: their clock first, then the signup
+
+            async def then(answer, notice):
+                view = AvailabilityView(ctx, ctx.db.run(run["id"]), answer.user.id, answer.user.display_name)
+                await answer.response.edit_message(content=f"{notice}\n\n{view.render()}"[:2000], view=view)
+            await it.response.send_message(FIRST_TZ_QUESTION, ephemeral=True,
+                                           view=TimezoneView(ctx, it.user.id, it.guild_id, then=then))
+        else:
+            view = AvailabilityView(ctx, run, it.user.id, it.user.display_name)
+            await it.response.send_message(view.render(), view=view, ephemeral=True)
         if run["mode"] != "availability":                    # their FFLogs prog is used: stale data gets looked at again
             try:
                 from .prog_check import queue_rechecks
                 queue_rechecks(ctx, it.user.id, ctx.db.fight(run["fight_id"]), source="signup")
             except Exception:                                # never in the way of signing up
                 logging.getLogger("raidbot").exception("queueing an FFLogs recheck at signup failed")
-        player = ctx.db.get_player(str(it.user.id))
-        tz = user_tz(ctx, it.user.id, it.guild_id)
         if timezone:
+            tz = user_tz(ctx, it.user.id, it.guild_id)
             await it.followup.send(f"🕒 Saved: slot times show in {tz} now.", ephemeral=True)
-        elif not player["tz"]:
-            await it.followup.send(f"🕒 Slot times show in {tz}. Not yours? Run /availability again with "
-                                   "`timezone:` (start typing your city).", ephemeral=True)
+    if run_id is not None:                                   # from an event's own announcement: no picker
+        run = ctx.db.run(run_id)
+        return await (proceed(interaction, run) if run else say(interaction, "This event is gone."))
     await choose_run(ctx, interaction, proceed)
 
 
@@ -334,36 +370,87 @@ async def _limits_for(ctx, interaction, run, max_per_day, max_per_run, drop_chec
     await say(interaction, f"**{run['name']}**\n{limits_text(lim)}{note}" + (f"\nℹ {saved}" if saved else ""))
 
 
-def schedule_lines(ctx, run, uid):
+PHASE_WORDS = {"draft": "not open yet", "open": "signups open", "closed": "signups closed", "finished": "finished",
+               "cancelled": "cancelled"}
+
+
+def _cut(text, limit=1024):
+    """Shorten a field value at a comma, ending in '…', so a slot time is never cut in half."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit - 2]
+    return head[:head.rfind(",")] + " …" if "," in head else head + "…"
+
+
+def _day_word(ctx, run, row):
+    if row["cancelled_utc"]:
+        return "cancelled"
+    drafts, approved = ctx.db.day_party_counts(run["id"], row["day"])
+    if approved:
+        return "parties posted"
+    if drafts:
+        return "a draft is with the organizers"
+    if day_accepts_signups(ctx, run, row):
+        return f"closes {discord.utils.format_dt(cutoff_of(row), 'R')}"
+    return "closed"
+
+
+def schedule_card(ctx, run, uid):
+    """One event in /myschedule: its phase, the player's profile and warnings, then one field per day they ticked
+    or play (their party first, then their ticked slots). Times are Discord timestamps (each viewer's own time)."""
+    from .openings import ANNOUNCE_COLOR
     keys = ctx.db.ticked_keys(run["id"], uid)
-    if run["mode"] == "availability":
-        lines = [f"**{run['name']}** ({run['status']}, availability only)",
-                 f"Slots you ticked ({len(keys)}), in your local time:"]
-        return lines + double_booking_lines(ctx.db.double_bookings(run["id"], uid)) + (tick_lines(ctx, run, keys) or ["• none"])
-    lines = [f"**{run['name']}** ({run['status']})", profile_text(ctx, run, uid),
-             *locked_prog_lines(ctx, run, uid),
-             f"Slots you ticked ({len(keys)}), in your local time:"]
-    lines += double_booking_lines(ctx.db.double_bookings(run["id"], uid))
-    lines += tick_lines(ctx, run, keys) or ["• none"]
+    start = {s["slot_key"]: parse_iso(s["start_utc"]) for s in ctx.db.run_slots(run["id"])}
     mine = ctx.db.player_parties(run["id"], uid)
-    if mine:
-        lines.append("Your confirmed parties:")
-        for p in mine:
-            when = discord.utils.format_dt(parse_iso(p["start_utc"]), "F")
-            char = ctx.db.chosen_character(run["id"], p["slot_key"][:10], uid)
-            lines.append(f"• {when} as {role_label(p['role'])}" + (f" ({ch.label(char)})" if char else ""))
-    elif ctx.db.parties(run["id"]):
-        lines.append("A draft is with the organizers; your parties show up here once they are confirmed.")
-    return lines
+    if run["mode"] == "availability":
+        lines = ["availability only: just the slots you can play"]
+    else:
+        lines = [profile_text(ctx, run, uid), *locked_prog_lines(ctx, run, uid)]
+    lines += double_booking_lines(ctx.db.double_bookings(run["id"], uid))
+    if not keys and not mine:
+        lines.append("You haven't ticked any slots in this event.")
+    card = discord.Embed(title=f"{run['name']} · {PHASE_WORDS[event_phase(ctx, run)]}"[:256],
+                         description="\n".join(lines)[:4000], color=ANNOUNCE_COLOR)
+    for row in ctx.db.run_days(run["id"]):
+        day = row["day"]
+        ticked = [k for k in keys if k[:10] == day and k in start]
+        parties = [p for p in mine if p["slot_key"][:10] == day]
+        if not ticked and not parties:
+            continue
+        value = []
+        for p in parties:
+            char = ctx.db.chosen_character(run["id"], day, uid)
+            thread = ctx.db.party_thread_id(p)
+            value.append(f"✅ {discord.utils.format_dt(parse_iso(p['start_utc']), 't')} as {role_label(p['role'])}"
+                         + (f" ({ch.label(char)})" if char else "") + (f" · <#{thread}>" if thread else ""))
+        if ticked:
+            value.append(_cut("ticked " + ", ".join(discord.utils.format_dt(start[k], "t") for k in ticked),
+                              1024 - sum(len(v) + 1 for v in value)))
+        if len(card.fields) < 25:
+            card.add_field(name=f"📅 {day_label(day)} · {_day_word(ctx, run, row)}", value="\n".join(value)[:1024],
+                           inline=False)
+    return card
 
 
-async def myschedule(ctx, interaction):
-    """Every open event (several can run at once), else the newest run."""
-    runs = ctx.db.open_runs(interaction.guild_id) or [r for r in [ctx.db.get_run(interaction.guild_id)] if r]
+async def myschedule(ctx, interaction, run_id=None):
+    """Every open or closed event (several can run at once), else the newest run; one card each. With `run_id`
+    (an announcement's My schedule button) only that event."""
+    runs = [r for r in [ctx.db.run(run_id)] if r] if run_id is not None else schedule_runs(ctx, interaction.guild_id,
+                                                                                         uid=interaction.user.id)
     if not runs:
         return await say(interaction, "There are no runs yet.")
-    blocks = ["\n".join(schedule_lines(ctx, run, interaction.user.id)) for run in runs]
-    await say(interaction, "\n\n".join(blocks)[:1990])
+    uid = interaction.user.id
+    if not any(ctx.db.ticked_keys(r["id"], uid) or ctx.db.player_parties(r["id"], uid) for r in runs):
+        return await say(interaction, "You haven't signed up for anything yet.")
+    cards, total = [], 0
+    for run in runs:
+        card = schedule_card(ctx, run, uid)
+        if len(cards) == 10 or total + len(card) > 5800:    # Discord: 10 cards and 6000 characters per message
+            break
+        cards.append(card)
+        total += len(card)
+    left = [r["name"] for r in runs[len(cards):]]
+    await say(interaction, f"+{len(left)} more: " + ", ".join(left) if left else None, embeds=cards)
 
 
 # ---------------------------------------------------------------- /draft
@@ -380,9 +467,17 @@ def _split_warnings(warnings):
     return [w for w in warnings if is_note(w)], [w for w in warnings if not is_note(w)]
 
 
+def _cancelled(ctx, run, day_key):
+    """The refusal for a day that was cancelled, else ''."""
+    row = ctx.db.run_day(run["id"], day_key) if day_key else None
+    return f"{day_label(day_key)} was cancelled." if row is not None and row["cancelled_utc"] else ""
+
+
 def _next_day_to_export(ctx, run):
     """Earliest closed day that still waits for an export and has someone ready to play."""
     for row in ctx.db.run_days(run["id"]):
+        if row["cancelled_utc"]:
+            continue
         if day_state(ctx, run, row) == "closed" and heatmap.day_summary(ctx.db, run, ctx.cfg, row["day"])[0]:
             return row
     return None
@@ -408,6 +503,8 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
             return await say(interaction, "\n".join(lines)[:1990])
         picked = f"No day given, so I picked the earliest closed day not exported yet: {day_label(row['day'])}.\n"
     day_key = row["day"]
+    if _cancelled(ctx, run, day_key):
+        return await say(interaction, _cancelled(ctx, run, day_key))
     state = day_state(ctx, run, row)
     if state in ("open", "draft") and not force:
         why = ("The run is still a draft." if state == "draft" else
@@ -484,6 +581,8 @@ async def draft_import(ctx, interaction, draft_file, name=None, day=None):
         return await say(interaction, "That file is not valid JSON.")
     if day_key is None and isinstance(draft, dict):
         day_key = _day_of_draft(ctx, run, draft)
+    if _cancelled(ctx, run, day_key):
+        return await say(interaction, _cancelled(ctx, run, day_key))
     try:
         s = import_draft(ctx.db, run, draft, ctx.cfg, day_key, ctx.now(), role_helper_ids(ctx, run))
     except DraftError as e:
@@ -520,6 +619,8 @@ async def draft_confirm(ctx, interaction, name=None, day=None):
         if not waiting:
             return await say(interaction, f"**{run['name']}** has no draft to confirm. Import one with /draft import.")
         day_key = waiting[0]
+    if _cancelled(ctx, run, day_key):
+        return await say(interaction, _cancelled(ctx, run, day_key))
     drafts, approved = ctx.db.day_party_counts(run["id"], day_key)
     if drafts == 0:
         return await say(interaction, f"{day_label(day_key)} has no draft parties" +
@@ -557,6 +658,17 @@ async def party_dashboard(ctx, interaction, name=None, day=None):
         await say(interaction, f"**{run['name']}** has no parties yet. Import a draft with /draft import.")
 
 
+async def refresh_card_safely(ctx, run):
+    """Bring the event's announcement up to date; never in the way of the command that changed the event."""
+    from . import announce_card
+    if run is None:
+        return
+    try:
+        await announce_card.refresh_card(ctx, ctx.db.run(run["id"]))
+    except Exception:
+        logging.getLogger("raidbot").exception("updating the announcement of run %s failed", run["id"])
+
+
 async def draft_approve(ctx, interaction, name=None, day=None):
     """Confirm one day's draft parties and post them (one thread per party, holding its message)."""
     if not await require_organizer(ctx, interaction):
@@ -574,6 +686,8 @@ async def draft_approve(ctx, interaction, name=None, day=None):
         if not waiting:
             return await say(interaction, f"**{run['name']}** has no draft to approve. Import one with /draft import.")
         day_key = waiting[0]
+    if _cancelled(ctx, run, day_key):
+        return await say(interaction, _cancelled(ctx, run, day_key))
     drafts, approved = ctx.db.day_party_counts(run["id"], day_key)
     channel_id = server_setting(ctx, interaction.guild_id, "parties_channel_id")
     missing = [s for s, ps in ctx.db.approved_slots(run["id"], day_key) if any(not p["message_id"] for p, _ in ps)]
@@ -585,6 +699,7 @@ async def draft_approve(ctx, interaction, name=None, day=None):
     n = ctx.db.confirm_day(run["id"], day_key) if drafts else 0
     head = (f"Approved {n} parties for **{run['name']}**, {day_label(day_key)}." if drafts
             else f"{day_label(day_key)} was already approved; posting the parties that are missing.")
+    await refresh_card_safely(ctx, run)                      # the announcement now says "parties posted"
     if not channel_id:
         return await say(interaction, head + " No parties channel is set (use /settings set), so nothing was posted. "
                                               "Players see their party under /myschedule.")

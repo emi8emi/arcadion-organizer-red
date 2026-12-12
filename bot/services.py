@@ -68,6 +68,48 @@ def cutoff_of(day_row):
     return parse_iso(day_row["cutoff_utc"])
 
 
+def run_last_slot_end(ctx, run):
+    """When the event's last slot ends (scheduled), or None for an event without slots."""
+    return ctx.db.run_last_slot_end(run["id"])
+
+
+def event_phase(ctx, run):
+    """'draft', 'open', 'closed' (signups over, parties still to play), 'finished' (closed and its last slot has
+    ended) or 'cancelled'. Worked out each time, so it can't drift from the slots and cutoffs."""
+    if run["cancelled_utc"]:
+        return "cancelled"
+    if run["status"] in ("draft", "open"):
+        return run["status"]
+    end = run_last_slot_end(ctx, run)
+    return "finished" if end is not None and ctx.now() >= end else "closed"
+
+
+def cancel_undoable(ctx, run):
+    """A cancelled event whose undo window is still running."""
+    return bool(run["cancelled_utc"]) and ctx.now() < parse_iso(run["cancel_undo_until_utc"])
+
+
+def organizer_runs(ctx, guild_id):
+    """The events organizers still work on: drafts, open and closed ones, and cancelled ones while they can be
+    undone. Finished and cancelled events are history (still reachable by name)."""
+    return [r for r in ctx.db.guild_runs(guild_id)
+            if event_phase(ctx, r) in ("draft", "open", "closed") or cancel_undoable(ctx, r)]
+
+
+def schedule_runs(ctx, guild_id, uid=None):
+    """The events /myschedule lists: open and closed ones (parties still to play), cancelled ones where `uid` still
+    has a party to play (the cancel notice says they may), else the newest event."""
+    def listed(r):
+        phase = event_phase(ctx, r)
+        return phase in ("open", "closed") or (phase == "cancelled" and uid is not None and any(
+            p["status"] == "confirmed" for p in ctx.db.player_parties(r["id"], uid)))
+    runs = [r for r in ctx.db.guild_runs(guild_id) if listed(r)]
+    if runs:
+        return runs
+    newest = ctx.db.get_run(guild_id)
+    return [newest] if newest else []
+
+
 def day_state(ctx, run, day_row):
     """'draft' (run not opened), 'open', 'closed' (signups over, not exported) or 'exported'."""
     if day_row["exported_utc"]:

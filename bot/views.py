@@ -45,10 +45,11 @@ class AvailabilityView(discord.ui.View):
         self.roles_button = RolesButton()        # row=4
         self.limits_button = LimitsButton()      # row=4
         self.done_button = DoneButton()          # row=4
+        self.tz_button = TimezoneButton()        # row=4
 
-        items = (self.day_select, self.slot_select, self.done_button) if self.simple else (
+        items = (self.day_select, self.slot_select, self.done_button, self.tz_button) if self.simple else (
             self.prog_select, self.day_select, self.character_select, self.slot_select,
-            self.roles_button, self.limits_button, self.done_button)
+            self.roles_button, self.limits_button, self.done_button, self.tz_button)
         for item in items:
             self.add_item(item)
         self.sync()
@@ -364,6 +365,20 @@ class LimitsButton(discord.ui.Button):
             if not player or player["prog_index"] is None:
                 return await v.refresh(interaction, extra="\n⚠ Pick prog first.")
             await interaction.response.send_modal(LimitsModal(v))
+
+
+class TimezoneButton(discord.ui.Button):
+    """Change the timezone right where the slots are picked; the signup is redrawn in the new times."""
+
+    def __init__(self):
+        super().__init__(label="🕒 Timezone", style=discord.ButtonStyle.secondary, row=4)
+
+    async def callback(self, interaction):
+        from .panel import TimezoneView, timezone_text
+        v = self.view
+        await interaction.response.send_message(timezone_text(v.ctx, interaction), ephemeral=True,
+                                                view=TimezoneView(v.ctx, interaction.user.id, interaction.guild_id,
+                                                                  owner=v))
 
 
 class DoneButton(discord.ui.Button):

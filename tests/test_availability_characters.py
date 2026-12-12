@@ -31,7 +31,7 @@ def test_the_menu_fits_discords_five_rows(ctx, make_run):
         rows.setdefault(c.row, []).append(c)
     assert sorted(rows) == [0, 1, 2, 3, 4]
     assert all(len(rows[i]) == 1 for i in (0, 1, 2, 3))             # the four dropdowns, one per row
-    assert [type(c).__name__ for c in rows[4]] == ["RolesButton", "LimitsButton", "DoneButton"]
+    assert [type(c).__name__ for c in rows[4]] == ["RolesButton", "LimitsButton", "DoneButton", "TimezoneButton"]
     view.to_components()                                   # Discord's own layout check
 
 

@@ -89,11 +89,84 @@ def test_availability_saves_a_real_timezone_and_refuses_a_fake_one(ctx, make_run
     assert ctx.db.get_player("1")["tz"] == "Europe/London" and "Europe/London" in it.text
 
 
-def test_availability_tells_a_player_without_a_timezone_how_to_set_one(ctx, make_run):
+def ask_first(ctx):
+    ctx.cfg["ask_timezone_first"] = True
+
+
+def pick(view, value):
+    """Choose `value` in a TimezoneView's menu; returns the interaction that answered."""
+    view.select._values = [value]
+    view.select._selected_values = [value]
+    it = player(1)
+    run_async(view.chosen(it))
+    return it
+
+
+def test_first_signup_asks_the_timezone_first(ctx, make_run):
+    from bot.panel import TimezoneView
+    ask_first(ctx)
     make_run()
     it = player(1)
     run_async(handlers.availability(ctx, it))
-    assert "timezone:" in it.text and "America/New_York" in it.text
+    first = it.response.sent[0]
+    assert "Before you sign up" in first["content"] and isinstance(first["view"], TimezoneView)
+    answered = pick(first["view"], "Europe/London")
+    assert ctx.db.get_player("1")["tz"] == "Europe/London" and ctx.db.get_player("1")["tz_asked_utc"]
+    assert isinstance(answered.response.edits[-1]["view"], AvailabilityView)
+
+
+def test_keeping_the_default_counts_as_asked(ctx, make_run):
+    ask_first(ctx)
+    make_run()
+    it = player(1)
+    run_async(handlers.availability(ctx, it))
+    view = it.response.sent[0]["view"]
+    assert any(o.label.startswith("Keep America/New_York") for o in view.select.options)
+    pick(view, "-")
+    assert ctx.db.get_player("1")["tz"] is None and ctx.db.get_player("1")["tz_asked_utc"]
+    again = player(1)
+    run_async(handlers.availability(ctx, again))
+    assert isinstance(again.response.sent[0]["view"], AvailabilityView)
+
+
+def test_players_with_a_timezone_are_not_asked(ctx, make_run):
+    ask_first(ctx)
+    make_run()
+    ctx.db.upsert_player(1, "P1", tz="Europe/Paris", now=datetime(2026, 10, 25, tzinfo=timezone.utc))
+    it = player(1)
+    run_async(handlers.availability(ctx, it))
+    assert isinstance(it.response.sent[0]["view"], AvailabilityView)
+
+
+def test_signup_view_has_a_timezone_button(ctx, make_run):
+    run = make_run()
+    view = AvailabilityView(ctx, run, 1, "P1")
+    assert any(getattr(c, "label", "") == "🕒 Timezone" for c in view.children)
+
+
+def test_changing_timezone_lists_open_ticks_and_keeps_them(ctx, make_run, clock):
+    from bot.panel import TimezoneView
+    from conftest import add_player
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["melee"], 0, ["2026-11-02T17:00", "2026-11-03T17:00"])
+    clock["now"] = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)      # 11-02 closed, 11-03 still open
+    owner = AvailabilityView(ctx, run, 1, "P1")
+    view = TimezoneView(ctx, 1, 100, owner=owner)
+    it = pick(view, "Europe/London")
+    text = it.response.edits[-1]["content"].split("\n")[0]                    # the line above the redrawn signup
+    assert "Still the times you meant?" in text and "shown as: Tue 22:00." in text and "Mon" not in text
+    assert isinstance(it.response.edits[-1]["view"], AvailabilityView)
+    assert ctx.db.ticked_keys(run["id"], 1) == ["2026-11-02T17:00", "2026-11-03T17:00"]
+
+
+def test_ticks_on_closed_days_are_not_listed(ctx, make_run, clock):
+    from bot.panel import TimezoneView
+    from conftest import add_player
+    run = make_run()                                                        # every cutoff passed on 10-30
+    add_player(ctx, run, 1, ["melee"], 0, ["2026-11-02T17:00"])
+    clock["now"] = datetime(2026, 10, 31, tzinfo=timezone.utc)
+    it = pick(TimezoneView(ctx, 1, 100, owner=AvailabilityView(ctx, run, 1, "P1")), "Europe/London")
+    assert "Still the times" not in it.response.edits[-1]["content"]
 
 
 # ---------------------------------------------------------------- /settings timezone

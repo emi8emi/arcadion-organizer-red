@@ -1,7 +1,7 @@
 """/draft approve: confirm a day's draft and post it (one thread per party, holding its message)."""
 from bot import handlers
 from bot.posting import party_message, post_day_parties
-from conftest import S2, add_party_players, confirm, draft_for_day, organizer, player, run_async
+from conftest import shown, S2, add_party_players, confirm, draft_for_day, organizer, player, run_async
 from bot.solver_io import import_draft
 
 D2, D3 = "2026-11-02", "2026-11-03"
@@ -198,11 +198,11 @@ def test_myschedule_shows_the_party_once_it_is_confirmed(ctx, make_run, clock):
     run, ids = setup_day(ctx, make_run)
     it = player(1)
     run_async(handlers.myschedule(ctx, it))
-    assert "Your confirmed parties" not in it.text and "draft is with the organizers" in it.text
+    assert "✅" not in shown(it) and "draft is with the organizers" in shown(it)
     approve(ctx)
     it = player(1)
     run_async(handlers.myschedule(ctx, it))
-    assert "Your confirmed parties:" in it.text and "as Main tank" in it.text
+    assert "✅" in shown(it) and "as Main tank" in shown(it)
 
 
 def test_an_imported_draft_cannot_replace_an_approved_day(ctx, make_run):
