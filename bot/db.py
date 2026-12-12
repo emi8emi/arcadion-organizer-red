@@ -171,9 +171,19 @@ class DB:
         rows = self.conn.execute("SELECT start_utc, minutes FROM slots WHERE run_id = ?", (run_id,)).fetchall()
         return max((parse_iso(r["start_utc"]) + timedelta(minutes=r["minutes"]) for r in rows), default=None)
 
-    def announced_runs(self):
-        """Every run on every server whose announcement message we posted."""
-        return self.conn.execute("SELECT * FROM runs WHERE announce_message_id IS NOT NULL ORDER BY id").fetchall()
+    def announced_runs(self, since=None):
+        """Every run on every server whose announcement message we posted. With `since`, a closed run is left out
+        when it has slots, none starts after `since` minus a day (slots are hours long) and it was not cancelled
+        after that either: those cards no longer change (the caller makes the exact check)."""
+        if since is None:
+            return self.conn.execute("SELECT * FROM runs WHERE announce_message_id IS NOT NULL ORDER BY id").fetchall()
+        edge = iso(since - timedelta(days=1))
+        return self.conn.execute(
+            """SELECT * FROM runs r WHERE r.announce_message_id IS NOT NULL
+                 AND (r.status <> 'closed' OR r.cancelled_utc >= ?
+                      OR NOT EXISTS (SELECT 1 FROM slots s WHERE s.run_id = r.id)
+                      OR EXISTS (SELECT 1 FROM slots s WHERE s.run_id = r.id AND s.start_utc >= ?))
+               ORDER BY r.id""", (edge, edge)).fetchall()
 
     def open_run_slot_ends(self):
         """{run_id: when its last slot ends (scheduled)} for every open run on every server that has slots."""

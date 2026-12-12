@@ -179,3 +179,16 @@ def test_an_announce_channel_of_another_server_is_refused(ctx, chan):
     run_async(handlers.run_open(ctx, it, "Elsewhere"))
     assert chan.sent == [] and "not a channel of this server" in it.text
     assert ctx.db.get_run(100, "Elsewhere")["announce_message_id"] is None
+
+
+def test_the_minute_loop_does_not_load_events_long_over(ctx, make_run):
+    from datetime import datetime, timedelta, timezone
+    old, live = make_run("Long ago"), make_run("This week")
+    for run in (old, live):
+        ctx.db.set_announce_message(run["id"], 1)
+    with ctx.db.conn:
+        ctx.db.conn.execute("UPDATE slots SET start_utc = '2026-01-01T20:00:00+00:00' WHERE run_id = ?", (old["id"],))
+        ctx.db.conn.execute("UPDATE runs SET status = 'closed' WHERE id = ?", (old["id"],))
+    since = datetime(2026, 11, 1, tzinfo=timezone.utc) - timedelta(days=1)
+    assert [r["id"] for r in ctx.db.announced_runs(since)] == [live["id"]]
+    assert {r["id"] for r in ctx.db.announced_runs()} == {old["id"], live["id"]}

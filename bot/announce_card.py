@@ -117,7 +117,7 @@ async def refresh_due_cards(ctx):
     """Minute loop: cards whose state changes by time (a cutoff passed, the last slot ended, an undo window ran
     out). Events whose last slot ended more than a day ago are left alone. Returns the number edited."""
     since, edited = ctx.now() - timedelta(days=1), 0
-    for run in ctx.db.announced_runs():
+    for run in ctx.db.announced_runs(since):
         phase = event_phase(ctx, run)
         end = ctx.db.run_last_slot_end(run["id"])
         if phase in ("finished", "cancelled") and not cancel_undoable(ctx, run) and end is not None and end < since:
