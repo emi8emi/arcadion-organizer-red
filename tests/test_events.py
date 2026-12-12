@@ -413,3 +413,20 @@ def test_a_day_with_more_slots_than_the_menu_holds_is_refused(ctx):
     plan, errors = resolve(ctx, spec(days=[{"date": "2026-11-02", "first_start": "08:00", "last_start": "20:00",
                                             "slot_minutes": 30}]))
     assert errors == [] and len(plan.days[0].slots) == 25
+
+
+def test_the_announce_channel_and_role_can_be_removed_again(ctx):
+    """The pickers start on the current choice; emptying one removes it."""
+    from types import SimpleNamespace
+    from conftest import run_async
+    draft = SimpleNamespace(channel_id="11", role_id="22", message="", open_at="", cutoff_timezone=None)
+
+    async def redraw(it):
+        pass
+    owner = SimpleNamespace(draft=draft, ctx=ctx, notice="", redraw=redraw)
+    modal = event_form.AnnounceModal(owner)
+    assert [o.id for o in modal.channel.default_values] == [11] and [o.id for o in modal.role.default_values] == [22]
+    modal.channel._values, modal.role._values = [], []
+    modal.message._value, modal.open_at._value = "", ""
+    run_async(modal.on_submit(None))
+    assert draft.channel_id is None and draft.role_id is None

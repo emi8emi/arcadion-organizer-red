@@ -329,15 +329,18 @@ class AnnounceModal(discord.ui.Modal):
         super().__init__(title="Announcement and opening")
         self.owner = view
         d = view.draft
-        self.channel = discord.ui.ChannelSelect(channel_types=[discord.ChannelType.text], min_values=0, max_values=1,
-                                                required=False)
-        self.role = discord.ui.RoleSelect(min_values=0, max_values=1, required=False)
+        self.channel = discord.ui.ChannelSelect(          # starts on the current choice: emptying it removes it
+            channel_types=[discord.ChannelType.text], min_values=0, max_values=1, required=False,
+            default_values=[discord.Object(id=int(d.channel_id), type=discord.abc.GuildChannel)] if d.channel_id else [])
+        self.role = discord.ui.RoleSelect(min_values=0, max_values=1, required=False,
+                                          default_values=[discord.Object(id=int(d.role_id), type=discord.Role)]
+                                          if d.role_id else [])
         self.message = _input("Message", d.message, "Anything players should know", max_length=events.MAX_MESSAGE,
                               paragraph=True)
         self.open_at = _input("Open signups at", d.open_at, "2026-11-01 12:00", max_length=16)
         self.add_item(discord.ui.Label(text="Channel to announce in", component=self.channel,
-                                       description="Leave empty for no announcement. Pick again to change it."))
-        self.add_item(discord.ui.Label(text="Role to ping", component=self.role))
+                                       description="Leave empty for no announcement."))
+        self.add_item(discord.ui.Label(text="Role to ping", component=self.role, description="Leave empty for no ping."))
         self.add_item(discord.ui.Label(text="Message", component=self.message))
         self.add_item(discord.ui.Label(text="Open signups at", component=self.open_at,
                                        description=f"Date and time in {d.cutoff_timezone or view.ctx.cfg['timezone']}. "
@@ -345,10 +348,8 @@ class AnnounceModal(discord.ui.Modal):
 
     async def on_submit(self, interaction):
         d = self.owner.draft
-        if self.channel.values:
-            d.channel_id = str(self.channel.values[0].id)
-        if self.role.values:
-            d.role_id = str(self.role.values[0].id)
+        d.channel_id = str(self.channel.values[0].id) if self.channel.values else None
+        d.role_id = str(self.role.values[0].id) if self.role.values else None
         d.message, d.open_at = self.message.value.strip(), self.open_at.value.strip()
         self.owner.notice = ""
         await self.owner.redraw(interaction)
