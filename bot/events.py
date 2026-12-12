@@ -45,6 +45,7 @@ from .grid import GridConfig, day_cutoff, day_slots, local_to_utc, parse_hm
 SPEC_VERSION = 1
 MODES = ("roles", "availability")
 MAX_PARTY_SIZE = 100
+NO_CUTOFF = "Availability events have no cutoff: each slot stays open until it starts."
 MAX_SLOTS_PER_DAY = 25                 # a player's slot menu holds 25
 TOP_KEYS = {"version", "name", "content", "mode", "party_size", "first_start", "last_start", "slot_minutes", "cutoff", "cutoff_timezone",
             "days", "announce"}
@@ -215,7 +216,10 @@ def resolve(spec, cfg, grid, db, now, stored=False):
         _hm(value, what, err)
     _minutes(minutes_default, "slot_minutes", err)
 
-    cutoff = spec.get("cutoff") or {}
+    no_cutoff = mode == "availability"           # each slot stays open until it starts
+    if no_cutoff and not stored and spec.get("cutoff") is not None:
+        err(NO_CUTOFF)
+    cutoff = {} if no_cutoff else (spec.get("cutoff") or {})
     if not isinstance(cutoff, dict):
         err("cutoff must be an object like {\"time\": \"23:59\", \"days_before\": 1}.")
         cutoff = {}
@@ -253,6 +257,14 @@ def resolve(spec, cfg, grid, db, now, stored=False):
         if len(slots) > MAX_SLOTS_PER_DAY and not stored:       # an older event keeps its layout
             err(f"{label} has {len(slots)} slots, but a day can have at most {MAX_SLOTS_PER_DAY} (Discord's menu "
                 "limit). Use longer slots or a shorter window.")
+            continue
+        if no_cutoff:
+            if "cutoff_at" in item and not stored:
+                err(NO_CUTOFF)
+                continue
+            item = {k: v for k, v in item.items() if k != "cutoff_at"}
+            days.append(PlanDay(day, slots, slots[-1].start_utc, first, last, minutes))
+            canonical_days.append(dict(item, date=label))
             continue
         if "cutoff_at" in item:
             try:
@@ -308,6 +320,8 @@ def resolve(spec, cfg, grid, db, now, stored=False):
     days.sort(key=lambda d: d.day)
     canonical = dict(spec, version=SPEC_VERSION, name=name, mode=mode,
                      days=sorted(canonical_days, key=lambda d: d["date"]))
+    if no_cutoff:
+        canonical.pop("cutoff", None)
     if mode == "roles" or content:
         canonical["content"] = fight["name"]
     else:

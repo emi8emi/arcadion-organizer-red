@@ -37,7 +37,8 @@ def close_event(ctx, run, actor_id=None, action="close"):
         for row in ctx.db.run_days(run["id"]):
             if now < cutoff_of(row):
                 ctx.db.set_cutoff(run["id"], row["day"], now)
-                ctx.db.take_snapshot(run["id"], row["day"], ctx.cfg, now)
+                if run["mode"] != "availability":     # availability ticks are always read live
+                    ctx.db.take_snapshot(run["id"], row["day"], ctx.cfg, now)
             else:
                 ensure_snapshot(ctx, run, row["day"])     # closed earlier but the loop has not got to it
         ctx.db.set_run_status(run["id"], "closed")

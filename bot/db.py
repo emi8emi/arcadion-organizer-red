@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 33
+REQUIRED_SCHEMA_VERSION = 34
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -637,8 +637,8 @@ class DB:
         """Days whose cutoff has passed, that were never exported, and have no snapshot yet."""
         return self.conn.execute(
             """SELECT d.*, r.guild_id, r.name AS run_name FROM run_days d JOIN runs r ON r.id = d.run_id
-               WHERE r.status IN ('open', 'closed') AND d.snapshot_utc IS NULL AND d.exported_utc IS NULL
-                 AND d.cancelled_utc IS NULL AND d.cutoff_utc <= ? ORDER BY d.cutoff_utc, r.id, d.day""", (iso(now),)).fetchall()
+               WHERE r.status IN ('open', 'closed') AND r.mode = 'roles' AND d.snapshot_utc IS NULL
+                 AND d.exported_utc IS NULL AND d.cancelled_utc IS NULL AND d.cutoff_utc <= ? ORDER BY d.cutoff_utc, r.id, d.day""", (iso(now),)).fetchall()
 
     # ------------------------------------------------------------ characters on signups
 

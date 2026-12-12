@@ -50,6 +50,8 @@ def ensure_snapshot(ctx, run, day):
     Used before export, import and status. Flagged late, because edits since the cutoff may be in it.
     Does nothing for a draft run, a day that still takes signups, an exported day, or an existing snapshot.
     """
+    if run["mode"] == "availability":                 # no snapshots: ticks are always read live
+        return False
     row = ctx.db.run_day(run["id"], day)
     if row is None or row["snapshot_utc"] or row["exported_utc"] or run["status"] == "draft":
         return False
