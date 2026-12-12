@@ -107,8 +107,8 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
     now = now or datetime.now(timezone.utc)
     checkpoints = db.checkpoints(run["fight_id"])
     pos = phase_positions(checkpoints, cfg["solver_phase_cross_cost"])
-    helpers = db.helper_ids(run["fight_id"]) | {str(d) for d in extra_helpers}     # grants + holders of the helper role
-    needs = db.support_needs(run["fight_id"])
+    helpers = db.helper_ids(run["fight_id"], run["guild_id"]) | {str(d) for d in extra_helpers}     # grants + holders of the helper role
+    needs = db.support_needs(run["fight_id"], run["guild_id"])
     unmatched = db.previous_unmatched(run, day)
     played = db.played_counts(run["id"], day) if day else {}
 

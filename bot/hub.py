@@ -22,7 +22,7 @@ log = logging.getLogger("raidbot")
 
 def helpers_of(ctx, run):
     """Everyone who counts as a helper for the event's fight: granted by an organizer or holding the helper role."""
-    return set(ctx.db.helper_ids(run["fight_id"])) | handlers.role_helper_ids(ctx, run)
+    return set(ctx.db.helper_ids(run["fight_id"], run["guild_id"])) | handlers.role_helper_ids(ctx, run)
 
 
 def slot_rows(ctx, run, day):
@@ -78,7 +78,7 @@ def support_suggestion_lines(ctx, run, limit=3):
     """Players several others said fell short of a party's expectations for a support reason (or who said so themselves) and who are not
     flagged for support yet. Only a hint: organizers decide in /helper."""
     from .votes import support_suggestions
-    flagged = ctx.db.support_needs(run["fight_id"])
+    flagged = ctx.db.support_needs(run["fight_id"], run["guild_id"])
     todo = [(p, n, me) for p, (n, me) in support_suggestions(ctx.db, ctx.cfg, ctx.now()).items() if p not in flagged]
     todo.sort(key=lambda x: (-x[1], x[0]))
     lines = [f"💡 Consider flagging <@{p}> as needing support ("
@@ -92,7 +92,7 @@ def support_suggestion_lines(ctx, run, limit=3):
 def demotion_lines(ctx, run, limit=3):
     """Players the export places one checkpoint below their prog because of reports (see votes.demoted_players)."""
     from .votes import demoted_players
-    helpers = ctx.db.helper_ids(run["fight_id"])
+    helpers = ctx.db.helper_ids(run["fight_id"], run["guild_id"])
     found = {p: d for p, d in demoted_players(ctx.db, ctx.cfg, ctx.now(), run["fight_id"]).items() if p not in helpers}
     lines = [f"⬇ <@{p}> is placed one checkpoint below their prog ({d['reporters']} reporters in {d['parties']} "
              f"part{'y' if d['parties'] == 1 else 'ies'}; clean parties {d['clean']}/{d['need']}). /feedback prog to check."
@@ -147,7 +147,7 @@ def signup_pages(ctx, run, row, role=None, room=SIGNUP_ROOM):
     `role` when given. Returns the pages (each a full text with its header), cut so each fits `room`."""
     db = ctx.db
     cps = db.checkpoints(run["fight_id"])
-    helpers, needs = helpers_of(ctx, run), db.support_needs(run["fight_id"])
+    helpers, needs = helpers_of(ctx, run), db.support_needs(run["fight_id"], run["guild_id"])
     slot = row["slot"]
     ticks = sorted(row["ticks"], key=lambda r: (-(r["prog_index"] if r["prog_index"] is not None else -1),
                                                 r["display_name"].lower()))

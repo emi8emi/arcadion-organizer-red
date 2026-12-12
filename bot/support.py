@@ -8,7 +8,7 @@ A player flagged in /helper needs `helpers` company: seated helpers, or players 
 def party_gaps(ctx, run, party_id):
     """[(discord_id, needed, have, required)] for the players of one party who do not get the support they need."""
     db = ctx.db
-    needs = db.support_needs(run["fight_id"])
+    needs = db.support_needs(run["fight_id"], run["guild_id"])
     members = db.party_members(party_id)
     if not needs or not members:
         return []

@@ -298,7 +298,7 @@ def test_feedback_prog_shows_the_map(ctx, tmp_path):
     assert "TEA: cleared (×3)" in text
     assert "DSR: P3: Nidhogg · Fresh (41.5%, 2026-11-20) https://www.fflogs.com/reports/AbCd#fight=12" in text
     assert "UCoB: no logs" in text and len(text) < 1500
-    assert "FFLogs map:" in "\n".join(report_lines(ctx, 7, ctx.db.fight(t["TEA"].fight_id)))
+    assert "FFLogs map:" in "\n".join(report_lines(ctx, 7, ctx.db.fight(t["TEA"].fight_id), 100))
     a = ctx.db.conn.execute("SELECT id FROM characters WHERE lodestone_id = 'LA'").fetchone()["id"]
     ch.delete_character(ctx.db, 7, a, now=NOW)
     assert "TEA: no logs" in "\n".join(map_lines(ctx, 7))
@@ -309,7 +309,7 @@ def test_a_long_prog_report_is_split_not_cut(ctx, tmp_path, monkeypatch):
     from conftest import organizer
     use_files(ctx, tmp_path, "TEA")
     lines = [f"line {i:03d} " + "x" * 60 for i in range(60)]                # ~4,000 characters
-    monkeypatch.setattr(prog_check, "report_lines", lambda ctx, pid, fight: lines)
+    monkeypatch.setattr(prog_check, "report_lines", lambda ctx, pid, fight, guild_id: lines)
     it = organizer()
     run_async(handlers.prog_check(ctx, it, type("M", (), {"id": 2})(), "TEA"))
     assert all(len(t) <= 2000 for t in it.texts) and len(it.texts) >= 3

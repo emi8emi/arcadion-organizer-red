@@ -88,10 +88,10 @@ def test_limits_default_then_partial_update(ctx, make_run):
 
 
 def test_helper_grant_and_revoke(ctx):
-    ctx.db.grant_helper(1, 7, 1, NOW)
-    ctx.db.grant_helper(1, 7, 1, NOW)                 # granting twice is harmless
-    assert ctx.db.helper_ids(1) == {"7"}
-    assert ctx.db.revoke_helper(1, 7) and not ctx.db.revoke_helper(1, 7)
+    ctx.db.grant_helper(1, 100, 7, 1, NOW)
+    ctx.db.grant_helper(1, 100, 7, 1, NOW)                 # granting twice is harmless
+    assert ctx.db.helper_ids(1, 100) == {"7"}
+    assert ctx.db.revoke_helper(1, 100, 7) and not ctx.db.revoke_helper(1, 100, 7)
 
 
 def _party(slot, idx, ids):

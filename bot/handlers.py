@@ -1083,7 +1083,7 @@ async def prog_check(ctx, interaction, member, content=None):
         queue_rechecks(ctx, member.id, fight)                                # stale FFLogs data: look again (queued)
     except Exception:                                                        # never in the way of the report
         logging.getLogger("raidbot").exception("queueing an FFLogs recheck for /feedback prog failed")
-    first, *rest = _chunks(report_lines(ctx, member.id, fight))              # the FFLogs map can make it long
+    first, *rest = _chunks(report_lines(ctx, member.id, fight, interaction.guild_id))              # the FFLogs map can make it long
     await say(interaction, first)
     for msg in rest:
         await interaction.followup.send(msg, ephemeral=True)

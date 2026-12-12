@@ -185,8 +185,8 @@ class SlotEditView(discord.ui.View):
         cands = self.candidates()
         progs = {d: g for d, g, _ in cands}
         busy = {d: len(rows) for d, rows in db.player_parties_many(run["id"], list(progs)).items()}
-        helpers = set(db.helper_ids(run["fight_id"]))
-        needs = {d: n for d, n in db.support_needs(run["fight_id"]).items() if n["required"]}
+        helpers = set(db.helper_ids(run["fight_id"], run["guild_id"]))
+        needs = {d: n for d, n in db.support_needs(run["fight_id"], run["guild_id"]).items() if n["required"]}
         targets_of = {pid: ((db.party(pid) or {})["target_idx"] or 0) for pid in targets}
         flagged = {}                                        # (party, role) -> {id: warnings}, checked once
 
@@ -417,7 +417,7 @@ class SlotEditView(discord.ui.View):
         lines = [f"**Edit slot** · {day_label(slot['slot_key'][:10])} {slot_ts(slot['start_utc'])}"
                  + (f" · {len(self.ops)} staged change(s), nothing applied yet" if self.ops else "")]
         parties = {p["id"]: p for p in db.active_slot_parties(self.slot_id)}
-        needs = db.support_needs(run["fight_id"])
+        needs = db.support_needs(run["fight_id"], run["guild_id"])
         pool = self.standby()
         facts = self.facts([d for st in plan.after.values() for d in st["members"]] + pool)
         order = {r: i for i, r in enumerate(ROLES)}

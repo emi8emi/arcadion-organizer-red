@@ -178,7 +178,7 @@ def test_the_hub_suggests_a_support_flag_after_enough_reports(ctx, make_run, clo
     assert "6" not in support_suggestions(ctx.db, ctx.cfg, now)
     text = "\n".join(hub.support_suggestion_lines(ctx, run))
     assert "<@2>" in text and "<@4>" in text and "they said so themselves" in text
-    ctx.db.set_support_need(run["fight_id"], "2", 1, False, "99", clock["now"])      # already flagged: not suggested again
+    ctx.db.set_support_need(run["fight_id"], 100, "2", 1, False, "99", clock["now"])      # already flagged: not suggested again
     text = "\n".join(hub.support_suggestion_lines(ctx, run))
     assert "<@2>" not in text and "<@4>" in text
 
@@ -232,7 +232,7 @@ def test_the_review_can_flag_a_player_for_support_after_the_organizer_decides(ct
         await handlers.feedback_player(ctx, everyone, None)
         assert all(getattr(c, "label", "") != "Flag as needing support" for c in everyone.response.sent[0]["view"].children)
     run_async(scenario())
-    assert ctx.db.support_needs(run["fight_id"])["2"] == {"helpers": 1, "required": False}
+    assert ctx.db.support_needs(run["fight_id"], 100)["2"] == {"helpers": 1, "required": False}
 
 
 # ---------------------------------------------------------------- temporary demotion
@@ -331,7 +331,7 @@ def test_the_hub_lists_demoted_players_and_the_prog_check_shows_selected_reached
     ctx.db.upsert_player(2, "Player 2", prog_index=2, fight_id=1, now=NOW)
     add_reached(ctx, fight, 2, confirmed=1)
     assert hub.demotion_lines(ctx, run) == []
-    before = "\n".join(report_lines(ctx, 2, fight))
+    before = "\n".join(report_lines(ctx, 2, fight, 100))
     assert "Selected:" in before and "Reached (FFLogs) Alt Name @ Odin: highest" in before
     assert "Expected (what the solver uses):" in before and "(as selected)" in before
     assert "⚠ Selected is 1 checkpoint(s) above what FFLogs shows" in before
@@ -339,13 +339,13 @@ def test_the_hub_lists_demoted_players_and_the_prog_check_shows_selected_reached
         send(ctx, who, pa, [2], "not_ready")
     [line] = hub.demotion_lines(ctx, run)
     assert line.startswith("⬇ <@2> is placed one checkpoint below their prog (4 reporters in 1 party; clean parties 0/2)")
-    after = "\n".join(report_lines(ctx, 2, fight))
+    after = "\n".join(report_lines(ctx, 2, fight, 100))
     assert "one checkpoint lower: 4 players reported them in 1 party" in after and "not ready (didn't know the fight) ×4" in after
     ctx.db.upsert_player(4, "Player 4", prog_index=1, fight_id=1, now=NOW)
     add_reached(ctx, fight, 4, confirmed=3)
-    assert "✅ Selected is within what FFLogs shows." in "\n".join(report_lines(ctx, 4, fight))
+    assert "✅ Selected is within what FFLogs shows." in "\n".join(report_lines(ctx, 4, fight, 100))
     ctx.db.upsert_player(6, "Player 6", prog_index=1, fight_id=1, now=NOW)
-    assert "no verified character" in "\n".join(report_lines(ctx, 6, fight))
+    assert "no verified character" in "\n".join(report_lines(ctx, 6, fight, 100))
     it = organizer()
     run_async(handlers.prog_check(ctx, it, type("M", (), {"id": 2})(), None))
     assert "Expected" in it.text

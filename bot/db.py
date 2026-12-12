@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 29
+REQUIRED_SCHEMA_VERSION = 30
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -683,22 +683,26 @@ class DB:
 
     # ------------------------------------------------------------ helpers
 
-    def grant_helper(self, fight_id, discord_id, granted_by, now):
+    # Helper grants and support needs are per server (server_* tables, migration 0030).
+    def grant_helper(self, fight_id, guild_id, discord_id, granted_by, now):
         with self.conn:
             self.conn.execute(
-                "INSERT INTO helper_grants (fight_id, discord_id, granted_by, granted_utc) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT (fight_id, discord_id) DO UPDATE SET granted_by = excluded.granted_by, "
-                "granted_utc = excluded.granted_utc", (fight_id, str(discord_id), str(granted_by), iso(now)))
+                "INSERT INTO server_helper_grants (fight_id, guild_id, discord_id, granted_by, granted_utc) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT (fight_id, guild_id, discord_id) DO UPDATE SET "
+                "granted_by = excluded.granted_by, granted_utc = excluded.granted_utc",
+                (fight_id, str(guild_id), str(discord_id), str(granted_by), iso(now)))
 
-    def revoke_helper(self, fight_id, discord_id):
+    def revoke_helper(self, fight_id, guild_id, discord_id):
         with self.conn:
             cur = self.conn.execute(
-                "DELETE FROM helper_grants WHERE fight_id = ? AND discord_id = ?", (fight_id, str(discord_id)))
+                "DELETE FROM server_helper_grants WHERE fight_id = ? AND guild_id = ? AND discord_id = ?",
+                (fight_id, str(guild_id), str(discord_id)))
         return cur.rowcount > 0
 
-    def helper_ids(self, fight_id):
+    def helper_ids(self, fight_id, guild_id):
         rows = self.conn.execute(
-            "SELECT discord_id FROM helper_grants WHERE fight_id = ?", (fight_id,)).fetchall()
+            "SELECT discord_id FROM server_helper_grants WHERE fight_id = ? AND guild_id = ?",
+            (fight_id, str(guild_id))).fetchall()
         return {r["discord_id"] for r in rows}
 
     def set_helper_role(self, fight_id, guild_id, role_id, set_by, now):
@@ -720,24 +724,27 @@ class DB:
                                 (fight_id, str(guild_id))).fetchone()
         return int(row["role_id"]) if row else None
 
-    def set_support_need(self, fight_id, discord_id, helpers, required, set_by, now):
+    def set_support_need(self, fight_id, guild_id, discord_id, helpers, required, set_by, now):
         with self.conn:
             self.conn.execute(
-                "INSERT INTO support_needs (fight_id, discord_id, helpers, required, set_by, set_utc) "
-                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (fight_id, discord_id) DO UPDATE SET helpers = excluded.helpers, "
-                "required = excluded.required, set_by = excluded.set_by, set_utc = excluded.set_utc",
-                (fight_id, str(discord_id), int(helpers), bool(required), str(set_by), iso(now)))
+                "INSERT INTO server_support_needs (fight_id, guild_id, discord_id, helpers, required, set_by, set_utc) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (fight_id, guild_id, discord_id) DO UPDATE SET "
+                "helpers = excluded.helpers, required = excluded.required, set_by = excluded.set_by, "
+                "set_utc = excluded.set_utc",
+                (fight_id, str(guild_id), str(discord_id), int(helpers), bool(required), str(set_by), iso(now)))
 
-    def clear_support_need(self, fight_id, discord_id):
+    def clear_support_need(self, fight_id, guild_id, discord_id):
         with self.conn:
             cur = self.conn.execute(
-                "DELETE FROM support_needs WHERE fight_id = ? AND discord_id = ?", (fight_id, str(discord_id)))
+                "DELETE FROM server_support_needs WHERE fight_id = ? AND guild_id = ? AND discord_id = ?",
+                (fight_id, str(guild_id), str(discord_id)))
         return cur.rowcount > 0
 
-    def support_needs(self, fight_id):
-        """{discord_id: {"helpers": n, "required": bool}}"""
+    def support_needs(self, fight_id, guild_id):
+        """{discord_id: {"helpers": n, "required": bool}} of one server."""
         rows = self.conn.execute(
-            "SELECT discord_id, helpers, required FROM support_needs WHERE fight_id = ?", (fight_id,)).fetchall()
+            "SELECT discord_id, helpers, required FROM server_support_needs WHERE fight_id = ? AND guild_id = ?",
+            (fight_id, str(guild_id))).fetchall()
         return {r["discord_id"]: {"helpers": r["helpers"], "required": bool(r["required"])} for r in rows}
 
     # ------------------------------------------------------------ parties / drafts

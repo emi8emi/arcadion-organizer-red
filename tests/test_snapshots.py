@@ -175,7 +175,7 @@ def test_a_helper_grant_after_the_cutoff_still_makes_the_export_stale(ctx, make_
     run, ids = world(ctx, make_run, clock)
     take_due_snapshots(ctx.db, clock["now"], ctx.cfg)
     draft = draft_for_day(ctx, run, D2, S2, ids)
-    ctx.db.grant_helper(1, 3, 1, clock["now"])
+    ctx.db.grant_helper(1, 100, 3, 1, clock["now"])
     assert {p["id"]: p["helper"] for p in sig(ctx, run, D2)[0]["players"]}["3"] is True
     try:
         import_draft(ctx.db, run, draft, ctx.cfg, D2)

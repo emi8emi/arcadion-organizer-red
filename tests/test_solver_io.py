@@ -72,7 +72,7 @@ def test_export_is_deterministic_and_fingerprint_follows_the_data(ctx, world):
 
 def test_helper_grant_shows_up_in_the_export(ctx, world):
     run, ids = world
-    ctx.db.grant_helper(1, 3, 1, NOW)
+    ctx.db.grant_helper(1, 100, 3, 1, NOW)
     data, _ = build_signups(ctx.db, run, ctx.cfg)
     assert {p["id"]: p["helper"] for p in data["players"]}["3"] is True
     assert sum(p["helper"] for p in data["players"]) == 1

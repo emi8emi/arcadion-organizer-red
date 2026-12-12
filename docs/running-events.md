@@ -77,12 +77,13 @@ will play. One prog point per player is still shared by all events (per-fight pr
 `/helper` opens one private panel (like `/run edit`) for a fight: pick the fight, choose players to **make helpers**,
 pick the fight's **helper role** (everyone holding that Discord role counts as a helper for it, per fight and
 per server; this needs `MEMBERS_INTENT=1`, see the README's Settings), remove a helper or a support need from the dropdown, or press
-**Needs support…** to flag a player.
+**Needs support…** to flag a player. Grants, the role and support needs all belong to this server: another server
+running the same fight has its own.
 
 There is no skill rating yet, so "good player" is inferred: a helper, or anyone whose prog is above the flagged
 player's (and who does not need support themselves). A flagged player is seated, by the solver, with that many of them
 (1-4 in the form). *Preferred* is a soft rule (the solver tries its best); *Required* is hard (the player is left out
-when it cannot be met). It is stored per fight (`support_needs`, `helper_roles`) and exported as `players[].needs_support`
+when it cannot be met). It is stored per fight and server (`server_support_needs`, `server_helper_grants`, `helper_roles`) and exported as `players[].needs_support`
 and the helper flag, so the solver needs its matching `needs_support` support (see its README). Like helper grants,
 none of it is snapshotted: change it, export again. The solver's `max_helpers_per_party` still applies, so needs above
 it are met with higher-prog players.

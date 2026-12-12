@@ -87,17 +87,17 @@ def test_prog_check_marks_old_fflogs_data_as_stale_and_shows_an_outage(ctx, make
     add_reached(ctx, fight, 2, confirmed=3)
     ctx.db.conn.execute("UPDATE prog_scores SET updated_utc = ?, latest_utc = ?",
                         ((now - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%S+00:00"),) * 2)
-    old = "\n".join(report_lines(ctx, 2, fight))
+    old = "\n".join(report_lines(ctx, 2, fight, 100))
     assert "⚠ stale, last checked" in old and "FFLogs data is stale, so the selection is unverified" in old
     assert "✅ Selected is within" not in old
     ctx.db.conn.execute("UPDATE prog_scores SET updated_utc = ?, latest_utc = ?",
                         ((now - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%S+00:00"),) * 2)
-    fresh = "\n".join(report_lines(ctx, 2, fight))
+    fresh = "\n".join(report_lines(ctx, 2, fight, 100))
     assert "stale" not in fresh and "✅ Selected is within" in fresh
     answer(ctx, 2, pa, 5)
     ctx.db.conn.execute("UPDATE parties SET ended_utc = ? WHERE id = ?", (now.strftime("%Y-%m-%dT%H:%M:%S+00:00"), pa))
     ctx.db.record_service("fflogs", False, now, "I could not reach FFLogs right now (TimeoutError).")
-    text = "\n".join(report_lines(ctx, 2, fight))
+    text = "\n".join(report_lines(ctx, 2, fight, 100))
     assert "FFLogs has not been answering since" in text and "TimeoutError" in text
     assert "Their latest party: players reported furthest" in text and "one answer, unchecked" in text
 

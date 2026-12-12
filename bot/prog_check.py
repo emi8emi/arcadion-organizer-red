@@ -36,11 +36,11 @@ def reached_rows(ctx, player_id, fight):
     return out
 
 
-def expected_prog(ctx, player_id, fight, claimed):
+def expected_prog(ctx, player_id, fight, claimed, guild_id):
     """(prog the solver uses, why). Mirrors solver_io.build_signups: helpers are never demoted."""
     if claimed is None:
         return None, "no prog selected yet"
-    helper = str(player_id) in ctx.db.helper_ids(fight["id"])
+    helper = str(player_id) in ctx.db.helper_ids(fight["id"], guild_id)
     demoted = demoted_players(ctx.db, ctx.cfg, ctx.now(), fight["id"]).get(str(player_id))
     if demoted and not helper and claimed > 0:
         return claimed - 1, (f"one checkpoint lower: {demoted['reporters']} players reported them in "
@@ -194,7 +194,7 @@ def queue_rechecks(ctx, player_id, fight, source="feedback prog", plan=None):
     return queued
 
 
-def report_lines(ctx, player_id, fight):
+def report_lines(ctx, player_id, fight, guild_id):
     cps = ctx.db.checkpoints(fight["id"])
     show = lambda idx: checkpoint_label(cps, idx) if idx is not None else "none"       # noqa: E731
     player = ctx.db.get_player(player_id, fight["id"])
@@ -224,7 +224,7 @@ def report_lines(ctx, player_id, fight):
                      + (" · ⚠ stale, scored with older prog points" if changed else
                         f" · ⚠ stale, last checked {old:.0f} days ago" if old_stale else
                         f" · checked {checked[:10]}" if checked else ""))
-    exp, why = expected_prog(ctx, player_id, fight, claimed)
+    exp, why = expected_prog(ctx, player_id, fight, claimed, guild_id)
     lines.append(f"Expected (what the solver uses): {show(exp)} ({why})")
     last = max(ctx.db.parties_ended_after(player_id, fight["id"], ""), default=None)
     far = party_furthest(ctx.db, last) if last else None
@@ -248,7 +248,7 @@ def report_lines(ctx, player_id, fight):
         lines.append("Reports: " + ", ".join(
             f"{HOLDBACK_REASONS[r][0].lower()} ×{c['others']}" + (" (+ themselves)" if c["self"] else "")
             for r, c in mine.items()) + " · /feedback player to read or dismiss them")
-    needs = ctx.db.support_needs(fight["id"]).get(str(player_id))
+    needs = ctx.db.support_needs(fight["id"], guild_id).get(str(player_id))
     if needs:
         lines.append(f"Flagged for support: {needs['helpers']} supporter(s)" + (", required" if needs["required"] else ""))
     map_ = map_lines(ctx, player_id)

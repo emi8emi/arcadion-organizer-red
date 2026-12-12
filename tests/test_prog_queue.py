@@ -349,7 +349,7 @@ def test_feedback_prog_warns_while_a_check_is_queued(ctx, scans, clock):
     add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
     ctx.db.upsert_player(7, "Ann", prog_index=3, fight_id=1, now=NOW)
     fight = ctx.db.fights()[0]
-    text = lambda: "\n".join(report_lines(ctx, 7, fight))                          # noqa: E731
+    text = lambda: "\n".join(report_lines(ctx, 7, fight, 100))                          # noqa: E731
     assert "queued" not in text()
     prog_queue.enqueue_registration(ctx, char_named(ctx, "Bo Heal"))
     prog_queue.enqueue_registration(ctx, char_named(ctx, "Ann Tank"))
