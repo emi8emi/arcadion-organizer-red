@@ -480,6 +480,28 @@ def test_import_stores_a_draft(ctx, make_run):
     assert len(ctx.db.parties(run["id"])) == 1
 
 
+def test_a_draft_of_a_forced_export_is_imported_without_naming_its_day(ctx, make_run):
+    from conftest import draft_for_day
+    run = make_run(status="open", per_day=True)
+    ids = fill_one_party(ctx, run, SLOT)
+    do(ctx, handlers.draft_export, organizer(), None, "2026-11-02", True)
+    body = json.dumps(draft_for_day(ctx, run, "2026-11-02", SLOT, [str(i) for i in ids])).encode()
+    it = do(ctx, handlers.draft_import, organizer(), FakeAttachment(body))
+    assert "Draft stored" in it.text
+
+
+def test_a_draft_matching_no_day_asks_which_day_it_is_for(ctx, make_run):
+    from conftest import NOW, draft_for_day
+    run = make_run(status="closed", per_day=True)
+    ids = fill_one_party(ctx, run, SLOT)
+    for day in ("2026-11-02", "2026-11-03"):
+        ctx.db.mark_exported(run["id"], day, NOW)
+    body = json.dumps(draft_for_day(ctx, run, "2026-11-02", SLOT, [str(i) for i in ids],
+                                    input_fingerprint="0" * 64)).encode()
+    it = do(ctx, handlers.draft_import, organizer(), FakeAttachment(body))
+    assert "doesn't match" in it.text and "day:" in it.text and ctx.db.parties(run["id"]) == []
+
+
 def test_import_refuses_a_stale_draft(ctx, make_run):
     run = make_run(status="closed")
     ids = fill_one_party(ctx, run, SLOT)

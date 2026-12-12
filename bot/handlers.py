@@ -566,15 +566,23 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
         await interaction.followup.send(msg[:1990], ephemeral=True)
 
 
+AMBIGUOUS = object()
+
+
 def _day_of_draft(ctx, run, draft):
-    """Which exported day a draft file belongs to, found by matching its fingerprint to each day's export."""
-    exported = sorted((r for r in ctx.db.run_days(run["id"]) if r["exported_utc"]),
-                      key=lambda r: r["exported_utc"], reverse=True)
-    for row in exported:
-        data, _ = build_signups(ctx.db, run, ctx.cfg, row["day"], ctx.now(), role_helper_ids(ctx, run))
+    """Which day a draft file belongs to, found by matching its fingerprint to each day's signups: exported days
+    first (newest export first), then the others (a forced export of an open day is not marked exported).
+    None match: the only exported day (its staleness is reported), AMBIGUOUS when several were, else None."""
+    rows = [r for r in ctx.db.run_days(run["id"]) if not r["cancelled_utc"]]
+    exported = sorted((r for r in rows if r["exported_utc"]), key=lambda r: r["exported_utc"], reverse=True)
+    helpers = role_helper_ids(ctx, run)
+    for row in exported + [r for r in rows if not r["exported_utc"]]:
+        data, _ = build_signups(ctx.db, run, ctx.cfg, row["day"], ctx.now(), helpers)
         if fingerprint(data) == draft.get("input_fingerprint"):
             return row["day"]
-    return exported[0]["day"] if exported else None      # none match: report staleness for the latest export
+    if len(exported) > 1:
+        return AMBIGUOUS
+    return exported[0]["day"] if exported else None
 
 
 async def draft_import(ctx, interaction, draft_file, name=None, day=None):
@@ -599,6 +607,9 @@ async def draft_import(ctx, interaction, draft_file, name=None, day=None):
         return await say(interaction, "That file is not valid JSON.")
     if day_key is None and isinstance(draft, dict):
         day_key = _day_of_draft(ctx, run, draft)
+        if day_key is AMBIGUOUS:
+            return await say(interaction, "Draft refused: it doesn't match the current signups of any day. Import it "
+                                          "again with day:<day> to see what changed for that day.")
     if _cancelled(ctx, run, day_key):
         return await say(interaction, _cancelled(ctx, run, day_key))
     try:
