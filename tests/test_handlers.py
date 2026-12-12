@@ -221,7 +221,7 @@ def test_menu_saves_every_click(ctx, make_run):
         msg = it.response.sent[0]
         view = msg["view"]
         assert isinstance(view, AvailabilityView) and msg["ephemeral"] is True
-        assert len(view.children) == 7           # Roles, Limits, Done, prog, day, character, slots
+        assert len(view.children) == 8           # Roles, Limits, Done, Timezone, prog, day, character, slots
         assert [o.value for o in view.prog_select.options] == [str(i) for i in range(20)]
         assert [o.value for o in view.day_select.options] == ["2026-11-01", "2026-11-02", "2026-11-03"]
         assert "Prog: **not set**" in msg["content"] and msg["content"].count("<t:") == 4   # the picked day's cutoff plus one per day
