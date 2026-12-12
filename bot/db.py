@@ -995,17 +995,18 @@ class DB:
 
     # ---------------------------------------------------------------- Discord actions waiting on a permission
 
-    def add_retry(self, kind, key, guild_id, channel_id, what, payload, error, now, next_try):
-        """Store a failed action, or count another failure of a stored one (payload replaced by the caller's merge).
-        Returns True when it is new."""
+    def add_retry(self, kind, key, guild_id, channel_id, what, payload, error, now, next_try, renew=False):
+        """Store a failed action, or count another failure of a stored one (payload replaced by the caller's merge;
+        `renew` restarts its age, for new work merged in). Returns True when it is new."""
         with self.conn:
             row = self.conn.execute("SELECT id FROM discord_retries WHERE kind = ? AND key = ?",
                                     (kind, str(key))).fetchone()
             if row:
                 self.conn.execute("""UPDATE discord_retries SET attempts = attempts + 1, next_utc = ?, last_error = ?,
-                                     payload = ?, what = ?, channel_id = ? WHERE id = ?""",
+                                     payload = ?, what = ?, channel_id = ?,
+                                     created_utc = CASE WHEN ? THEN ? ELSE created_utc END WHERE id = ?""",
                                   (iso(next_try), error, payload, what,
-                                   None if channel_id is None else str(channel_id), row["id"]))
+                                   None if channel_id is None else str(channel_id), bool(renew), iso(now), row["id"]))
                 return False
             self.conn.execute("""INSERT INTO discord_retries (kind, key, guild_id, channel_id, what, payload,
                                      created_utc, next_utc, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
