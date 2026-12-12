@@ -106,6 +106,11 @@ def watch_prog_points(ctx):
     for fid in changed:
         f = ctx.db.fight(fid)
         log.info("prog points of %s changed", f["short_name"] or f["name"])
+        try:                                               # the stored checkpoints follow the file without a restart
+            path = progscore.points_path(ctx.cfg, f)
+            progscore.sync_fight(ctx.db, progscore.with_clear(progpoints.load_points(path)), path.stem)
+        except (OSError, progscore.ProgPointError):
+            log.exception("syncing the edited prog points of %s failed", f["short_name"] or f["name"])
     return queue_signup_rechecks(ctx, changed, source="prog points changed") if changed else []
 
 

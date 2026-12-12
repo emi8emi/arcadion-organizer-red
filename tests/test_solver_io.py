@@ -456,3 +456,4 @@ def test_renaming_the_event_after_an_export_does_not_make_its_draft_stale(ctx, m
     ok, _ = run_edit.edit_details(ctx, run, "Fixed week 1", None)
     after, _ = build_signups(ctx.db, ctx.db.run(run["id"]), ctx.cfg, day)
     assert ok and fingerprint(after) == fingerprint(before)
+

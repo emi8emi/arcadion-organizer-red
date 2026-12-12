@@ -781,6 +781,25 @@ def test_signed_up_players_are_rechecked_at_start_and_when_the_prog_points_chang
     assert prog_queue.watch_prog_points(ctx) == []
 
 
+def test_an_edited_prog_point_file_is_synced_without_a_restart(ctx, clock, tmp_path):
+    """Seating and scoring use the file's numbers: the stored checkpoints follow an edit within a minute."""
+    import json, shutil
+    shutil.copy(REAL_POINTS_DIR / "UWU.json", tmp_path / "UWU.json")
+    ctx.cfg["prog_points_dir"] = str(tmp_path)
+    progscore.sync_fights(ctx.db, tmp_path)
+    fight = next(f for f in ctx.db.fights() if (f["short_name"] or "") == "UWU")
+    prog_queue.watch_prog_points(ctx)                                             # first pass: remembers the files
+    raw = json.loads((tmp_path / "UWU.json").read_text())
+    raw["points"].insert(1, {**raw["points"][1], "name": "A new point"})
+    for i, p in enumerate(raw["points"]):                                         # the editor renumbers
+        if "idx" in p:
+            p["idx"] = i
+    (tmp_path / "UWU.json").write_text(json.dumps(raw))
+    prog_queue.watch_prog_points(ctx)
+    assert progscore.checkpoints_match(ctx.db, fight["id"], progscore.load_doc(ctx.cfg, fight))
+    assert "A new point" in [c["name"] for c in ctx.db.checkpoints(fight["id"])]
+
+
 def test_rechecks_are_logged_and_debug_recheck_explains_each_character(ctx, scans, clock, make_run, caplog):
     import logging
     from bot import handlers
