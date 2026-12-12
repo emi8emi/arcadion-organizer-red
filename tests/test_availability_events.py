@@ -183,3 +183,24 @@ def test_a_menu_follows_days_removed_while_it_is_open(ctx):
     assert run_async(view.interaction_check(player(1))) is True
     assert view.days == [second] and view.day == second
     view.sync()                                                                   # no KeyError for the removed day
+
+
+def test_ticks_past_the_menu_survive_a_click(ctx, make_run):
+    """An older event with more than 25 slots a day: the menu shows 25, and a click keeps the ticks it can't show."""
+    from bot.views import AvailabilityView
+    run = make_run()
+    day = "2026-11-02"
+    with ctx.db.conn:                                                   # 20 more short slots that day
+        for i in range(20):
+            ctx.db.conn.execute("INSERT INTO slots (run_id, slot_key, start_utc, minutes) VALUES (?, ?, ?, 30)",
+                                (run["id"], f"{day}T07:{i:02d}", f"{day}T11:{i:02d}:00+00:00"))
+    keys = [s["slot_key"] for s in ctx.db.run_slots(run["id"]) if s["slot_key"][:10] == day]
+    assert len(keys) > 25
+    add_player(ctx, run, 1, ["melee"], 0, [keys[0], keys[-1]])
+    view = AvailabilityView(ctx, run, 1, "P1")
+    view.day = day
+    view.sync()
+    view.slot_select._values = [keys[1]]
+    view.slot_select._selected_values = [keys[1]]
+    run_async(view.slot_select.callback(player(1)))
+    assert sorted(ctx.db.ticked_keys(run["id"], 1)) == sorted([keys[1], keys[-1]])

@@ -404,3 +404,12 @@ def test_a_refused_announcement_is_posted_once_the_permission_is_there(ctx, chan
     assert run_async(retries.run_due(ctx)) == ([row["what"]], [])
     assert len(channels[11].sent) == 1 and ctx.db.run(run["id"])["announce_message_id"]
     assert run_async(retries.run_due(ctx, 100, force=True)) == ([], [])     # posted once only
+
+
+def test_a_day_with_more_slots_than_the_menu_holds_is_refused(ctx):
+    _, errors = resolve(ctx, spec(days=[{"date": "2026-11-02", "first_start": "08:00", "last_start": "23:00",
+                                         "slot_minutes": 30}]))
+    assert any("31 slots" in e and "25" in e for e in errors)
+    plan, errors = resolve(ctx, spec(days=[{"date": "2026-11-02", "first_start": "08:00", "last_start": "20:00",
+                                            "slot_minutes": 30}]))
+    assert errors == [] and len(plan.days[0].slots) == 25

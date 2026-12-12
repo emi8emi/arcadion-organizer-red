@@ -274,7 +274,9 @@ class SlotSelect(discord.ui.Select):
         v = self.view
         if await v.guard_day(interaction):
             v.ctx.db.upsert_player(v.user_id, v.display_name, now=v.ctx.now())
-            v.ctx.db.set_day_availability(v.run_id, v.user_id, v.day, self.values)
+            hidden = {s["slot_key"] for s in [s for s in v.slots if s["slot_key"][:10] == v.day][25:]}
+            kept = [k for k in v.ctx.db.ticked_keys(v.run_id, v.user_id) if k in hidden]   # past the menu's 25: kept
+            v.ctx.db.set_day_availability(v.run_id, v.user_id, v.day, list(self.values) + kept)
             await v.refresh(interaction)
 
 
