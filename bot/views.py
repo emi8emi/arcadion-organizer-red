@@ -165,7 +165,7 @@ class AvailabilityView(discord.ui.View):
                 f"Prog: **{checkpoint_label(self.checkpoints, prog)}** | {self._character_line()}",
                 f"Ticked: {len(keys)} slots | Cutoffs: " + " | ".join(day_lines)
             ]
-        parts += double_booking_lines(db.double_bookings(self.run_id, self.user_id))
+        parts += double_booking_lines(db.double_bookings(self.run_id, self.user_id, self.ctx.now()))
         parts += tick_lines(self.ctx, run, keys, limit=18) or ["• none"]
         return clip_message("\n".join(parts), limit)
 

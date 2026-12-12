@@ -1,5 +1,5 @@
 """Several events open at the same time: picking one, asking organizers which one, and double-booking warnings."""
-from datetime import date
+from datetime import date, datetime, timezone
 
 import discord
 
@@ -95,11 +95,23 @@ def test_ticking_the_same_hour_in_two_events_shows_a_warning(ctx, make_run):
     assert shown(mine).count("Double-booked") == 2                    # once per event, each names the other
 
 
-def test_different_hours_and_closed_events_do_not_warn(ctx, make_run):
+def test_different_hours_and_cancelled_events_do_not_warn_but_closed_ones_do(ctx, make_run):
+    """A closed event is waiting for its draft: that seat may still come. A cancelled one or a cancelled day won't."""
     a, b = two_open(make_run)
     add_player(ctx, a, 1, ["melee"], 0, ["2026-11-02T08:00"])
     add_player(ctx, b, 1, ["melee"], 0, [SLOT])
     assert ctx.db.double_bookings(b["id"], 1) == []
     add_player(ctx, a, 1, ["melee"], 0, [SLOT])
     ctx.db.set_run_status(a["id"], "closed")
+    assert [n for _, n in ctx.db.double_bookings(b["id"], 1)] == ["Event A"]
+    with ctx.db.conn:
+        ctx.db.conn.execute("UPDATE run_days SET cancelled_utc = 'x' WHERE run_id = ? AND day = ?", (a["id"], SLOT[:10]))
     assert ctx.db.double_bookings(b["id"], 1) == []
+    with ctx.db.conn:
+        ctx.db.conn.execute("UPDATE run_days SET cancelled_utc = NULL WHERE run_id = ?", (a["id"],))
+        ctx.db.conn.execute("UPDATE runs SET cancelled_utc = 'x' WHERE id = ?", (a["id"],))
+    assert ctx.db.double_bookings(b["id"], 1) == []
+    with ctx.db.conn:
+        ctx.db.conn.execute("UPDATE runs SET cancelled_utc = NULL WHERE id = ?", (a["id"],))
+    over = datetime(2026, 11, 30, tzinfo=timezone.utc)                   # both slots long over: nothing to warn about
+    assert ctx.db.double_bookings(b["id"], 1, over) == [] and ctx.db.double_bookings(b["id"], 1)

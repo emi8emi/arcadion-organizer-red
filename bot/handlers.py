@@ -412,7 +412,7 @@ def schedule_card(ctx, run, uid):
         lines = ["availability only: just the slots you can play"]
     else:
         lines = [profile_text(ctx, run, uid), *locked_prog_lines(ctx, run, uid)]
-    lines += double_booking_lines(ctx.db.double_bookings(run["id"], uid))
+    lines += double_booking_lines(ctx.db.double_bookings(run["id"], uid, ctx.now()))
     if not keys and not mine:
         lines.append("You haven't ticked any slots in this event.")
     card = discord.Embed(title=f"{run['name']} · {PHASE_WORDS[event_phase(ctx, run)]}"[:256],

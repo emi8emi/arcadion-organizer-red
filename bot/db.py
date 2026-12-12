@@ -513,18 +513,22 @@ class DB:
             (run_id, str(discord_id))).fetchall()
         return [r["slot_key"] for r in rows]
 
-    def double_bookings(self, run_id, discord_id):
-        """Slots this player ticked in this run that overlap a slot they ticked in another run that is still live
-        (draft or open): [(start_utc, other run name)], earliest first. Events can run at the same time, so the
-        same person may sign up for both; this only lets the bot warn them."""
+    def double_bookings(self, run_id, discord_id, now=None):
+        """Slots this player ticked in this run that overlap a slot they ticked in another run that is not cancelled
+        (a closed one is waiting for its draft, so that seat may still come): [(start_utc, other run name)], earliest
+        first. Events can run at the same time, so the same person may sign up for both; this only lets the bot warn
+        them."""
         rows = self.conn.execute(
             """SELECT s.id, s.start_utc, s.minutes, s.run_id, r.name, r.status
                FROM availability a JOIN slots s ON s.id = a.slot_id JOIN runs r ON r.id = s.run_id
-               WHERE a.discord_id = ? AND r.status <> 'closed'
+               LEFT JOIN run_days d ON d.run_id = s.run_id AND d.day = substr(s.slot_key, 1, 10)
+               WHERE a.discord_id = ? AND r.cancelled_utc IS NULL AND d.cancelled_utc IS NULL
                  AND r.guild_id = (SELECT guild_id FROM runs WHERE id = ?)""",
             (str(discord_id), run_id)).fetchall()
         spans = [(parse_iso(r["start_utc"]), parse_iso(r["start_utc"]) + timedelta(minutes=r["minutes"]), r)
                  for r in rows]
+        if now is not None:                              # slots already over can't clash any more
+            spans = [x for x in spans if x[1] > now]
         mine = [x for x in spans if x[2]["run_id"] == run_id]
         out = []
         for start, end, r in mine:
