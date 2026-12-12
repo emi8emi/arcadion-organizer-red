@@ -80,6 +80,13 @@ def translate(sql):
     return "".join(out)
 
 
+def _with_timeouts(url):
+    """The URL's own `options` (a test's search_path, say) plus the bot's lock and statement timeouts."""
+    from psycopg.conninfo import conninfo_to_dict
+    own = conninfo_to_dict(url).get("options") or ""
+    return f"{own} -c lock_timeout=5s -c statement_timeout=30s".strip()
+
+
 class Conn:
     def __init__(self, url):
         self.url = url
@@ -87,8 +94,11 @@ class Conn:
         self._c = self._open()
 
     def _open(self):
+        # DB calls run on the Discord event loop: a statement waiting on a lock (a migration's ALTER TABLE) fails after
+        # 5 s, and none runs longer than 30 s, instead of freezing every command until it ends
         return psycopg.connect(self.url, autocommit=True, row_factory=row_factory, connect_timeout=10,
-                               keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3)
+                               keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3,
+                               options=_with_timeouts(self.url))
 
     def _retrying(self, call):
         try:

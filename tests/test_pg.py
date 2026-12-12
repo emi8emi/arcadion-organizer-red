@@ -59,3 +59,18 @@ def test_a_statement_outside_a_block_commits_by_itself(db_url):
     assert other.execute("SELECT COUNT(*) FROM players").fetchone()[0] == 1
     assert not conn.in_transaction
     conn.close(), other.close()
+
+
+def test_a_query_stuck_behind_a_lock_gives_up_instead_of_freezing_the_bot(db_url):
+    """DB calls run on the event loop: one waiting on a migration's table lock must fail, not hang every command."""
+    import time
+    import psycopg
+    conn, other = Conn(db_url), Conn(db_url)
+    conn.execute("CREATE TABLE IF NOT EXISTS lock_probe (x INTEGER)")
+    assert conn.execute("SHOW statement_timeout").fetchone()[0] == "30s"
+    with other:
+        other.execute("LOCK TABLE lock_probe IN ACCESS EXCLUSIVE MODE")          # like an ALTER TABLE in progress
+        began = time.monotonic()
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            conn.execute("SELECT * FROM lock_probe")
+        assert time.monotonic() - began < 10
