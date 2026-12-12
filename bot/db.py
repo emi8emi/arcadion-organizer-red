@@ -1376,7 +1376,8 @@ class DB:
         `points_hash` is the fingerprint of the prog points the row's checkpoint was scored with. A `full` read (all
         recent reports) made with other points than the stored row's replaces `checkpoint_idx` instead of keeping the
         max, so a reach inflated by older points can drop, but only when that read re-read the report the stored best
-        came from (`seen_reports`, the codes it read; None = not known, allowed): a best pull past the newest reports, or
+        came from (`seen_reports`, the codes it read, less any the character could not be found in, as after a
+        rename; None = not known, allowed): a best pull past the newest reports, or
         in an archived report, cannot be rescored, so it is kept. Either way a full read marks the row with
         `points_hash` (it has been looked at with these points, found something or not). An incremental read keeps the
         max and the old mark, so the row stays due a full read. Returns True when the checkpoint was replaced."""

@@ -464,6 +464,21 @@ def test_a_full_read_with_changed_prog_points_lets_an_inflated_reach_drop(ctx, t
     assert progscore.get_scores(ctx.db, char["id"], doc["encounter_id"])["confirmed_idx"] == 2
 
 
+def test_a_renamed_character_keeps_the_reach_of_its_old_reports_after_a_prog_point_change(ctx, tmp_path):
+    """Their best report lists them under their old name: not finding them in it is no reason to lower their reach."""
+    t = use_files(ctx, tmp_path, "TEA")
+    char = ann(ctx)
+    fid = t["TEA"].fight_id
+    ctx.db.upsert_progress("LANN", fid, {"checkpoint_idx": 5, "best_report": "R1", "best_fight_id": 1,
+                                         "best_phase_abs": 4, "best_boss_pct": 10.0}, NOW, points_hash="older", full=True)
+    old_name = [{"id": 1, "name": "Ann Oldname", "server": "Exodus"}]
+    logs = ScriptedLogs(reports=[("R2", 3000, 59), ("R1", 2000, 59)],
+                        fights={"R1": [fpull(1, 1075, 4, 10.0)], "R2": [fpull(2, 1075, 2, 50.0)]},
+                        actors={"R1": old_name, "R2": ANN})
+    scan(ctx, logs, char=char)
+    assert ctx.db.progress_of("LANN")[fid]["checkpoint_idx"] == 5
+
+
 # ---------------------------------------------------------------- cleanup passes
 
 def shipped_uwu(ctx, tmp_path):

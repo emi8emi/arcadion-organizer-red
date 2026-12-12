@@ -389,6 +389,7 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
     uncleared = [t for t in targets if not rows[t.fight_id]["cleared"]]
     read_codes = set()                                  # reports whose pulls this scan read (a full read may lower)
     newest = None
+    cache = {}                                          # report code -> the character's actor ids in it
     if not uncleared and char.get("lodestone_id"):      # nothing to read, but when did they last play anything?
         seen = ctx.db.character_scan(char["lodestone_id"]) if incremental else None
         listed = await _list(meter, fflogs_id, seen["newest_report_start"] if seen else None, pages=1)
@@ -404,7 +405,6 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
         pulls = await _read_pulls(meter, wanted)
         read_codes = set(pulls)
         result.reports_read = len(wanted)
-        cache = {}
         for t in uncleared:
             cands = [(code, start, f) for code, (start, fs) in pulls.items() for f in fs if _matches(t, f)]
             if cands:
@@ -437,6 +437,14 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
                                                          scored)
                 counted.add(t.fight_id)
     result.per_fight = rows
+    if persist and not incremental and read_codes:
+        # a full read lowers a reach only if it found the character in the report the stored best came from: after a
+        # rename or world transfer the old reports list them under another name, which proves nothing
+        stored = ctx.db.progress_of(char["lodestone_id"])
+        for t in targets:
+            code = stored[t.fight_id]["best_report"] if t.fight_id in stored else None
+            if code in read_codes and not await _actor_ids(meter, code, char, cache):
+                read_codes.discard(code)
     result.points, result.by_kind = meter.total, dict(meter.by_kind)
     if persist:
         now = ctx.now()
