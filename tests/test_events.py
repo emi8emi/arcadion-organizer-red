@@ -415,6 +415,13 @@ def test_a_day_with_more_slots_than_the_menu_holds_is_refused(ctx):
     assert errors == [] and len(plan.days[0].slots) == 25
 
 
+def test_an_older_event_with_long_days_can_still_get_days_added(ctx):
+    """Adding days re-reads the event's stored layout (stored=True); the limit is for new events only."""
+    plan, errors = events.resolve(spec(days=[{"date": "2026-11-02", "first_start": "08:00", "last_start": "23:00",
+                                              "slot_minutes": 30}]), ctx.cfg, ctx.grid, ctx.db, NOW, stored=True)
+    assert errors == [] and len(plan.days[0].slots) == 31
+
+
 def test_the_announce_channel_and_role_can_be_removed_again(ctx):
     """The pickers start on the current choice; emptying one removes it."""
     from types import SimpleNamespace

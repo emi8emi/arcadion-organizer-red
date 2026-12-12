@@ -250,7 +250,7 @@ def resolve(spec, cfg, grid, db, now, stored=False):
         if not slots:
             err(f"{label} has no slots.")
             continue
-        if len(slots) > MAX_SLOTS_PER_DAY:
+        if len(slots) > MAX_SLOTS_PER_DAY and not stored:       # an older event keeps its layout
             err(f"{label} has {len(slots)} slots, but a day can have at most {MAX_SLOTS_PER_DAY} (Discord's menu "
                 "limit). Use longer slots or a shorter window.")
             continue
