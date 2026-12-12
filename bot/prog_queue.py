@@ -1,10 +1,12 @@
-"""Automatic FFLogs lookups: new characters, and the members of a party that just ended.
+"""Automatic FFLogs lookups: new characters, and parties that just ended.
 
-A job is one character. `register` jobs read the character's recent reports once and score every fight that has a
-prog point file (each character request is sent on its own, a few per minute). `party_end` jobs read the reports
-of the party's slot window and, once every member is done, work out how far the party got. FFLogs trouble keeps a
-job queued and delays it; the reached prog only ever goes up. The reached prog is stored apart from the prog a
-player selected, which is never changed here.
+`register` / `refresh` jobs are one character: they read the character's recent reports and score every fight that
+has a prog point file (a few per minute). A `party_end` job is one search for a party: it lists the reports of the
+member FFLogs found most often before (then the next member, then, if this hour's budget can spare it, the members'
+other characters) until a report has the party's pulls, and scores every member from that report. Nothing found
+waits for uploads (prog_party_retry_minutes) and is then marked as no logs. FFLogs trouble delays the job, longer
+each time, and gives up after prog_job_max_errors. Hand-given logs are one job per member, reading only that report.
+The reached prog only ever goes up, and is stored apart from the prog a player selected, which is never changed here.
 """
 import asyncio
 import logging
@@ -167,40 +169,78 @@ def party_window(ctx, party):
 
 
 def party_finished(ctx, party_id):
-    """The party recorded its real end: queued lookups search the new window; finished ones are queued again."""
+    """The party recorded its real end: a waiting search looks in the new window; a finished one runs again."""
     if not enabled(ctx):
         return 0
     party = ctx.db.party(party_id)
     due = ctx.now() + timedelta(minutes=ctx.cfg.get("prog_party_delay_minutes", 15))
     widened = ctx.db.widen_party_jobs(party_id, *party_window(ctx, party), due)
-    queued = _queue_members(ctx, party)                  # members whose lookup already ran (waiting ones are skipped)
+    queued = _queue_search(ctx, party)
     if not widened and not queued:
         finalize_party(ctx, party_id)
     return queued
 
 
 def enqueue_party_end(ctx, party_id):
-    """A party ended: queue a lookup for each member's character (the one they brought that day). Returns the count."""
+    """A party ended: queue its FFLogs search. Returns 1, or 0 when nobody has a character to look for (the party
+    is then recorded as having no logs straight away)."""
     if not enabled(ctx):
         return 0
-    queued = _queue_members(ctx, ctx.db.party(party_id))
-    if not queued:                                   # nobody has a verified character: nothing to wait for
+    queued = _queue_search(ctx, ctx.db.party(party_id))
+    if not queued:
         finalize_party(ctx, party_id)
     return queued
 
 
-def _queue_members(ctx, party):
+def _queue_search(ctx, party):
     party_id = party["id"]
+    if any(j["report_code"] is None for j in ctx.db.queued_prog_jobs_of_party(party_id)):
+        return 0                                       # already waiting
+    lead = next(iter(_candidates(ctx, party_id) + _alts(ctx, party_id)), None)
+    if lead is None:
+        return 0
     fight_id = ctx.db.run(party["run_id"])["fight_id"]
     due = ctx.now() + timedelta(minutes=ctx.cfg.get("prog_party_delay_minutes", 15))
-    queued = 0
-    window = party_window(ctx, party)
-    members = ctx.db.party_member_characters(party_id)
-    for did, char in members.items():
-        if char is not None and ctx.db.enqueue_prog_job(char["id"], "party_end", due, ctx.now(), fight_id=fight_id,
-                                                        party_id=party_id, window=window):
-            queued += 1
-    return queued
+    return int(bool(ctx.db.enqueue_prog_job(lead["id"], "party_end", due, ctx.now(), fight_id=fight_id,
+                                            party_id=party_id, window=party_window(ctx, party))))
+
+
+def _candidates(ctx, party_id):
+    """The characters the members brought, the one FFLogs found most often first (an unknown one counts as even)."""
+    chars = [c for c in ctx.db.party_member_characters(party_id).values() if c is not None]
+    stats = ctx.db.fflogs_find_stats([c["lodestone_id"] for c in chars])
+
+    def rank(c):
+        tried, found = stats.get(c["lodestone_id"], (0, 0))
+        return (-(found + 1) / (tried + 2), c["fflogs_id"] is None, c["id"])
+    return sorted(chars, key=rank)
+
+
+def _alts(ctx, party_id):
+    """The members' other characters, in the same order."""
+    brought = {c["id"] for c in ctx.db.party_member_characters(party_id).values() if c is not None}
+    chars = [c for m in ctx.db.party_members(party_id) for c in ch.list_characters(ctx.db, m["discord_id"])
+             if c["id"] not in brought]
+    stats = ctx.db.fflogs_find_stats([c["lodestone_id"] for c in chars])
+    return sorted(chars, key=lambda c: (-(stats.get(c["lodestone_id"], (0, 0))[1] + 1)
+                                        / (stats.get(c["lodestone_id"], (0, 0))[0] + 2), c["id"]))
+
+
+async def _alts_allowed(ctx, party_id):
+    """Alts cost extra lookups: try them only while this hour's party budget still covers every party waiting to be
+    searched (prog_party_search_points each, a rough figure) on top of this one."""
+    probe = getattr(ctx.fflogs, "rate_limit", None)
+    if probe is None:
+        return True
+    try:
+        limit, spent, _ = await probe()
+    except FFLogsError:
+        return False
+    if not limit or spent is None:
+        return True
+    left = ctx.cfg.get("prog_party_budget_share", 0.9) * limit - spent
+    need = (ctx.db.queued_party_searches(but=party_id) + 1) * ctx.cfg.get("prog_party_search_points", 30)
+    return left >= need
 
 
 # ---------------------------------------------------------------- running
@@ -241,15 +281,26 @@ async def run_job(ctx, job):
         ctx.db.finish_prog_job(job["id"], "failed", ctx.now(), "character removed")
         return True
     try:
-        char, _ = await ch.refresh(ctx.db, ctx.fflogs, char, ctx.now())
         if job["reason"] in ("register", "refresh"):
+            char, _ = await ch.refresh(ctx.db, ctx.fflogs, char, ctx.now())
             await _scan(ctx, char, incremental=job["reason"] == "refresh")
             ctx.db.finish_prog_job(job["id"], "done", ctx.now())
+        elif job["report_code"]:
+            char, _ = await ch.refresh(ctx.db, ctx.fflogs, char, ctx.now())
+            await _read_report(ctx, job, char)
         else:
-            await _party_end(ctx, job, char)
+            await _search_party(ctx, job)
     except FFLogsError as e:
+        errors = (job["errors"] or 0) + 1
+        if errors >= ctx.cfg.get("prog_job_max_errors", 12):
+            log.warning("FFLogs job %s given up after %d failures: %s", job["id"], errors, e)
+            ctx.db.finish_prog_job(job["id"], "failed", ctx.now(), f"FFLogs kept failing: {e}")
+            if job["party_id"]:
+                finalize_party(ctx, job["party_id"])
+            return False
         log.warning("FFLogs job %s delayed: %s", job["id"], e)
-        ctx.db.retry_prog_job(job["id"], ctx.now() + BACKOFF_FFLOGS, str(e))
+        wait = min(BACKOFF_FFLOGS * errors, timedelta(hours=2))               # longer each time
+        ctx.db.retry_prog_job(job["id"], ctx.now() + wait, str(e), failed=True)
         return False
     except Exception as e:                            # a broken job must not stop the others
         log.exception("FFLogs job %s failed", job["id"])
@@ -271,38 +322,99 @@ def _window_pulls(state, start, end):
     return {k: p for k, p in state["pulls"].items() if "reached" in p and lo <= (p.get("at") or 0) <= hi}
 
 
-async def _party_end(ctx, job, char):
+def _doc_of(ctx, job):
+    """The fight's prog point file, or None (the job is then failed) when it no longer matches the checkpoints."""
     fight = ctx.db.fight(job["fight_id"])
     doc = progscore.load_doc(ctx.cfg, fight)
     if not progscore.checkpoints_match(ctx.db, fight["id"], doc):
         ctx.db.finish_prog_job(job["id"], "failed", ctx.now(), "checkpoints do not match the prog point file")
-        return
-    start, end = parse_iso(job["window_start_utc"]), parse_iso(job["window_end_utc"])
-    if job["report_code"]:                             # a log an organizer gave by hand: read only that report
-        state, _ = await progscore.score_character(ctx, char, doc, codes=[job["report_code"]])
-    else:
-        hours = max(1, int((ctx.now() - start).total_seconds() // 3600) + 1)
-        state, _ = await progscore.score_character(ctx, char, doc, count=10, hours=hours)
+        return None
+    return doc
+
+
+async def _score(ctx, char, doc, fight_id, codes):
+    """Score these reports for a character and keep reached prog, the prog map and cleanup passes in step."""
+    state = await progscore.score_reports(ctx, char, doc, fight_id, codes)
     row, _ = progscore.store_reached(ctx, char, doc, state)
     if row is not None and row["confirmed_idx"] is not None:              # keep the prog map in step
-        ctx.db.upsert_progress(char["lodestone_id"], fight["id"], {"checkpoint_idx": row["confirmed_idx"]}, ctx.now())
+        ctx.db.upsert_progress(char["lodestone_id"], fight_id, {"checkpoint_idx": row["confirmed_idx"]}, ctx.now())
     if char["lodestone_id"]:                                              # scored pulls past cleanup points
-        ctx.db.save_cleanup_passes(char["lodestone_id"], fight["id"], cleanup_passes.from_state(doc, state), None,
+        ctx.db.save_cleanup_passes(char["lodestone_id"], fight_id, cleanup_passes.from_state(doc, state), None,
                                    full=False)
-    if _window_pulls(state, start, end):
-        ctx.db.finish_prog_job(job["id"], "done", ctx.now())
+    return state
+
+
+async def _read_report(ctx, job, char):
+    """A log an organizer gave by hand: read only that report for this member."""
+    doc = _doc_of(ctx, job)
+    if doc is None:
+        return
+    start, end = parse_iso(job["window_start_utc"]), parse_iso(job["window_end_utc"])
+    state = await _score(ctx, char, doc, job["fight_id"], [job["report_code"]])
+    ctx.db.finish_prog_job(job["id"], "done" if _window_pulls(state, start, end) else "no_logs", ctx.now())
+
+
+async def _try(ctx, char, doc, fight_id, start, end):
+    """List one character's reports in the window and score them. Returns the codes of the reports with pulls in
+    the window (the party's), or [] (FFLogs doesn't know the character, or nothing there)."""
+    char, _ = await ch.refresh(ctx.db, ctx.fflogs, char, ctx.now())
+    try:
+        codes = await progscore.window_codes(ctx, char, start, end)
+    except progscore.CharacterNotFound:
+        codes = []
+    pulls = _window_pulls(await _score(ctx, char, doc, fight_id, codes), start, end) if codes else {}
+    ctx.db.count_fflogs_find(char["lodestone_id"], bool(pulls), ctx.now())
+    return sorted({key.split("#")[0] for key in pulls})
+
+
+async def _search_party(ctx, job):
+    party = ctx.db.party(job["party_id"])
+    doc = _doc_of(ctx, job) if party is not None else None
+    if doc is None:
+        if party is None:
+            ctx.db.finish_prog_job(job["id"], "failed", ctx.now(), "party removed")
+        return
+    start, end = parse_iso(job["window_start_utc"]), parse_iso(job["window_end_utc"])
+    fight_id = job["fight_id"]
+    brought = _candidates(ctx, party["id"])
+    codes, found_by = [], None
+    for char in brought:
+        codes = await _try(ctx, char, doc, fight_id, start, end)
+        if codes:
+            found_by = char
+            break
+    if not codes:
+        alts = _alts(ctx, party["id"])
+        if alts and await _alts_allowed(ctx, party["id"]):
+            for char in alts:
+                codes = await _try(ctx, char, doc, fight_id, start, end)
+                if codes:
+                    found_by = char
+                    break
+    others = [c for c in ctx.db.party_member_characters(party["id"]).values() if c is not None]
+    if codes:                                          # the report has everyone in it: no listing needed for them
+        for char in others:
+            if char["id"] != found_by["id"]:
+                await _score(ctx, char, doc, fight_id, codes)
+        for j in ctx.db.queued_prog_jobs_of_party(party["id"]):
+            if j["report_code"] is None:
+                ctx.db.finish_prog_job(j["id"], "done", ctx.now())
         return
     waits = ctx.cfg.get("prog_party_retry_minutes", [120, 720])          # logs not uploaded (yet), or they are private
-    if job["attempts"] < len(waits) and not job["report_code"]:
-        ctx.db.retry_prog_job(job["id"], ctx.now() + timedelta(minutes=waits[job["attempts"]]), "no pulls in the slot yet")
-    else:
-        ctx.db.finish_prog_job(job["id"], "no_logs", ctx.now())
+    if job["attempts"] < len(waits):
+        ctx.db.retry_prog_job(job["id"], ctx.now() + timedelta(minutes=waits[job["attempts"]]),
+                              "no pulls in the slot yet")
+        return
+    for j in ctx.db.queued_prog_jobs_of_party(party["id"]):
+        if j["report_code"] is None:
+            ctx.db.finish_prog_job(j["id"], "no_logs", ctx.now())
 
 
 def finalize_party(ctx, party_id):
     """Store how far the party got: the highest checkpoint that at least two members reached inside the slot window
-    (one member is enough when only one has logs). Waits while lookups are still queued and fewer than two members
-    have logs; once two do, the members still being retried are given up on. Returns the row, or None while waiting."""
+    (one member is enough when only one has logs). Waits while the search (or a hand-given log) is still queued.
+    A member counts through any of their characters (someone who played an alt). Returns the row, or None while
+    waiting."""
     waiting = ctx.db.queued_prog_jobs_of_party(party_id)
     party = ctx.db.party(party_id)
     if party is None:
@@ -313,19 +425,17 @@ def finalize_party(ctx, party_id):
     except progscore.ProgPointError:
         return None
     start, end = party_window(ctx, party)
+    if waiting:
+        return None
     members = ctx.db.party_member_characters(party_id)
     best = []                                          # each member's highest checkpoint inside the window
-    for char in members.values():
-        state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"]) if char else None
-        reached = [i for p in _window_pulls(state, start, end).values() for i in p["reached"]] if state else []
+    for did in members:
+        reached = []
+        for char in ch.list_characters(ctx.db, did):
+            state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"])
+            reached += [i for p in _window_pulls(state, start, end).values() for i in p["reached"]] if state else []
         if reached:
             best.append(max(reached))
-    if any(job["attempts"] == 0 for job in waiting):  # a first lookup (or one after a real end) is still to run
-        return None
-    if waiting and len(best) < 2:
-        return None
-    for job in waiting:                                # two members have logs: the retries are not worth waiting for
-        ctx.db.finish_prog_job(job["id"], "no_logs", ctx.now())
     need = min(2, len(best))
     idx = max((i for i in set(best) if sum(1 for b in best if b >= i) >= need), default=None)
     ctx.db.set_party_fflogs(party_id, "checked" if best else "no_logs", idx, len(best), len(members), ctx.now())
@@ -353,8 +463,9 @@ async def check_report(ctx, party_id, code):
         meta = None
     if not meta:
         return "I couldn't open that report: it is private, deleted, or the link is wrong.", []
-    enc = resolve_encounter(doc, None)
-    fights = [f for f in meta.get("fights") or [] if f.get("encounterID") == enc]
+    target = next((t for t in prog_map.load_targets(ctx) if t.fight_id == fight["id"]), None)
+    encounters = set(target.ids) if target else {resolve_encounter(doc, None)}     # every part of a split fight
+    fights = [f for f in meta.get("fights") or [] if f.get("encounterID") in encounters]
     if not fights:
         return f"That report has no pulls of {fight['name']}.", []
     lo, hi = party_window(ctx, party)

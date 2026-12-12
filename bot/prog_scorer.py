@@ -46,14 +46,14 @@ query ($code: String!, $fights: [Int]) {
 CHAR_QUERY = """
 query ($name: String!, $server: String!, $region: String!, $limit: Int, $page: Int) {
   characterData { character(name: $name, serverSlug: $server, serverRegion: $region) {
-    recentReports(limit: $limit, page: $page) { data { code startTime } has_more_pages }
+    recentReports(limit: $limit, page: $page) { data { code startTime endTime } has_more_pages }
   } }
 }"""
 
 CHAR_ID_QUERY = """
 query ($id: Int!, $limit: Int, $page: Int) {
   characterData { character(id: $id) {
-    recentReports(limit: $limit, page: $page) { data { code startTime } has_more_pages }
+    recentReports(limit: $limit, page: $page) { data { code startTime endTime } has_more_pages }
   } }
 }"""
 

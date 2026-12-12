@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 30
+REQUIRED_SCHEMA_VERSION = 31
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -1235,14 +1235,39 @@ class DB:
             self.conn.execute("UPDATE prog_jobs SET status = ?, finished_utc = ?, last_error = ? WHERE id = ?",
                               (status, iso(now), (error or "")[:300] or None, job_id))
 
-    def retry_prog_job(self, job_id, due, error=None):
+    def retry_prog_job(self, job_id, due, error=None, failed=False):
+        """Run the job again at `due`: a wait for logs to be uploaded (attempts), or after an FFLogs failure (errors)."""
+        col = "errors" if failed else "attempts"
         with self.conn:
-            self.conn.execute("UPDATE prog_jobs SET attempts = attempts + 1, due_utc = ?, last_error = ? WHERE id = ?",
+            self.conn.execute(f"UPDATE prog_jobs SET {col} = {col} + 1, due_utc = ?, last_error = ? WHERE id = ?",
                               (iso(due), (error or "")[:300] or None, job_id))
 
+    def count_fflogs_find(self, lodestone_id, found, now):
+        """A party search listed this character's reports: did they have the party's pulls?"""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO fflogs_find_stats (lodestone_id, tried, found, last_utc) VALUES (?, 1, ?, ?) "
+                "ON CONFLICT (lodestone_id) DO UPDATE SET tried = fflogs_find_stats.tried + 1, "
+                "found = fflogs_find_stats.found + EXCLUDED.found, last_utc = EXCLUDED.last_utc",
+                (str(lodestone_id), int(bool(found)), iso(now)))
+
+    def fflogs_find_stats(self, lodestone_ids):
+        """{lodestone_id: (tried, found)} for the characters that were ever looked for."""
+        ids = [str(i) for i in lodestone_ids]
+        if not ids:
+            return {}
+        return {r["lodestone_id"]: (r["tried"], r["found"]) for r in self.conn.execute(
+            "SELECT lodestone_id, tried, found FROM fflogs_find_stats WHERE lodestone_id = ANY(?)", (ids,))}
+
+    def queued_party_searches(self, but=None):
+        """How many parties have an FFLogs search waiting (hand-given logs not counted), other than `but`."""
+        return self.conn.execute(
+            "SELECT COUNT(DISTINCT party_id) FROM prog_jobs WHERE status = 'queued' AND reason = 'party_end' "
+            "AND report_code IS NULL AND party_id IS DISTINCT FROM ?", (but,)).fetchone()[0]
+
     def queued_prog_jobs_of_party(self, party_id):
-        return self.conn.execute("SELECT id, attempts FROM prog_jobs WHERE party_id = ? AND status = 'queued'",
-                                 (party_id,)).fetchall()
+        return self.conn.execute("SELECT id, attempts, report_code FROM prog_jobs WHERE party_id = ? "
+                                 "AND status = 'queued'", (party_id,)).fetchall()
 
     def fflogs_state_of_players(self, fight_id, discord_ids):
         """{discord_id: {"idx": highest prog map checkpoint of this fight or None, "scanned": any finished scan}}

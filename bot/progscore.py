@@ -248,7 +248,7 @@ async def recent_codes(ctx, char, count, hours):
                 "region": ctx.cfg.get("lodestone_region", "na").upper(), "limit": limit, "page": page})
         found = ((data or {}).get("characterData") or {}).get("character")
         if not found:
-            raise FFLogsError(f"Character {char['name']} not found on FFLogs.")
+            raise CharacterNotFound(f"Character {char['name']} not found on FFLogs.")
         reports = found["recentReports"]
         old = False
         for r in reports["data"]:                       # newest first
@@ -260,6 +260,72 @@ async def recent_codes(ctx, char, count, hours):
             break
         page += 1
     return codes[:count]
+
+
+class CharacterNotFound(FFLogsError):
+    """FFLogs doesn't know the character (or hides it): asking again won't help, unlike an outage."""
+
+
+async def _report_page(ctx, char, limit, page):
+    if char["fflogs_id"]:
+        data = await ctx.fflogs.query(prog_scorer.CHAR_ID_QUERY, {"id": int(char["fflogs_id"]), "limit": limit,
+                                                                  "page": page})
+    else:
+        data = await ctx.fflogs.query(prog_scorer.CHAR_QUERY, {
+            "name": char["name"], "server": char["world"].lower(),
+            "region": ctx.cfg.get("lodestone_region", "na").upper(), "limit": limit, "page": page})
+    found = ((data or {}).get("characterData") or {}).get("character")
+    if not found:
+        raise CharacterNotFound(f"Character {char['name']} not found on FFLogs.")
+    return found["recentReports"]
+
+
+async def window_codes(ctx, char, start, end, per_page=10, max_pages=3):
+    """Codes of the character's reports that overlap [start, end] (newest first). A report that began hours
+    earlier (one log for the whole evening) counts while it ran into the window. Raises CharacterNotFound."""
+    lo, hi = start.timestamp() * 1000, end.timestamp() * 1000
+    oldest = lo - timedelta(hours=24).total_seconds() * 1000          # no log runs longer than a day
+    codes = []
+    for page in range(1, max_pages + 1):
+        reports = await _report_page(ctx, char, per_page, page)
+        for r in reports["data"]:                                       # newest first
+            if r["startTime"] < oldest:
+                return codes
+            if r["startTime"] <= hi and (r.get("endTime") or r["startTime"]) >= lo:
+                codes.append(r["code"])
+        if not reports.get("has_more_pages") or not reports["data"]:
+            break
+    return codes
+
+
+async def score_reports(ctx, char, doc, fight_id, codes):
+    """Score the character's pulls in these reports into their stored state and return it. A fight FFLogs splits
+    into encounters (M12S) is scored part by part against its own points, a later part's pulls counting every
+    point of the earlier parts as reached."""
+    from . import prog_map
+    target = next((t for t in prog_map.load_targets(ctx) if t.fight_id == fight_id), None)
+    if target is None or not target.parts:
+        state, _ = await score_character(ctx, char, doc, codes=codes)
+        return state
+    enc = doc["encounter_id"]
+    state = load_state(ctx.db, char["id"], enc)
+    try:
+        if state is not None:
+            prog_scorer.check_state(state, doc, char["name"], enc)
+    except ScorerError:
+        state = None
+    state = state or prog_scorer.new_state(doc, char["name"], enc)
+    for i, (part_enc, _, part) in enumerate(target.encounters):
+        part_doc = prog_map._part_doc(target, part_enc)
+        earlier = {p["idx"] for p in doc["points"] if p["phase"] in target.parts[:target.parts.index(part)]}
+        scored, _ = await score_character(ctx, char, part_doc, codes=codes, persist=False)
+        for key, pull in scored["pulls"].items():
+            if pull.get("highest") is not None:
+                pull = {**pull, "reached": sorted(set(pull.get("reached") or []) | earlier)}
+            state["pulls"][key] = pull
+    prog_scorer.refresh_highest(state)
+    save_state(ctx.db, char["id"], enc, state, ctx.now())
+    return state
 
 
 def is_unreadable_report(error):
