@@ -1765,9 +1765,12 @@ class DB:
         if party is None or party["ended_utc"] or party["status"] not in ("confirmed", "done"):
             return False
         with self.conn:
-            self.conn.execute("UPDATE parties SET status = 'done', ended_utc = ?, ended_by = ?, scheduled_end_utc = ? "
-                              "WHERE id = ?", (iso(now), str(by), iso(scheduled_end) if scheduled_end else None,
-                                               party_id))
+            won = self.conn.execute(                    # only one ender wins, even against another process
+                "UPDATE parties SET status = 'done', ended_utc = ?, ended_by = ?, scheduled_end_utc = ? "
+                "WHERE id = ? AND ended_utc IS NULL RETURNING id",
+                (iso(now), str(by), iso(scheduled_end) if scheduled_end else None, party_id)).fetchone()
+            if won is None:
+                return False
             self.conn.executemany(
                 "INSERT INTO play_log (slot_id, discord_id, minutes) VALUES (?, ?, ?) "
                 "ON CONFLICT (slot_id, discord_id) DO UPDATE SET minutes = excluded.minutes",
