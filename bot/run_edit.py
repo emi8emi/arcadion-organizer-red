@@ -444,9 +444,10 @@ class RunEditView(discord.ui.View):
         self.days_button.callback = self.change_days_modal
         self.cancel_button = discord.ui.Button(label="Cancel event", style=discord.ButtonStyle.danger, row=3)
         self.cancel_button.callback = self.ask_cancel
-        for item in (self.day_select, self.toggle, self.close_day_button, self.reopen_day_button, self.cutoff_button,
-                     self.days_button,
-                     self.details_button, self.cancel_button):
+        bare = self.run["mode"] == "availability"      # no cutoffs: nothing to close, reopen or move per day
+        for item in (self.day_select, self.toggle, *(() if bare else (self.close_day_button, self.reopen_day_button,
+                                                                      self.cutoff_button)),
+                     self.days_button, self.details_button, self.cancel_button):
             self.add_item(item)
         self.sync()
 

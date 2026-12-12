@@ -283,3 +283,42 @@ def test_migration_opens_older_availability_days_until_their_last_slot(unmigrate
         rows = conn.execute("SELECT run_id, cutoff_utc, planned_cutoff_utc FROM run_days ORDER BY run_id").fetchall()
         assert rows == [(1, "2026-11-03T01:00:00+00:00", "2026-11-03T01:00:00+00:00"),
                         (2, "2026-11-02T04:59:00+00:00", "2026-11-02T04:59:00+00:00")]
+
+
+# ---------------------------------------------------------------- menu, form and panel without cutoffs
+
+def test_started_slots_leave_the_menu_but_keep_their_ticks(ctx, clock):
+    run = make(ctx, first_start="17:00", last_start="20:00", slot_minutes=90)
+    ctx.db.upsert_player(5, "P5", now=NOW)
+    ctx.db.set_day_availability(run["id"], 5, "2026-11-02", ["2026-11-02T17:00", "2026-11-02T20:00"])
+    clock["now"] = datetime(2026, 11, 2, 23, tzinfo=UTC)          # 18:00 in New York: 17:00 has started
+    view = AvailabilityView(ctx, ctx.db.run(run["id"]), 5, "P5")
+    view.day = "2026-11-02"
+    view.sync()
+    assert [o.value for o in view.slot_select.options] == ["2026-11-02T18:30", "2026-11-02T20:00"]
+    view.slot_select._values = ["2026-11-02T18:30"]
+    view.slot_select._selected_values = ["2026-11-02T18:30"]
+    run_async(view.slot_select.callback(player(5)))
+    assert sorted(ctx.db.ticked_keys(run["id"], 5)) == ["2026-11-02T17:00", "2026-11-02T18:30"]
+
+
+def test_the_form_has_no_cutoff_step_for_availability(ctx):
+    view = event_form.EventFormView(ctx, 1)
+    labels = lambda: [getattr(c, "label", None) for c in view.children]       # noqa: E731
+    assert "Cutoff" in labels()
+    view.draft.mode = "availability"
+    view.draft.cutoff_time = "20:00"                                          # typed while it was a raid event
+    view.draft.overrides = {"2026-11-02": {"cutoff_at": "2026-11-01 18:00"}}
+    view.sync()
+    assert "Cutoff" not in labels()
+    spec = view.draft.to_spec()
+    assert "cutoff" not in spec and all(not isinstance(d, dict) or "cutoff_at" not in d for d in spec["days"])
+    assert "cutoff_at" not in event_form.DayModal(view, "2026-11-02").items
+
+
+def test_the_panel_of_an_availability_event_has_no_day_buttons(ctx):
+    from bot import run_edit
+    run = make(ctx)
+    labels = [getattr(c, "label", None) for c in run_edit.RunEditView(ctx, run["id"], 1).children]
+    assert not {"Close this day now", "Reopen this day", "Change cutoff"} & set(labels)
+    assert {"Edit details", "Change days", "Cancel event"} <= set(labels)

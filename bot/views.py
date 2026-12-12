@@ -84,7 +84,7 @@ class AvailabilityView(discord.ui.View):
                                  default=(d == self.day))
             for d in self.days[:25]]
         tz_name = self._tz()
-        day_slots = [s for s in self.slots if s["slot_key"][:10] == self.day][:25]
+        day_slots = self.menu_slots()
         self.slot_select.options = [
             discord.SelectOption(label=slot_option_label(parse_iso(s["start_utc"]), self.day, tz_name),
                                  value=s["slot_key"], default=(s["slot_key"] in ticked)) for s in day_slots]
@@ -96,6 +96,15 @@ class AvailabilityView(discord.ui.View):
                                         else f"{day_label(self.day)} (locked)")
         if not self.simple:
             self._sync_character(day_open)
+
+    def menu_slots(self):
+        """The slots of the picked day the menu lists: at most 25, and for an availability event only those that
+        haven't started (each slot stays open until it starts). Ticks on the others are kept."""
+        day_slots = [s for s in self.slots if s["slot_key"][:10] == self.day]
+        if self.simple:
+            now = self.ctx.now()
+            day_slots = [s for s in day_slots if parse_iso(s["start_utc"]) > now]
+        return day_slots[:25]
 
     def _sync_character(self, day_open):
         """The character dropdown shows the player's verified characters, with the one used on the edited day selected."""
@@ -278,8 +287,9 @@ class SlotSelect(discord.ui.Select):
         v = self.view
         if await v.guard_day(interaction):
             v.ctx.db.upsert_player(v.user_id, v.display_name, now=v.ctx.now())
-            hidden = {s["slot_key"] for s in [s for s in v.slots if s["slot_key"][:10] == v.day][25:]}
-            kept = [k for k in v.ctx.db.ticked_keys(v.run_id, v.user_id) if k in hidden]   # past the menu's 25: kept
+            shown = {s["slot_key"] for s in v.menu_slots()}
+            day = {s["slot_key"] for s in v.slots if s["slot_key"][:10] == v.day}
+            kept = [k for k in v.ctx.db.ticked_keys(v.run_id, v.user_id) if k in day - shown]   # not in the menu: kept
             v.ctx.db.set_day_availability(v.run_id, v.user_id, v.day, list(self.values) + kept)
             await v.refresh(interaction)
 
