@@ -485,3 +485,18 @@ def test_the_change_notice_is_a_dm_first_and_falls_back_to_the_channel(ctx, make
     assert not any("<@1>" in (m["content"] or "") for m in chan.sent)                 # 1 got a DM, not a channel ping
     assert any("<@2>" in (m["content"] or "") and m["view"] is not None for m in chan.sent)
     assert any("<@2> has DMs closed" in p for p in problems)
+
+
+def test_import_refuses_a_party_of_another_server(ctx, make_run, clock):
+    run, pid, thread, chan = approved(ctx, make_run)
+    add_player(ctx, run, 30, ["caster"], 0, [S2])
+    data = parties.party_json(ctx, pid)
+    for m in data["members"]:
+        if m["player"] == "8":
+            m["player"] = "30"
+    data["reasons"] = {"8": {"code": "no_show", "text": ""}}
+    data["force"] = True
+    it = organizer(user_id=500, guild_id=999)                      # an organizer of some other server
+    run_async(handlers.party_import(ctx, it, FakeAttachment(json.dumps(data).encode())))
+    assert "not approved" in it.text or "not a party of this server" in it.text
+    assert "8" in {m["discord_id"] for m in ctx.db.party_members(pid)}                 # nothing changed

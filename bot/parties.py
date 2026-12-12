@@ -289,7 +289,7 @@ def party_json(ctx, party_id):
     }
 
 
-def plan_import(ctx, data):
+def plan_import(ctx, data, guild_id):
     """Turn an edited party JSON into (party_id, ops, warnings, errors).
 
     ops: {"kind": "swap", out, in, role, code, text} or {"kind": "role", player, role}. Removed and added players
@@ -302,7 +302,10 @@ def plan_import(ctx, data):
     except (KeyError, TypeError, ValueError):
         return None, [], [], ["The file is not a party export (needs party_id and members with player and role)."]
     party = ctx.db.party(party_id)
-    if party is None or party["status"] not in ("confirmed", "done"):
+    run = ctx.db.run(party["run_id"]) if party is not None else None
+    if run is None or str(run["guild_id"]) != str(guild_id):        # party ids count up: never another server's
+        return party_id, [], [], ["That is not a party of this server."]
+    if party["status"] not in ("confirmed", "done"):
         return party_id, [], [], ["That party is not approved, so it cannot be edited."]
     if any(role not in ROLES for _, role in new) or len({p for p, _ in new}) != len(new):
         return party_id, [], [], ["Every member needs a unique player and a role of main_tank, off_tank, regen, shield, melee, ranged or caster."]

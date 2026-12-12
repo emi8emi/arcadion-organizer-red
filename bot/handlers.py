@@ -1374,7 +1374,7 @@ async def party_import(ctx, interaction, party_file):
         return await say(interaction, "That is not valid JSON.")
     if not isinstance(data, dict):
         return await say(interaction, "That is not a party export.")
-    party_id, ops, warnings, errors = plan_import(ctx, data)
+    party_id, ops, warnings, errors = plan_import(ctx, data, interaction.guild_id)
     if errors:
         return await say(interaction, "Import refused, nothing changed:\n" + "\n".join("• " + e for e in errors))
     if not ops:
