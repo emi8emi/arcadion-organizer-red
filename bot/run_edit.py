@@ -259,6 +259,9 @@ def move_cutoff(ctx, run, row, new_cutoff, timezone=None, default_tz=None, actor
     is refused, never replaced."""
     if event_phase(ctx, run) in ("finished", "cancelled"):
         return "This event is over; its cutoffs can't change."
+    if ctx.db.approved_slots(run["id"], row["day"]):
+        return (f"{day_label(row['day'])} already has approved parties, so its signups can't reopen. "
+                "Change a party with Edit composition under its message instead.")
     typed = (timezone or "").strip()
     if typed and not valid_timezone(typed):
         return f"'{typed}' is not a timezone name like Europe/London. Nothing was changed."

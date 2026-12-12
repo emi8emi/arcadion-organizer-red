@@ -477,3 +477,16 @@ def test_auto_close_is_logged_as_the_bot(ctx, make_run, clock):
     run_async(run_edit.close_finished(ctx))
     [entry] = ctx.db.run_log(run["id"])
     assert entry["action"] == "auto_close" and entry["actor_id"] is None
+
+
+def test_a_day_with_approved_parties_keeps_its_cutoff(ctx, make_run, clock):
+    """Reopening it would let players untick from posted parties, and no new draft could ever be imported for it."""
+    from test_approve import D2, FakeParties, approve, attach, setup_day
+    run, _ = setup_day(ctx, make_run)
+    attach(ctx, FakeParties())
+    approve(ctx)
+    row = next(r for r in ctx.db.run_days(run["id"]) if r["day"] == D2)
+    before = row["cutoff_utc"]
+    text = run_edit.move_cutoff(ctx, ctx.db.run(run["id"]), row, "2026-11-02 06:00")
+    assert "approved parties" in text
+    assert next(r for r in ctx.db.run_days(run["id"]) if r["day"] == D2)["cutoff_utc"] == before
