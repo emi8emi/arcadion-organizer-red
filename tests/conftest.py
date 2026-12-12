@@ -247,6 +247,7 @@ def cfg(tmp_path, shared_db_url):
     c["database_url"] = shared_db_url
     c["home_guild_id"] = 100                     # the guild every test run belongs to: the .env defaults apply to it
     c["export_dir"] = str(tmp_path / "exports")
+    c["ask_timezone_first"] = False              # tests about signing up skip the first-signup timezone question
     # A frozen copy of the committed prog_points/ folder: tests that know files point by point don't break while the
     # real files are being edited. test_every_bundled_prog_point_file_loads_... still checks the real ones.
     c["prog_points_dir"] = str(Path(__file__).resolve().parent / "fixtures" / "real_prog_points")

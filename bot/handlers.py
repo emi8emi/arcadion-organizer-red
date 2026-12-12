@@ -305,25 +305,33 @@ async def availability(ctx, interaction, timezone=None, run_id=None):
                                           "Europe/London or America/Chicago.")
 
     async def proceed(it, run):
+        from .panel import FIRST_TZ_QUESTION, TimezoneView, needs_tz_question
         ok, why = signup_open(ctx, run)
         if not ok:
             return await say(it, why)
+        ask = not timezone and needs_tz_question(ctx, it.user.id)
         ctx.db.upsert_player(it.user.id, it.user.display_name, tz=timezone, now=ctx.now())
-        view = AvailabilityView(ctx, run, it.user.id, it.user.display_name)
-        await it.response.send_message(view.render(), view=view, ephemeral=True)
+        if timezone:
+            ctx.db.mark_tz_asked(it.user.id, ctx.now())
+        if ask:                                              # first signup: their clock first, then the signup
+
+            async def then(answer, notice):
+                view = AvailabilityView(ctx, ctx.db.run(run["id"]), answer.user.id, answer.user.display_name)
+                await answer.response.edit_message(content=f"{notice}\n\n{view.render()}"[:2000], view=view)
+            await it.response.send_message(FIRST_TZ_QUESTION, ephemeral=True,
+                                           view=TimezoneView(ctx, it.user.id, it.guild_id, then=then))
+        else:
+            view = AvailabilityView(ctx, run, it.user.id, it.user.display_name)
+            await it.response.send_message(view.render(), view=view, ephemeral=True)
         if run["mode"] != "availability":                    # their FFLogs prog is used: stale data gets looked at again
             try:
                 from .prog_check import queue_rechecks
                 queue_rechecks(ctx, it.user.id, ctx.db.fight(run["fight_id"]), source="signup")
             except Exception:                                # never in the way of signing up
                 logging.getLogger("raidbot").exception("queueing an FFLogs recheck at signup failed")
-        player = ctx.db.get_player(str(it.user.id))
-        tz = user_tz(ctx, it.user.id, it.guild_id)
         if timezone:
+            tz = user_tz(ctx, it.user.id, it.guild_id)
             await it.followup.send(f"🕒 Saved: slot times show in {tz} now.", ephemeral=True)
-        elif not player["tz"]:
-            await it.followup.send(f"🕒 Slot times show in {tz}. Not yours? Run /availability again with "
-                                   "`timezone:` (start typing your city).", ephemeral=True)
     if run_id is not None:                                   # from an event's own announcement: no picker
         run = ctx.db.run(run_id)
         return await (proceed(interaction, run) if run else say(interaction, "This event is gone."))
