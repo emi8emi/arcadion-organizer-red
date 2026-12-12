@@ -122,9 +122,11 @@ def test_status_counts_people_per_slot_and_groups(ctx):
         ctx.db.upsert_player(uid, f"P{uid}", now=NOW)
         ctx.db.set_day_availability(run["id"], uid, "2026-11-02", [SLOT, "2026-11-02T18:30"] if uid < 3 else [SLOT])
     it = organizer()
-    run_async(handlers.run_status(ctx, it))
-    assert "3 people have ticked slots" in it.text and "groups of 3" in it.text
-    assert "17:00       3  ✓ 1" in it.text and "18:30       2  --" in it.text
+    run_async(handlers.run_status(ctx, it))                         # the grid card
+    card = it.response.sent[0]["embed"]
+    assert "3 people" in card.description and "groups of 3" in card.description
+    lines = card.fields[0].value.split("\n")
+    assert "`17:00` 🟩 3" in lines and "`18:30` 🟨 2" in lines
     one = organizer()
     run_async(handlers.run_status(ctx, one, None, "2026-11-02"))
     assert "17:00: P1, P2, P3" in one.text and "18:30: P1, P2" in one.text
@@ -137,7 +139,7 @@ def test_status_after_the_cutoff_still_works(ctx, clock):
     clock["now"] = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
     it = organizer()
     run_async(handlers.run_status(ctx, it))
-    assert "1 people have ticked slots" in it.text
+    assert "1 people" in it.response.sent[0]["embed"].description
 
 
 def test_roles_only_commands_refuse_an_availability_event(ctx):

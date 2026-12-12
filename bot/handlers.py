@@ -266,6 +266,15 @@ async def run_status(ctx, interaction, name=None, day=None):
             key = parse_day(day)
         except ValueError:
             return await say(interaction, DAY_HINT)
+    if run["mode"] == "availability" and key is None:          # the grid card, in the organizer's own timezone
+        from . import grid_card
+        tz_name = user_tz(ctx, interaction.user.id, run["guild_id"])
+        await say(interaction, None, embed=grid_card.render(ctx, run, tz_name),
+                  view=grid_card.GridView(ctx, run, interaction.user.id, tz_name))
+        log_lines = run_log_lines(ctx, run)
+        if log_lines:
+            await interaction.followup.send("\n".join(["**Recent changes:**", *log_lines]), ephemeral=True)
+        return
     _ensure_snapshots(ctx, run, key)
     first, *rest = heatmap.render(ctx.db, run, ctx.cfg, key, preface=day_summary_lines(ctx, run, key))
     log_lines = run_log_lines(ctx, run)
