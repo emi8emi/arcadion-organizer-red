@@ -283,3 +283,59 @@ def test_run_status_shows_recent_changes(ctx, make_run, clock):
     run_async(handlers.run_status(ctx, it, "Event A"))
     everything = it.text + " ".join(m["content"] for m in it.followup.sent)
     assert "Recent changes" in everything and "<@7> cancelled the event" in everything
+
+
+# ---------------------------------------------------------------- final review fixes
+
+def test_a_failing_thread_does_not_resend_the_other_notices(ctx, make_run, clock):
+    import discord
+    from types import SimpleNamespace
+    run = make_run("Event A")
+    party_on(ctx, run, "2026-11-02", S2, 1, thread=901)
+    party_on(ctx, run, "2026-11-03", S3, 20, thread=902)
+    s = threads(ctx, 901, 902)
+
+    async def broken(content=None, **kw):
+        raise discord.HTTPException(SimpleNamespace(status=500, reason="Server Error"), "boom")
+    s.chans[902].send = broken
+    at(clock, "2026-11-02T12:00")
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    at(clock, "2026-11-02T12:15")
+    run_async(run_edit.send_cancel_notices(ctx))
+    run_async(run_edit.send_cancel_notices(ctx))
+    assert s.chans[901].sent == [NOTICE]                              # once, not every minute
+
+
+def test_a_cancelled_event_stays_in_myschedule_while_the_player_has_a_party(ctx, make_run, clock):
+    from bot.services import schedule_runs
+    run = make_run("Event A")
+    party_on(ctx, run, "2026-11-02", S2, 1, thread=901)
+    other = make_run("Event B", start=date(2026, 11, 1), end=date(2026, 11, 3))
+    at(clock, "2026-11-02T12:00")
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    assert [r["id"] for r in schedule_runs(ctx, 100, uid=1)] == [run["id"], other["id"]]
+    assert [r["id"] for r in schedule_runs(ctx, 100, uid=99)] == [other["id"]]
+
+
+def test_an_event_long_over_closes_quietly(ctx, make_run, clock):
+    from test_retries import REMIND, server
+    s = server(ctx)
+    run = make_run("Old", guild_id=100)
+    at(clock, "2026-12-01T12:00")                                     # its last slot ended weeks ago
+    assert run_async(run_edit.close_finished(ctx)) == [run["id"]]
+    assert s.chans[REMIND].sent == []
+
+
+def test_opening_and_editing_details_are_logged(ctx, make_run):
+    run = make_run("Event A", status="draft")
+    run_async(run_edit.open_event(ctx, run, actor_id=7))
+    run_edit.edit_details(ctx, ctx.db.run(run["id"]), "Event B", None, actor_id=7)
+    assert [e["action"] for e in ctx.db.run_log(run["id"])] == ["edit_details", "open"]
+
+
+def test_days_cannot_change_once_the_event_is_over(ctx, make_run, clock):
+    run = make_run("Event A")
+    at(clock, "2026-11-02T12:00")
+    run_edit.cancel_event(ctx, run, actor_id=7)
+    ok, text = run_edit.change_days(ctx, ctx.db.run(run["id"]), "2026-11-09", [], actor_id=7)
+    assert not ok and "over" in text

@@ -72,7 +72,7 @@ async def _retry_announce(ctx, payload):
     return True
 
 
-async def open_run(ctx, guild_id, run):
+async def open_run(ctx, guild_id, run, actor_id=None):
     """Open a draft run. Returns (ok, text); the text is the reply for an organizer."""
     if run["status"] == "open":
         return False, f"**{run['name']}** is already open."
@@ -83,6 +83,7 @@ async def open_run(ctx, guild_id, run):
         return False, ("Every day of this run is already past its cutoff, so nobody could sign up. "
                        "Move a day's cutoff in /run edit first.")
     ctx.db.set_run_status(run["id"], "open")
+    ctx.db.log_run(run["id"], actor_id, "open", ctx.now())
     ctx.db.clear_open_at(run["id"])
     closed = len(rows) - len(still_open)
     text = (f"**{run['name']}** is open. Players sign up with /availability; "

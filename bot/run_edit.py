@@ -3,6 +3,7 @@
 The functions at the top do the work and return the text to show; the panel (`RunEditView`) and the plain handler
 entry points (`handlers.run_open`, `run_close`, `run_extend`) both call them, so they cannot disagree.
 """
+import logging
 import re
 from datetime import timedelta
 from zoneinfo import ZoneInfo
@@ -21,9 +22,9 @@ MAX_NAME = 60
 
 # ---------------------------------------------------------------- the actions (text in, text out)
 
-async def open_event(ctx, run):
+async def open_event(ctx, run, actor_id=None):
     """Open a draft. Returns (ok, text)."""
-    return await openings.open_run(ctx, run["guild_id"], run)
+    return await openings.open_run(ctx, run["guild_id"], run, actor_id)
 
 
 def close_event(ctx, run, actor_id=None, action="close"):
@@ -49,15 +50,17 @@ def close_event(ctx, run, actor_id=None, action="close"):
 async def close_finished(ctx):
     """Minute loop: an open event whose last slot has ended closes by itself, as if an organizer pressed Close
     event (every day's snapshot is taken). Until then it stays open, so it still shows in /myschedule while its
-    parties play. The organizers are told in the reminder channel. Returns the run ids it closed."""
+    parties play. The organizers are told in the reminder channel, unless it ended over a day ago (an event left
+    open from before auto-close existed closes quietly). Returns the run ids it closed."""
     now, closed = ctx.now(), []
     for run_id, end in sorted(ctx.db.open_run_slot_ends().items()):
         if now >= end:
             run = ctx.db.run(run_id)
             close_event(ctx, run, None, "auto_close")
             closed.append(run_id)
-            await tell_organizers(ctx, run["guild_id"], f"**{run['name']}** closed by itself; its last slot ended.",
-                                  key=f"autoclose:{run_id}")
+            if now - end <= timedelta(days=1):
+                await tell_organizers(ctx, run["guild_id"], f"**{run['name']}** closed by itself; its last slot ended.",
+                                      key=f"autoclose:{run_id}")
     return closed
 
 
@@ -228,6 +231,9 @@ async def _post_cancel_notice(ctx, run, party, thread_of):
                                        channel_id=thread.id, what="post the cancel notice in a party thread",
                                        payload={"party_id": party["id"]})
         return 0
+    except Exception:                  # one broken thread must not hold back (and so repeat) the other notices
+        logging.getLogger("raidbot").exception("posting the cancel notice in party %s failed", party["id"])
+        return 0
 
 
 @retries.runner("cancel_notice")
@@ -279,7 +285,7 @@ def move_cutoff(ctx, run, row, new_cutoff, timezone=None, default_tz=None, actor
     return f"Signups for {day_label(row['day'])} now close {discord.utils.format_dt(cutoff, 'F')}." + note
 
 
-def edit_details(ctx, run, name, party_size):
+def edit_details(ctx, run, name, party_size, actor_id=None):
     """Rename the event and/or change an availability event's group size. Returns (ok, text)."""
     name = (name or "").strip()
     if not name or len(name) > MAX_NAME:
@@ -298,6 +304,8 @@ def edit_details(ctx, run, name, party_size):
         ctx.db.update_run_details(run["id"], name, size)
     except DuplicateRun:
         return False, f"There is already an event called **{name}**."
+    ctx.db.log_run(run["id"], actor_id, "edit_details", ctx.now(),
+                   detail={"name": name, "party_size": size} if size != run["party_size"] else {"name": name})
     return True, "Saved."
 
 
@@ -317,6 +325,8 @@ def parse_added_days(text):
 def change_days(ctx, run, add_text, remove, actor_id=None):
     """Add days (new days copy the time window of the event's first day and get the default cutoff) and/or remove
     days (refused for a day that was exported or has parties). Returns (ok, text)."""
+    if event_phase(ctx, run) in ("finished", "cancelled"):
+        return False, f"**{run['name']}** is over, so its days can't change any more."
     try:
         added = parse_added_days(add_text)
     except ValueError as e:
@@ -488,7 +498,7 @@ class RunEditView(discord.ui.View):
         run = self.run
         if run["status"] == "draft":
             await interaction.response.defer()                    # posting the announcement can take a moment
-            _, text = await open_event(self.ctx, run)
+            _, text = await open_event(self.ctx, run, interaction.user.id)
             self.notice = text
             self.sync()
             return await interaction.edit_original_response(content=self.text(), view=self)
@@ -575,7 +585,8 @@ class DetailsModal(discord.ui.Modal):
 
     async def on_submit(self, interaction):
         v = self.owner
-        ok, text = edit_details(v.ctx, v.run, self.name.value, self.size.value if self.size else None)
+        ok, text = edit_details(v.ctx, v.run, self.name.value, self.size.value if self.size else None,
+                                interaction.user.id)
         await v.redraw(interaction, text if not ok else "Saved.")
 
 

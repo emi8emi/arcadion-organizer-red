@@ -442,7 +442,7 @@ def test_close_and_reopen_are_logged(ctx, make_run, clock):
 # ---------------------------------------------------------------- auto-close tells the organizers
 
 def _finished_clock(clock):
-    clock["now"] = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+    clock["now"] = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)     # the morning after the last slot
 
 
 def test_auto_close_tells_the_reminder_channel(ctx, make_run, clock):

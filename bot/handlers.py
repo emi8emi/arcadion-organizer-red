@@ -191,7 +191,7 @@ async def run_open(ctx, interaction, name=None):
     if run is None:
         return
     await interaction.response.defer(ephemeral=True)             # posting the announcement can take a moment
-    _, text = await run_edit.open_event(ctx, run)
+    _, text = await run_edit.open_event(ctx, run, interaction.user.id)
     await say(interaction, text)
 
 
@@ -231,7 +231,8 @@ async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None
 LOG_WORDS = {"open": "opened the event", "close": "closed the event", "auto_close": "closed the event (its last slot ended)",
              "reopen": "reopened the event", "close_day": "closed {day}", "reopen_day": "reopened {day}",
              "change_cutoff": "moved {day}'s cutoff", "change_days": "changed the days",
-             "cancel": "cancelled the event", "undo_cancel": "took the cancel back"}
+             "cancel": "cancelled the event", "undo_cancel": "took the cancel back",
+             "edit_details": "edited the details"}
 
 
 def run_log_lines(ctx, run):
@@ -434,7 +435,8 @@ def schedule_card(ctx, run, uid):
 async def myschedule(ctx, interaction, run_id=None):
     """Every open or closed event (several can run at once), else the newest run; one card each. With `run_id`
     (an announcement's My schedule button) only that event."""
-    runs = [r for r in [ctx.db.run(run_id)] if r] if run_id is not None else schedule_runs(ctx, interaction.guild_id)
+    runs = [r for r in [ctx.db.run(run_id)] if r] if run_id is not None else schedule_runs(ctx, interaction.guild_id,
+                                                                                         uid=interaction.user.id)
     if not runs:
         return await say(interaction, "There are no runs yet.")
     uid = interaction.user.id

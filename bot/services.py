@@ -96,9 +96,14 @@ def organizer_runs(ctx, guild_id):
             if event_phase(ctx, r) in ("draft", "open", "closed") or cancel_undoable(ctx, r)]
 
 
-def schedule_runs(ctx, guild_id):
-    """The events /myschedule lists: open and closed ones (parties still to play), else the newest event."""
-    runs = [r for r in ctx.db.guild_runs(guild_id) if event_phase(ctx, r) in ("open", "closed")]
+def schedule_runs(ctx, guild_id, uid=None):
+    """The events /myschedule lists: open and closed ones (parties still to play), cancelled ones where `uid` still
+    has a party to play (the cancel notice says they may), else the newest event."""
+    def listed(r):
+        phase = event_phase(ctx, r)
+        return phase in ("open", "closed") or (phase == "cancelled" and uid is not None and any(
+            p["status"] == "confirmed" for p in ctx.db.player_parties(r["id"], uid)))
+    runs = [r for r in ctx.db.guild_runs(guild_id) if listed(r)]
     if runs:
         return runs
     newest = ctx.db.get_run(guild_id)
