@@ -18,7 +18,7 @@ from datetime import timedelta
 import discord
 
 from .db import parse_iso
-from .services import find_channel, server_setting
+from .services import find_channel, joined, server_setting
 
 log = logging.getLogger("raidbot")
 
@@ -76,6 +76,8 @@ def channel_of(target, fallback=None):
 async def add(ctx, kind, key, *, guild_id, channel_id, what, payload=None, error=None):
     """Store a failed action (or count one more failure of a stored one). Returns True when it is new. The first
     failure in a server + channel is told to the organizers."""
+    if not joined(ctx, guild_id):                     # the bot isn't in that server: nothing to wait for
+        return False
     db, now = ctx.db, ctx.now()
     old = db.retry(kind, key)
     merged = _merge(payload_of(old), payload or {}) if old else (payload or {})
@@ -110,7 +112,7 @@ async def run_due(ctx, guild_id=None, force=False):
     done, failing, worked = [], [], set()
     for row in db.retries_due(now, guild_id, force):
         row = db.retry_by_id(row["id"])                  # an earlier action of this pass may have done or bumped it
-        if row is None:
+        if row is None or not joined(ctx, row["guild_id"]):   # not in that server now: kept for when it's back
             continue
         if now - parse_iso(row["created_utc"]) > timedelta(days=ctx.cfg.get("retry_days", 7)):
             log.warning("giving up on '%s' in channel %s of server %s after %s attempts",

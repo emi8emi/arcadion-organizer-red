@@ -17,7 +17,7 @@ import discord
 from .config import ROLES, role_label
 from .db import iso, parse_iso
 from . import retries
-from .services import server_setting
+from .services import joined, server_setting
 from .votes import slot_end
 
 log = logging.getLogger("raidbot")
@@ -364,6 +364,8 @@ async def send_confirmation_reminders(ctx):
             continue
         slot = get_slot(db, r["id"])
         run = db.run(slot["run_id"])
+        if not joined(ctx, run["guild_id"]):
+            continue
         have = statuses(db, slot["id"])
 
         def waiting(members):

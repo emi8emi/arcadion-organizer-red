@@ -61,6 +61,7 @@ class RaidBot(discord.Client):
         super().__init__(intents=intents)
         self.ctx, self.guild_id = ctx, guild_id
         ctx.get_channel = self._get_channel
+        ctx.in_guild = self._in_guild
         ctx.send_dm = self._send_dm
         ctx.role_members = self._role_members if intents.members else None
         self.tree = app_commands.CommandTree(self)
@@ -136,6 +137,10 @@ class RaidBot(discord.Client):
     async def _send_dm(self, user_id, text, view=None):
         user = self.get_user(int(user_id)) or await self.fetch_user(int(user_id))
         await user.send(text, **({"view": view} if view is not None else {}))
+
+    def _in_guild(self, guild_id):
+        """Is the bot in this server? Until it has its server list (still starting), assume it is."""
+        return not self.is_ready() or self.get_guild(int(guild_id)) is not None
 
     async def _get_channel(self, channel_id):
         return self.get_channel(channel_id) or await self.fetch_channel(channel_id)

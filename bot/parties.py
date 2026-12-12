@@ -12,7 +12,7 @@ import discord
 from .config import ROLES, role_label
 from .db import parse_iso, split_roles
 from . import retries
-from .services import checkpoint_label, find_channel, server_setting
+from .services import joined, checkpoint_label, find_channel, server_setting
 from .votes import expected_end, slot_end
 
 log = logging.getLogger("raidbot")
@@ -216,14 +216,18 @@ async def auto_end_parties(ctx):
     from . import prog_queue
     from .party_views import finish_open
     for party_id in ended:                          # each step on its own: the party is already done, nothing retries
-        for step in (lambda: prog_queue.enqueue_party_end(ctx, party_id), lambda: refresh_party_message(ctx, party_id)):
+        here = joined(ctx, ctx.db.run(ctx.db.party(party_id)["run_id"])["guild_id"])
+        steps = [lambda: prog_queue.enqueue_party_end(ctx, party_id)]
+        if here:                                    # the bot is in that server: update the party's message too
+            steps.append(lambda: refresh_party_message(ctx, party_id))
+        for step in steps:
             try:
                 result = step()
                 if hasattr(result, "__await__"):
                     await result
             except Exception:
                 log.exception("after auto-ending party %s", party_id)
-        if finish_open(ctx.db.party(party_id), ctx.now()):     # not when the bot was down past the hour
+        if here and finish_open(ctx.db.party(party_id), ctx.now()):     # not when the bot was down past the hour
             await say_in_thread(ctx, party_id, TIME_UP)
     return ended
 

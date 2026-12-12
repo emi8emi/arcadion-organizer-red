@@ -13,7 +13,7 @@ import discord
 from . import event_form, events, handlers, openings, retries
 from .db import DuplicateRun, parse_iso
 from .grid import parse_local_datetime
-from .services import cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, day_label, day_state, tz_label, user_tz, valid_timezone
+from .services import joined, cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, day_label, day_state, tz_label, user_tz, valid_timezone
 from .snapshots import ensure_snapshot
 from .views import RunPickerView
 
@@ -73,6 +73,8 @@ async def close_finished(ctx):
 async def tell_organizers(ctx, guild_id, text, *, key):
     """Post `text` in the server's reminder channel. A missing permission is retried; no channel set (or one that
     is gone) means there is nobody to tell."""
+    if not joined(ctx, guild_id):
+        return False
     channel_id = server_setting(ctx, guild_id, "reminder_channel_id")
     channel = await find_channel(ctx, channel_id, warn=False)
     if channel is None:
@@ -218,6 +220,8 @@ async def send_cancel_notices(ctx):
     from .parties import thread_of
     now, sent = ctx.now(), 0
     for run in ctx.db.cancel_notices_due(now):
+        if not joined(ctx, run["guild_id"]):        # still due once the bot is back in that server
+            continue
         days = {r["day"] for r in ctx.db.run_days(run["id"]) if r["cancelled_utc"]}
         for party in ctx.db.parties(run["id"]):
             if party["status"] == "confirmed" and party["slot_key"][:10] in days:

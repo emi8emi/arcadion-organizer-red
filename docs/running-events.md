@@ -254,6 +254,11 @@ nothing has to be redone by hand and the bot does not need a restart.
   something waits), the warnings cannot be posted. Instead, `/settings show` names the missing permission and the
   organizer-only replies of `/run hub`, `/draft approve` and `/settings retry` carry a ⚠ line saying the warnings
   don't reach them. Nobody is sent a DM.
+- **A server the bot is not in** (it was removed, or a test database holds another server's events): its events stay
+  in the database and database-only work goes on (finished events still close), but the minute loop tries nothing
+  in Discord there and nothing is queued for retry. The log says it once per start: "Not in server …: skipping its
+  Discord updates". Retries already waiting for that server stay stored and run again if the bot is added back.
+  Until the bot has its server list (right after starting) every server counts as joined.
 - **`/settings retry`** tries everything of the server right away (after fixing a permission) and lists what is done
   and what still fails.
 - **What is dropped instead:** an action whose party, thread or event is gone, whose rating window closed, or whose

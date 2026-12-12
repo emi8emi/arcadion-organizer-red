@@ -10,7 +10,7 @@ from datetime import timedelta
 import discord
 
 from . import events, retries
-from .services import cancel_undoable, cutoff_of, day_accepts_signups, day_label, event_phase
+from .services import joined, cancel_undoable, cutoff_of, day_accepts_signups, day_label, event_phase
 
 log = logging.getLogger("raidbot")
 
@@ -73,7 +73,7 @@ def card_hash(content, embed, view):
 
 async def refresh_card(ctx, run):
     """Edit the event's announcement to match the database. Returns True when it was edited."""
-    if run is None or not run["announce_message_id"]:
+    if run is None or not run["announce_message_id"] or not joined(ctx, run["guild_id"]):
         return False
     channel_id, _ = channel_of(ctx, run)
     if not channel_id:

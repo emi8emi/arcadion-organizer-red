@@ -13,7 +13,7 @@ import discord
 
 from . import retries
 from .db import parse_iso
-from .services import cancel_undoable, day_label, event_phase, user_tz
+from .services import cancel_undoable, day_label, event_phase, joined, user_tz
 
 MAX_LENGTH = 5800                 # Discord allows 6000 characters per embed; keep room for the "+N more days" field
 log = logging.getLogger("raidbot")
@@ -198,7 +198,7 @@ def _done(ctx, run):
 
 async def refresh_live(ctx, run, retrying=False):
     """Edit the live card when what it shows changed. Returns True when it was edited."""
-    if run is None or not run["grid_message_id"]:
+    if run is None or not run["grid_message_id"] or not joined(ctx, run["guild_id"]):
         return False
     if not retrying and ctx.db.retry("grid_edit", str(run["id"])) is not None:
         return False                                  # refused before: its retry tries again (and gives up in time)

@@ -57,6 +57,20 @@ class Ctx:
     role_members: Optional[Callable] = None       # (guild_id, role_id) -> ids of the role's members, or None when unknown
     emojis: dict = field(default_factory=dict)    # the bot application's emojis by name (<:MT:id>), set by the bot
     lyrics: object = None                         # bot.lyrics.Lyrics (luneby) for announcement flavor, or None
+    in_guild: Optional[Callable] = None           # (guild_id) -> is the bot in that server; None: assume it is
+    not_joined: set = field(default_factory=set)  # servers already logged as not joined
+
+
+def joined(ctx, guild_id):
+    """Is the bot in this server? False for events of a server it left (or one copied in with test data): their
+    Discord work is skipped (nothing tried, nothing queued for retry), said once in the log. Without a server list
+    (tests, the bot still starting) every server counts as joined."""
+    if ctx.in_guild is None or guild_id is None or ctx.in_guild(str(guild_id)):
+        return True
+    if str(guild_id) not in ctx.not_joined:
+        ctx.not_joined.add(str(guild_id))
+        log.info("Not in server %s: skipping its Discord updates (its events stay in the database).", guild_id)
+    return False
 
 
 def day_label(day):

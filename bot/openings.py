@@ -7,7 +7,7 @@ import logging
 import discord
 
 from . import events, retries
-from .services import cutoff_of, day_label, find_channel, open_days, server_setting
+from .services import joined, cutoff_of, day_label, find_channel, open_days, server_setting
 
 log = logging.getLogger("raidbot")
 
@@ -111,6 +111,8 @@ async def open_scheduled(ctx):
     minute, and the reminder channel is told. Returns the number opened."""
     opened = 0
     for run in ctx.db.due_scheduled_opens(ctx.now()):
+        if not joined(ctx, run["guild_id"]):         # stays scheduled until the bot is in that server
+            continue
         ok, text = await open_run(ctx, run["guild_id"], run)
         ctx.db.clear_open_at(run["id"])
         if ok:

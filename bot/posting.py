@@ -10,7 +10,7 @@ import discord
 from .config import ROLES, role_label
 from .db import parse_iso
 from . import retries
-from .services import checkpoint_label, day_label, find_channel, server_setting
+from .services import joined, checkpoint_label, day_label, find_channel, server_setting
 from .votes import cleanup_days, expected_end, party_end, slot_end, window_closes
 from .views import RatePromptView
 from .party_views import PartyActionsView
@@ -186,6 +186,8 @@ async def post_rating_prompts(ctx):
         return 0
     groups, days_of = {}, {}                               # thread id -> parties posted there; guild -> days
     for p in ctx.db.parties_awaiting_rating():
+        if not joined(ctx, p["guild_id"]):
+            continue
         if p["guild_id"] not in days_of:
             days_of[p["guild_id"]] = cleanup_days(ctx.db, ctx.cfg, p["guild_id"])
         if party_end(p) > now:                             # its automatic end ("We started" moves it)
