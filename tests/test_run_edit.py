@@ -1,6 +1,7 @@
 """/run edit: one panel to open, close and adjust an event."""
 import discord
 from datetime import date, datetime, timezone
+import pytest
 
 from bot import handlers, run_edit
 from bot.commands import RunGroup
@@ -368,6 +369,31 @@ def test_reopen_event_restores_planned_cutoffs(ctx, make_run, clock):
     assert rows["2026-11-01"]["cutoff_utc"] == before["2026-11-01"] and rows["2026-11-01"]["snapshot_utc"]
     for d in ("2026-11-02", "2026-11-03"):
         assert rows[d]["cutoff_utc"] == planned[d] and rows[d]["snapshot_utc"] is None
+
+
+def test_a_close_that_fails_half_way_changes_nothing(ctx, make_run, clock, monkeypatch):
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    before = [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])]
+
+    def broken(*a, **kw):
+        raise RuntimeError("crash")
+    monkeypatch.setattr(ctx.db, "set_run_status", broken)
+    with pytest.raises(RuntimeError):
+        run_edit.close_event(ctx, run, actor_id=1)
+    assert [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])] == before
+
+
+def test_a_reopen_that_fails_half_way_keeps_the_day_closed_with_its_snapshot(ctx, make_run, clock, monkeypatch):
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    run_edit.close_event(ctx, run, actor_id=1)
+    before = [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])]
+
+    def broken(*a, **kw):
+        raise RuntimeError("crash")
+    monkeypatch.setattr(ctx.db, "clear_snapshot", broken)
+    with pytest.raises(RuntimeError):
+        run_edit.reopen_event(ctx, ctx.db.run(run["id"]), actor_id=1)
+    assert [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])] == before
 
 
 def test_reopen_refused_when_nothing_qualifies(ctx, make_run, clock):

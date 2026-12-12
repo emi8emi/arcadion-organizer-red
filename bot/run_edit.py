@@ -33,14 +33,15 @@ def close_event(ctx, run, actor_id=None, action="close"):
     if run["status"] != "open":
         return f"**{run['name']}** is not open."
     now = ctx.now()
-    for row in ctx.db.run_days(run["id"]):
-        if now < cutoff_of(row):
-            ctx.db.set_cutoff(run["id"], row["day"], now)
-            ctx.db.take_snapshot(run["id"], row["day"], ctx.cfg, now)
-        else:
-            ensure_snapshot(ctx, run, row["day"])     # closed earlier but the loop has not got to it
-    ctx.db.set_run_status(run["id"], "closed")
-    ctx.db.log_run(run["id"], actor_id, action, now)
+    with ctx.db.conn:                                 # all of it or nothing: a crash never leaves it half closed
+        for row in ctx.db.run_days(run["id"]):
+            if now < cutoff_of(row):
+                ctx.db.set_cutoff(run["id"], row["day"], now)
+                ctx.db.take_snapshot(run["id"], row["day"], ctx.cfg, now)
+            else:
+                ensure_snapshot(ctx, run, row["day"])     # closed earlier but the loop has not got to it
+        ctx.db.set_run_status(run["id"], "closed")
+        ctx.db.log_run(run["id"], actor_id, action, now)
     n = len({r["discord_id"] for r in ctx.db.tick_rows(run["id"])})
     return (f"**{run['name']}** is closed for every day, with {n} players signed up. "
             "Check /run status, then /draft export for each day." if run["mode"] == "roles" else
@@ -122,8 +123,9 @@ def _restore_cutoffs(ctx, run, days, now):
     done = []
     for row in days:
         if _reopenable(ctx, row, now):
-            ctx.db.set_cutoff(run["id"], row["day"], parse_iso(row["planned_cutoff_utc"]), reset_export=True)
-            ctx.db.clear_snapshot(run["id"], row["day"])
+            with ctx.db.conn:                         # never a reopened day that keeps its old snapshot
+                ctx.db.set_cutoff(run["id"], row["day"], parse_iso(row["planned_cutoff_utc"]), reset_export=True)
+                ctx.db.clear_snapshot(run["id"], row["day"])
             done.append(row["day"])
     return done
 
@@ -279,12 +281,14 @@ def move_cutoff(ctx, run, row, new_cutoff, timezone=None, default_tz=None, actor
                 f"({discord.utils.format_dt(first, 'F')}).")
     if cutoff <= ctx.now():
         return "That time has already passed. To close a day now use Close this day."
-    if run["status"] == "closed":
-        ctx.db.set_run_status(run["id"], "open")
     was_exported = bool(row["exported_utc"])
-    ctx.db.set_cutoff(run["id"], row["day"], cutoff, reset_export=True, planned=True)
-    ctx.db.clear_snapshot(run["id"], row["day"])         # the day reopens; a new snapshot is taken at the new cutoff
-    ctx.db.log_run(run["id"], actor_id, "change_cutoff", ctx.now(), detail={"day": row["day"], "cutoff": cutoff.isoformat()})
+    with ctx.db.conn:                                    # all of it or nothing
+        if run["status"] == "closed":
+            ctx.db.set_run_status(run["id"], "open")
+        ctx.db.set_cutoff(run["id"], row["day"], cutoff, reset_export=True, planned=True)
+        ctx.db.clear_snapshot(run["id"], row["day"])     # the day reopens; a new snapshot is taken at the new cutoff
+        ctx.db.log_run(run["id"], actor_id, "change_cutoff", ctx.now(),
+                       detail={"day": row["day"], "cutoff": cutoff.isoformat()})
     note = (" It had been exported, so export again after the new cutoff; the stored draft for that day stays "
             "until you import a new one." if was_exported else "")
     if row["snapshot_utc"]:
