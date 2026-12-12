@@ -420,3 +420,9 @@ def test_declining_sends_no_dm(ctx, make_run):
     ask(ctx)
     it = pressed(ctx, confirm_views.submit_decline, slot_id(ctx, run), 3, "slot", None)
     assert it.user.dms == []
+
+
+def test_the_decline_says_the_reason_is_posted_where_everyone_sees_it():
+    from bot.confirm_views import OtherReasonModal
+    modal = OtherReasonModal(None, 1)
+    assert "everyone" in (modal.text.placeholder or "").lower()
