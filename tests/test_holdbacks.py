@@ -252,7 +252,7 @@ def test_four_reporters_in_one_party_place_a_player_one_checkpoint_lower_until_d
     run, pa, _ = two_parties(ctx, make_run)
     at(clock, ENDED)
     now = clock["now"]
-    ctx.db.upsert_player(2, "Player 2", prog_index=2, now=NOW)
+    ctx.db.upsert_player(2, "Player 2", prog_index=2, fight_id=1, now=NOW)
     before, _ = progs(ctx, run, now)
     assert before["2"] == 2
     for who in (1, 3, 4):
@@ -328,7 +328,7 @@ def test_the_hub_lists_demoted_players_and_the_prog_check_shows_selected_reached
     at(clock, ENDED)
     now = clock["now"]
     fight = ctx.db.fight(run["fight_id"])
-    ctx.db.upsert_player(2, "Player 2", prog_index=2, now=NOW)
+    ctx.db.upsert_player(2, "Player 2", prog_index=2, fight_id=1, now=NOW)
     add_reached(ctx, fight, 2, confirmed=1)
     assert hub.demotion_lines(ctx, run) == []
     before = "\n".join(report_lines(ctx, 2, fight))
@@ -341,10 +341,10 @@ def test_the_hub_lists_demoted_players_and_the_prog_check_shows_selected_reached
     assert line.startswith("⬇ <@2> is placed one checkpoint below their prog (4 reporters in 1 party; clean parties 0/2)")
     after = "\n".join(report_lines(ctx, 2, fight))
     assert "one checkpoint lower: 4 players reported them in 1 party" in after and "not ready (didn't know the fight) ×4" in after
-    ctx.db.upsert_player(4, "Player 4", prog_index=1, now=NOW)
+    ctx.db.upsert_player(4, "Player 4", prog_index=1, fight_id=1, now=NOW)
     add_reached(ctx, fight, 4, confirmed=3)
     assert "✅ Selected is within what FFLogs shows." in "\n".join(report_lines(ctx, 4, fight))
-    ctx.db.upsert_player(6, "Player 6", prog_index=1, now=NOW)
+    ctx.db.upsert_player(6, "Player 6", prog_index=1, fight_id=1, now=NOW)
     assert "no verified character" in "\n".join(report_lines(ctx, 6, fight))
     it = organizer()
     run_async(handlers.prog_check(ctx, it, type("M", (), {"id": 2})(), None))

@@ -154,6 +154,10 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
                             f"part{'y' if played[did] == 1 else 'ies'} earlier in this run (their max is {lim['max_per_run']})")
             continue
         prog = row["prog_index"]
+        if prog not in pos:                                # a prog saved for another fight (old snapshots)
+            warnings.append(f"{row['display_name']} ({did}) left out: their prog is not a checkpoint of this fight; "
+                            "they need to pick it again with /availability")
+            continue
         if did in demoted and did not in helpers and prog > 0:
             prog -= 1                                      # reports say they keep holding parties back: one checkpoint lower
             warnings.append(f"{row['display_name']} ({did}) is placed one checkpoint below their prog because "

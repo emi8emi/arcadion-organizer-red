@@ -234,7 +234,7 @@ def test_menu_saves_every_click(ctx, make_run):
 
         view.prog_select._values = ["11"]
         await view.prog_select.callback(player(5))
-        assert ctx.db.get_player(5)["prog_index"] == 11
+        assert ctx.db.get_player(5, 1)["prog_index"] == 11
         assert [o.value for o in view.prog_select.options if o.default] == ["11"]
 
         view.day_select._values = ["2026-11-02"]
@@ -278,7 +278,7 @@ def test_menu_limits_modal_saves_and_validates(ctx, make_run):
         await button.callback(early)
         assert not early.response.modals and "Pick prog first" in early.text
 
-        ctx.db.upsert_player(5, "Ann", prog_index=11, now=NOW)
+        ctx.db.upsert_player(5, "Ann", prog_index=11, fight_id=1, now=NOW)
         off = player(5)                                         # the per-run field is hidden unless enable_per_run_limit
         await button.callback(off)
         assert off.response.modals[0].per_run is None and len(off.response.modals[0].children) == 2
@@ -319,7 +319,7 @@ def test_menu_limits_modal_saves_and_validates(ctx, make_run):
 
 def test_limits_modal_preselects_the_lowest_checkpoint_until_something_is_saved(ctx, make_run):
     run = make_run()
-    ctx.db.upsert_player(5, "Ann", prog_index=11, now=NOW)
+    ctx.db.upsert_player(5, "Ann", prog_index=11, fight_id=1, now=NOW)
 
     async def preselected():
         it = player(5, "Ann")

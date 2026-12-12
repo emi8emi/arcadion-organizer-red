@@ -109,7 +109,7 @@ def seed(db, cfg, run, *, count=None, you="melee", prog=0, helpers=1, slots=None
         fake["helper"] = True
 
     for fake in fakes:
-        db.upsert_player(fake["id"], fake["name"], roles=[fake["role"]], prog_index=prog, now=now)
+        db.upsert_player(fake["id"], fake["name"], roles=[fake["role"]], prog_index=prog, fight_id=run["fight_id"], now=now)
         for day in days:
             db.set_day_availability(run["id"], fake["id"], day, by_day[day])
         if fake["helper"]:

@@ -32,7 +32,7 @@ def test_default_seeds_seven_fakes_that_leave_a_melee_seat_for_you(ctx, solo):
     assert len(ids) == 7 and all(seed.is_fake(i) for i in ids)
     assert roles_of(ctx, ids) == {"main_tank": 1, "off_tank": 1, "regen": 1, "shield": 1, "melee": 1, "ranged": 1, "caster": 1}
     assert [f["name"] for f in report["fakes"]][:3] == ["Test Main tank 1", "Test Off tank 1", "Test Regen healer 1"]
-    assert all(ctx.db.get_player(i)["prog_index"] == 0 for i in ids)
+    assert all(ctx.db.get_player(i, 1)["prog_index"] == 0 for i in ids)
     assert all(ctx.db.ticked_keys(solo["id"], i) == [SLOT] for i in ids)
     assert report["slots_ticked"] == 1 and report["you"] == "melee" and report["warnings"] == []
 

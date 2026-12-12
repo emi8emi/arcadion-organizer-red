@@ -113,10 +113,8 @@ def _apply_remap(db, fight_id, encounter, remap):
             "UPDATE parties SET target_idx = ? WHERE id = ?", (fight_id,))
     rewrite(f"SELECT party_id, target_idx FROM party_originals WHERE target_idx IS NOT NULL AND run_id IN {runs}",
             "UPDATE party_originals SET target_idx = ? WHERE party_id = ?", (fight_id,))
-    if conn.execute("SELECT COUNT(DISTINCT fight_id) FROM checkpoints").fetchone()[0] <= 1:
-        # players.prog_index is not per fight, so it can only be moved while there is a single fight
-        rewrite("SELECT discord_id, prog_index FROM players WHERE prog_index IS NOT NULL",
-                "UPDATE players SET prog_index = ? WHERE discord_id = ?")
+    rewrite("SELECT discord_id, fight_id, prog_index FROM player_prog WHERE fight_id = ?",
+            "UPDATE player_prog SET prog_index = ? WHERE discord_id = ? AND fight_id = ?", (fight_id,))
     if encounter is not None:
         for col in ("confirmed_idx", "latest_idx"):
             rewrite(f"SELECT character_id, {col} FROM prog_scores WHERE encounter = {int(encounter)} AND {col} IS NOT NULL",

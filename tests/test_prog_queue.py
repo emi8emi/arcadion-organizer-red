@@ -118,13 +118,13 @@ def test_registration_runs_the_scan(ctx, scans, clock):
     synced(ctx)
     ctx.fflogs = Logs(NOW, ctx)
     add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
-    ctx.db.upsert_player(7, "Ann", prog_index=15, now=NOW)
+    ctx.db.upsert_player(7, "Ann", prog_index=15, fight_id=1, now=NOW)
     char = char_named(ctx, "Ann Tank")
     assert prog_queue.enqueue_registration(ctx, char) is not None
     assert prog_queue.enqueue_registration(ctx, char) is None            # already waiting
     assert run_async(prog_queue.run_jobs(ctx)) == 1
     assert scans == [("Ann Tank", True, False)]
-    assert ctx.db.get_player(7)["prog_index"] == 15
+    assert ctx.db.get_player(7, 1)["prog_index"] == 15
     assert ctx.db.prog_job_counts() == {"done": 1}
 
 
@@ -347,7 +347,7 @@ def test_feedback_prog_warns_while_a_check_is_queued(ctx, scans, clock):
     ctx.fflogs = Logs(NOW, ctx)
     add_char(ctx, uid=1, name="Bo Heal", fflogs_id=901)
     add_char(ctx, uid=7, name="Ann Tank", fflogs_id=900)
-    ctx.db.upsert_player(7, "Ann", prog_index=3, now=NOW)
+    ctx.db.upsert_player(7, "Ann", prog_index=3, fight_id=1, now=NOW)
     fight = ctx.db.fights()[0]
     text = lambda: "\n".join(report_lines(ctx, 7, fight))                          # noqa: E731
     assert "queued" not in text()

@@ -197,7 +197,7 @@ def queue_rechecks(ctx, player_id, fight, source="feedback prog", plan=None):
 def report_lines(ctx, player_id, fight):
     cps = ctx.db.checkpoints(fight["id"])
     show = lambda idx: checkpoint_label(cps, idx) if idx is not None else "none"       # noqa: E731
-    player = ctx.db.get_player(player_id)
+    player = ctx.db.get_player(player_id, fight["id"])
     claimed = player["prog_index"] if player else None
     lines = [f"**{_name(ctx, player_id)}** · {fight['short_name'] or fight['name']}",
              f"Selected: {show(claimed)}"]

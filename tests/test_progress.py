@@ -83,7 +83,7 @@ def test_prog_check_marks_old_fflogs_data_as_stale_and_shows_an_outage(ctx, make
     at(clock, ENDED)
     now = clock["now"]
     fight = ctx.db.fight(run["fight_id"])
-    ctx.db.upsert_player(2, "Player 2", prog_index=1, now=NOW)
+    ctx.db.upsert_player(2, "Player 2", prog_index=1, fight_id=1, now=NOW)
     add_reached(ctx, fight, 2, confirmed=3)
     ctx.db.conn.execute("UPDATE prog_scores SET updated_utc = ?, latest_utc = ?",
                         ((now - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%S+00:00"),) * 2)

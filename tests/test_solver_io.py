@@ -65,7 +65,7 @@ def test_export_is_deterministic_and_fingerprint_follows_the_data(ctx, world):
     ctx.db.set_day_availability(run["id"], 1, "2026-11-02", [SLOT, "2026-11-02T18:30"])
     c, _ = build_signups(ctx.db, run, ctx.cfg)
     assert fingerprint(c) != fingerprint(a)
-    ctx.db.upsert_player(1, "Player 1", prog_index=5)
+    ctx.db.upsert_player(1, "Player 1", prog_index=5, fight_id=1)
     d, _ = build_signups(ctx.db, run, ctx.cfg)
     assert fingerprint(d) != fingerprint(c)
 
@@ -170,7 +170,7 @@ def test_import_refuses_a_draft_when_signups_changed_after_export(ctx, world):
 def test_import_refuses_when_a_profile_changed(ctx, world):
     run, ids = world
     draft = draft_for(ctx, run, ids)
-    ctx.db.upsert_player(4, "Player 4", prog_index=9)
+    ctx.db.upsert_player(4, "Player 4", prog_index=9, fight_id=1)
     with pytest.raises(DraftError, match="different signups"):
         import_draft(ctx.db, run, draft, ctx.cfg)
 
@@ -258,7 +258,7 @@ def lowered(ctx, uid=1, claim=9, shown=2, played=True):
     from datetime import timedelta
     from bot import progscore
     from bot.db import iso
-    ctx.db.upsert_player(uid, f"Player {uid}", prog_index=claim)
+    ctx.db.upsert_player(uid, f"Player {uid}", prog_index=claim, fight_id=1)
     cid = ctx.db.conn.execute(
         "INSERT INTO characters (discord_id, lodestone_id, name, world, fflogs_id, verified_utc) "
         "VALUES (?, ?, 'Char', 'Exodus', 900, 'x') RETURNING id", (str(uid), f"L{uid}")).fetchone()["id"]
@@ -333,7 +333,7 @@ def test_high_trust_exports_a_cheaper_try(ctx, world):
 
 def test_without_fflogs_the_bot_parties_reach_counts(ctx, world, monkeypatch):
     run, ids = world
-    ctx.db.upsert_player(1, "Player 1", prog_index=9)
+    ctx.db.upsert_player(1, "Player 1", prog_index=9, fight_id=1)
     from datetime import timedelta
     from bot.db import iso
     monkeypatch.setattr(ctx.db, "grace_inputs", lambda *a: {"1": {"parties": 3, "reported": False, "reached": 1}})

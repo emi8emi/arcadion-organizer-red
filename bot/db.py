@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 28
+REQUIRED_SCHEMA_VERSION = 29
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -399,12 +399,21 @@ class DB:
 
     # ------------------------------------------------------------ players
 
-    def get_player(self, discord_id):
-        return self.conn.execute(
-            "SELECT * FROM players WHERE discord_id = ?", (str(discord_id),)).fetchone()
+    # players.prog_index (one number for every fight) is no longer read: prog is per fight, in player_prog.
+    PLAYER_COLUMNS = "p.discord_id, p.display_name, p.roles, p.timezone, p.updated_utc, p.tz, p.tz_asked_utc"
 
-    def upsert_player(self, discord_id, display_name, *, roles=None, prog_index=None, tz=None, now=None):
-        """Create the player if new; update only the fields that are given."""
+    def get_player(self, discord_id, fight_id=None):
+        """The players row, with `prog_index` this player picked for `fight_id` (None without a fight)."""
+        return self.conn.execute(
+            f"SELECT {self.PLAYER_COLUMNS}, pp.prog_index FROM players p "
+            "LEFT JOIN player_prog pp ON pp.discord_id = p.discord_id AND pp.fight_id = ? "
+            "WHERE p.discord_id = ?", (fight_id, str(discord_id))).fetchone()
+
+    def upsert_player(self, discord_id, display_name, *, roles=None, prog_index=None, fight_id=None, tz=None,
+                      now=None):
+        """Create the player if new; update only the fields that are given. A prog is always for one fight."""
+        if prog_index is not None and fight_id is None:
+            raise ValueError("a prog is picked for a fight: pass fight_id")
         did = str(discord_id)
         stamp = iso(now) if now else None
         with self.conn:
@@ -415,10 +424,13 @@ class DB:
             if roles is not None:
                 self.conn.execute("UPDATE players SET roles = ? WHERE discord_id = ?", (join_roles(roles), did))
             if prog_index is not None:
-                self.conn.execute("UPDATE players SET prog_index = ? WHERE discord_id = ?", (prog_index, did))
+                self.conn.execute(
+                    "INSERT INTO player_prog (discord_id, fight_id, prog_index, updated_utc) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (discord_id, fight_id) DO UPDATE SET prog_index = EXCLUDED.prog_index, "
+                    "updated_utc = EXCLUDED.updated_utc", (did, fight_id, prog_index, stamp))
             if tz is not None:                         # players.tz (migration 0025); players.timezone is unused
                 self.conn.execute("UPDATE players SET tz = ? WHERE discord_id = ?", (tz, did))
-        return self.get_player(did)
+        return self.get_player(did, fight_id)
 
     def panel_guilds(self):
         """Ids of the servers with a posted player panel."""
@@ -435,14 +447,16 @@ class DB:
 
     # ------------------------------------------------------------ availability
 
-    def players_by_ids(self, discord_ids):
-        """{discord_id: players row} in one query (missing players are left out)."""
+    def players_by_ids(self, discord_ids, fight_id=None):
+        """{discord_id: players row} in one query (missing players are left out); prog as in get_player."""
         ids = sorted({str(d) for d in discord_ids})
         if not ids:
             return {}
         marks = ", ".join("?" for _ in ids)
         return {r["discord_id"]: r for r in self.conn.execute(
-            f"SELECT * FROM players WHERE discord_id IN ({marks})", ids).fetchall()}
+            f"SELECT {self.PLAYER_COLUMNS}, pp.prog_index FROM players p "
+            "LEFT JOIN player_prog pp ON pp.discord_id = p.discord_id AND pp.fight_id = ? "
+            f"WHERE p.discord_id IN ({marks})", [fight_id, *ids]).fetchall()}
 
     def ticked_keys_many(self, run_id, discord_ids):
         """{discord_id: set of slot keys ticked in the run}, one query."""
@@ -545,10 +559,12 @@ class DB:
             """SELECT s.slot_key, p.discord_id,
                       CASE WHEN ds.discord_id IS NOT NULL THEN ds.display_name ELSE p.display_name END AS display_name,
                       CASE WHEN ds.discord_id IS NOT NULL THEN ds.roles ELSE p.roles END AS roles,
-                      CASE WHEN ds.discord_id IS NOT NULL THEN ds.prog_index ELSE p.prog_index END AS prog_index
+                      CASE WHEN ds.discord_id IS NOT NULL THEN ds.prog_index ELSE pp.prog_index END AS prog_index
                FROM availability a
                JOIN slots s ON s.id = a.slot_id
                JOIN players p ON p.discord_id = a.discord_id
+               JOIN runs r ON r.id = a.run_id
+               LEFT JOIN player_prog pp ON pp.discord_id = a.discord_id AND pp.fight_id = r.fight_id
                LEFT JOIN day_snapshots ds ON ds.run_id = a.run_id AND ds.discord_id = a.discord_id
                     AND ds.day = substr(s.slot_key, 1, 10) AND ? = 1
                WHERE a.run_id = ? ORDER BY s.start_utc, p.discord_id""", (use, run_id)).fetchall()
@@ -572,8 +588,9 @@ class DB:
             ids = [r["discord_id"] for r in self.conn.execute(
                 """SELECT DISTINCT a.discord_id FROM availability a JOIN slots s ON s.id = a.slot_id
                    WHERE a.run_id = ? AND substr(s.slot_key, 1, 10) = ? ORDER BY a.discord_id""", (run_id, day))]
+            fight_id = self.run(run_id)["fight_id"]
             for did in ids:
-                p = self.get_player(did)
+                p = self.get_player(did, fight_id)
                 lim = self.get_limits(run_id, did, cfg)
                 self.conn.execute(
                     """INSERT INTO day_snapshots (run_id, day, discord_id, display_name, roles, prog_index,

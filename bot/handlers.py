@@ -1244,7 +1244,7 @@ async def debug_setprog(ctx, interaction, member, checkpoint, content=None):
     cps = ctx.db.checkpoints(fight["id"])
     if checkpoint not in {c["idx"] for c in cps}:
         return await say(interaction, f"Checkpoint must be a number from 0 to {max(c['idx'] for c in cps)}.")
-    ctx.db.upsert_player(member.id, member.display_name, prog_index=checkpoint, now=ctx.now())
+    ctx.db.upsert_player(member.id, member.display_name, prog_index=checkpoint, fight_id=fight["id"], now=ctx.now())
     await say(interaction, f"{member.display_name}'s prog is now {_prog_text(cps, checkpoint)}.")
 
 
@@ -1354,7 +1354,7 @@ async def debug_score(ctx, interaction, member, count=10, character=None, reset=
     if row["confirmed_idx"] is not None:
         text += f"\nHighest confirmed: {label(row['confirmed_idx'])}, {row['confirmed_mode']}, {_day(row['confirmed_utc'])}" \
                 + (" (new)" if raised else "")
-    chosen_prog = (ctx.db.get_player(member.id) or {"prog_index": None})["prog_index"]
+    chosen_prog = (ctx.db.get_player(member.id, fight["id"]) or {"prog_index": None})["prog_index"]
     text += (f"\nThe prog {member.display_name} selected is unchanged: "
              + (label(chosen_prog) if chosen_prog is not None else "unset") + " (/feedback prog compares the two).")
     await say(interaction, text[:1990])

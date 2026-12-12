@@ -261,7 +261,7 @@ def limits_text(lim):
 
 def profile_text(ctx, run, discord_id):
     """Roles, prog and limits for one player, as short lines."""
-    player = ctx.db.get_player(discord_id)
+    player = ctx.db.get_player(discord_id, run["fight_id"])
     cps = ctx.db.checkpoints(run["fight_id"])
     roles = split_roles(player["roles"]) if player else []
     prog = player["prog_index"] if player else None
