@@ -438,6 +438,16 @@ def schedule_card(ctx, run, uid):
     return card
 
 
+def _fit_card(card, limit):
+    """Drop a card's last days until it fits in `limit` characters, and say how many were left out."""
+    dropped = 0
+    while len(card) > limit - 60 and len(card.fields) > 1:
+        card.remove_field(len(card.fields) - 1)
+        dropped += 1
+    if dropped:
+        card.set_footer(text=f"+{dropped} more days: open /availability to see them all.")
+
+
 async def myschedule(ctx, interaction, run_id=None):
     """Every open or closed event (several can run at once), else the newest run; one card each. With `run_id`
     (an announcement's My schedule button) only that event."""
@@ -451,6 +461,8 @@ async def myschedule(ctx, interaction, run_id=None):
     cards, total = [], 0
     for run in runs:
         card = schedule_card(ctx, run, uid)
+        if not cards:
+            _fit_card(card, 5800)                           # the first card always shows, trimmed if it must be
         if len(cards) == 10 or total + len(card) > 5800:    # Discord: 10 cards and 6000 characters per message
             break
         cards.append(card)

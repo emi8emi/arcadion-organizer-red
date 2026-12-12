@@ -589,3 +589,20 @@ def test_a_long_export_reply_goes_on_in_follow_ups(ctx, make_run, monkeypatch):
     assert it.response.sent and it.followup.sent
     assert all(len(m["content"]) <= 2000 for m in it.response.sent + it.followup.sent)
     assert "Player 39" in it.followup.sent[-1]["content"]
+
+
+def test_a_schedule_too_long_for_one_message_is_trimmed_not_dropped(ctx, make_run, monkeypatch):
+    run = make_run()
+    add_player(ctx, run, 5, ["melee"], 0, [SLOT])
+
+    def huge(ctx_, run_, uid):
+        card = discord.Embed(title=run_["name"])
+        for i in range(25):
+            card.add_field(name=f"Day {i}", value="x" * 1000, inline=False)
+        return card
+    monkeypatch.setattr(handlers, "schedule_card", huge)
+    it = player(5)
+    run_async(handlers.myschedule(ctx, it))
+    cards = it.response.sent[0]["embeds"]
+    assert len(cards) == 1 and 0 < len(cards[0].fields) < 25 and len(cards[0]) <= 6000
+    assert "more days" in (cards[0].footer.text or "")
