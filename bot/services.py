@@ -57,6 +57,20 @@ class Ctx:
     role_members: Optional[Callable] = None       # (guild_id, role_id) -> ids of the role's members, or None when unknown
     emojis: dict = field(default_factory=dict)    # the bot application's emojis by name (<:MT:id>), set by the bot
     lyrics: object = None                         # bot.lyrics.Lyrics (luneby) for announcement flavor, or None
+    in_guild: Optional[Callable] = None           # (guild_id) -> is the bot in that server; None: assume it is
+    not_joined: set = field(default_factory=set)  # servers already logged as not joined
+
+
+def joined(ctx, guild_id):
+    """Is the bot in this server? False for events of a server it left (or one copied in with test data): their
+    Discord work is skipped (nothing tried, nothing queued for retry), said once in the log. Without a server list
+    (tests, the bot still starting) every server counts as joined."""
+    if ctx.in_guild is None or guild_id is None or ctx.in_guild(str(guild_id)):
+        return True
+    if str(guild_id) not in ctx.not_joined:
+        ctx.not_joined.add(str(guild_id))
+        log.info("Not in server %s: skipping its Discord updates (its events stay in the database).", guild_id)
+    return False
 
 
 def day_label(day):
@@ -176,6 +190,16 @@ def clip_message(text, limit=1990):
     return cut[:cut.rfind("\n")] if "\n" in cut else cut
 
 
+def notice_above(notice, body, limit=2000):
+    """A notice over a message body (the signup menu text): the body is kept whole, the notice shortened to fit."""
+    room = limit - len(body) - 2
+    if room < 40:
+        return clip_message(body, limit)
+    if len(notice) > room:
+        notice = notice[:room - 1].rstrip() + "…"
+    return f"{notice}\n\n{body}"
+
+
 def validate_limits(per_day, per_run, drop, n_checkpoints):
     """Error text for out-of-range limits, or None. None values are 'not changing' and pass."""
     if per_day is not None and not 1 <= per_day <= MAX_PER_DAY:
@@ -261,7 +285,7 @@ def limits_text(lim):
 
 def profile_text(ctx, run, discord_id):
     """Roles, prog and limits for one player, as short lines."""
-    player = ctx.db.get_player(discord_id)
+    player = ctx.db.get_player(discord_id, run["fight_id"])
     cps = ctx.db.checkpoints(run["fight_id"])
     roles = split_roles(player["roles"]) if player else []
     prog = player["prog_index"] if player else None

@@ -60,14 +60,19 @@ class EventDraft:
                 spec[key] = getattr(self, key)
         if self.slot_minutes:
             spec["slot_minutes"] = int(self.slot_minutes) if self.slot_minutes.isdigit() else self.slot_minutes
+        bare = self.mode == "availability"           # no cutoff, whatever was typed while it was a raid event
         cutoff = {}
-        if self.cutoff_time:
+        if self.cutoff_time and not bare:
             cutoff["time"] = self.cutoff_time
-        if self.days_before != "":
+        if self.days_before != "" and not bare:
             cutoff["days_before"] = int(self.days_before) if self.days_before.isdigit() else self.days_before
         if cutoff:
             spec["cutoff"] = cutoff
-        spec["days"] = [dict(self.overrides[d], date=d) if self.overrides.get(d) else d for d in self.days]
+        days = []
+        for d in self.days:
+            over = {k: v for k, v in (self.overrides.get(d) or {}).items() if not (bare and k == "cutoff_at")}
+            days.append(dict(over, date=d) if over else d)
+        spec["days"] = days
         announce = {k: v for k, v in (("channel_id", self.channel_id), ("ping_role_id", self.role_id),
                                       ("message", self.message), ("open_at", self.open_at)) if v}
         if announce:
@@ -108,16 +113,17 @@ class EventFormView(discord.ui.View):
         self.day_edit.callback = self.day_picked
         self.add_item(self.days_select)
         self.add_item(self.day_edit)
-        for label, modal in (("Basics", BasicsModal), ("Times", TimesModal), ("Cutoff", CutoffModal),
-                             ("Announce", AnnounceModal)):
-            self.add_item(FormButton(label, modal, row=2))
+        self.form_buttons = [FormButton(label, modal, row=2) for label, modal in (
+            ("Basics", BasicsModal), ("Times", TimesModal), ("Cutoff", CutoffModal), ("Announce", AnnounceModal))]
+        for button in self.form_buttons:
+            self.add_item(button)
         self.create_button = discord.ui.Button(label="Create event", style=discord.ButtonStyle.success, row=3,
                                                disabled=True)
         self.create_button.callback = self.create
-        cancel = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary, row=3)
-        cancel.callback = self.cancel
+        self.cancel_button = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary, row=3)
+        self.cancel_button.callback = self.cancel
         self.add_item(self.create_button)
-        self.add_item(cancel)
+        self.add_item(self.cancel_button)
         self.plan, self.errors = None, []
         self.sync()
 
@@ -126,6 +132,13 @@ class EventFormView(discord.ui.View):
 
     def sync(self):
         d = self.draft
+        cutoff = self.form_buttons[2]
+        if d.mode == "availability" and cutoff in self.children:    # no cutoff: each slot stays open until it starts
+            self.remove_item(cutoff)
+        elif d.mode != "availability" and cutoff not in self.children:
+            self.clear_items()
+            for item in (self.days_select, self.day_edit, *self.form_buttons, self.create_button, self.cancel_button):
+                self.add_item(item)
         in_range = d.range_days()
         if in_range:
             self.days_select.disabled = False
@@ -303,8 +316,10 @@ class DayModal(discord.ui.Modal):
             "first_start": _input("First slot starts at", cur.get("first_start", ""), d.first_start or g.day_start, max_length=5),
             "last_start": _input("Last slot starts at or before", cur.get("last_start", ""), d.last_start or g.last_start, max_length=5),
             "slot_minutes": _input("Slot length in minutes", str(cur.get("slot_minutes", "")), d.slot_minutes or str(g.slot_minutes), max_length=3),
-            "cutoff_at": _input("Signups close at", cur.get("cutoff_at", ""), "2026-11-03 18:00", max_length=16),
         }
+        if d.mode != "availability":                  # availability events have no cutoff
+            self.items["cutoff_at"] = _input("Signups close at", cur.get("cutoff_at", ""), "2026-11-03 18:00",
+                                             max_length=16)
         labels = {"first_start": "First start", "last_start": "Last start", "slot_minutes": "Slot length",
                   "cutoff_at": "Cutoff (date and time)"}
         for key, item in self.items.items():
@@ -329,15 +344,18 @@ class AnnounceModal(discord.ui.Modal):
         super().__init__(title="Announcement and opening")
         self.owner = view
         d = view.draft
-        self.channel = discord.ui.ChannelSelect(channel_types=[discord.ChannelType.text], min_values=0, max_values=1,
-                                                required=False)
-        self.role = discord.ui.RoleSelect(min_values=0, max_values=1, required=False)
+        self.channel = discord.ui.ChannelSelect(          # starts on the current choice: emptying it removes it
+            channel_types=[discord.ChannelType.text], min_values=0, max_values=1, required=False,
+            default_values=[discord.Object(id=int(d.channel_id), type=discord.abc.GuildChannel)] if d.channel_id else [])
+        self.role = discord.ui.RoleSelect(min_values=0, max_values=1, required=False,
+                                          default_values=[discord.Object(id=int(d.role_id), type=discord.Role)]
+                                          if d.role_id else [])
         self.message = _input("Message", d.message, "Anything players should know", max_length=events.MAX_MESSAGE,
                               paragraph=True)
         self.open_at = _input("Open signups at", d.open_at, "2026-11-01 12:00", max_length=16)
         self.add_item(discord.ui.Label(text="Channel to announce in", component=self.channel,
-                                       description="Leave empty for no announcement. Pick again to change it."))
-        self.add_item(discord.ui.Label(text="Role to ping", component=self.role))
+                                       description="Leave empty for no announcement."))
+        self.add_item(discord.ui.Label(text="Role to ping", component=self.role, description="Leave empty for no ping."))
         self.add_item(discord.ui.Label(text="Message", component=self.message))
         self.add_item(discord.ui.Label(text="Open signups at", component=self.open_at,
                                        description=f"Date and time in {d.cutoff_timezone or view.ctx.cfg['timezone']}. "
@@ -345,10 +363,8 @@ class AnnounceModal(discord.ui.Modal):
 
     async def on_submit(self, interaction):
         d = self.owner.draft
-        if self.channel.values:
-            d.channel_id = str(self.channel.values[0].id)
-        if self.role.values:
-            d.role_id = str(self.role.values[0].id)
+        d.channel_id = str(self.channel.values[0].id) if self.channel.values else None
+        d.role_id = str(self.role.values[0].id) if self.role.values else None
         d.message, d.open_at = self.message.value.strip(), self.open_at.value.strip()
         self.owner.notice = ""
         await self.owner.redraw(interaction)

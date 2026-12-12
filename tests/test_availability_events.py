@@ -1,6 +1,8 @@
 """Availability-only events (when2meet style): the spec, the form, the player view, the heatmap and the guards."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 import discord
 
 from bot import event_form, events, handlers, heatmap
@@ -120,9 +122,11 @@ def test_status_counts_people_per_slot_and_groups(ctx):
         ctx.db.upsert_player(uid, f"P{uid}", now=NOW)
         ctx.db.set_day_availability(run["id"], uid, "2026-11-02", [SLOT, "2026-11-02T18:30"] if uid < 3 else [SLOT])
     it = organizer()
-    run_async(handlers.run_status(ctx, it))
-    assert "3 people have ticked slots" in it.text and "groups of 3" in it.text
-    assert "17:00       3  ✓ 1" in it.text and "18:30       2  --" in it.text
+    run_async(handlers.run_status(ctx, it))                         # the grid card
+    card = it.response.sent[0]["embed"]
+    assert "3 people" in card.description and "groups of 3" in card.description
+    lines = card.fields[0].value.split("\n")
+    assert "`17:00` 🟩 3" in lines and "`18:30` 🟨 2" in lines
     one = organizer()
     run_async(handlers.run_status(ctx, one, None, "2026-11-02"))
     assert "17:00: P1, P2, P3" in one.text and "18:30: P1, P2" in one.text
@@ -135,7 +139,7 @@ def test_status_after_the_cutoff_still_works(ctx, clock):
     clock["now"] = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
     it = organizer()
     run_async(handlers.run_status(ctx, it))
-    assert "1 people have ticked slots" in it.text
+    assert "1 people" in it.response.sent[0]["embed"].description
 
 
 def test_roles_only_commands_refuse_an_availability_event(ctx):
@@ -183,3 +187,140 @@ def test_a_menu_follows_days_removed_while_it_is_open(ctx):
     assert run_async(view.interaction_check(player(1))) is True
     assert view.days == [second] and view.day == second
     view.sync()                                                                   # no KeyError for the removed day
+
+
+def test_ticks_past_the_menu_survive_a_click(ctx, make_run):
+    """An older event with more than 25 slots a day: the menu shows 25, and a click keeps the ticks it can't show."""
+    from bot.views import AvailabilityView
+    run = make_run()
+    day = "2026-11-02"
+    with ctx.db.conn:                                                   # 20 more short slots that day
+        for i in range(20):
+            ctx.db.conn.execute("INSERT INTO slots (run_id, slot_key, start_utc, minutes) VALUES (?, ?, ?, 30)",
+                                (run["id"], f"{day}T07:{i:02d}", f"{day}T11:{i:02d}:00+00:00"))
+    keys = [s["slot_key"] for s in ctx.db.run_slots(run["id"]) if s["slot_key"][:10] == day]
+    assert len(keys) > 25
+    add_player(ctx, run, 1, ["melee"], 0, [keys[0], keys[-1]])
+    view = AvailabilityView(ctx, run, 1, "P1")
+    view.day = day
+    view.sync()
+    view.slot_select._values = [keys[1]]
+    view.slot_select._selected_values = [keys[1]]
+    run_async(view.slot_select.callback(player(1)))
+    assert sorted(ctx.db.ticked_keys(run["id"], 1)) == sorted([keys[1], keys[-1]])
+
+
+@pytest.mark.parametrize("availability_only", [True, False])
+def test_the_header_says_a_closed_day_is_closed(ctx, make_run, clock, availability_only):
+    from bot.views import AvailabilityView
+    run = make(ctx) if availability_only else make_run(per_day=True)
+    clock["now"] = (datetime(2026, 11, 3, 5, 0, tzinfo=timezone.utc) if availability_only    # past 11-02's last slot
+                    else datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc))                 # past its cutoff
+    view = AvailabilityView(ctx, ctx.db.run(run["id"]), 1, "P1")
+    view.day = "2026-11-02"
+    head = view.render().split("\n")[1 if not availability_only and "⚠" in view.render().split("\n")[0] else 0]
+    assert "Editing **Mon 02 Nov** (closed)" in head
+
+
+# ---------------------------------------------------------------- bare bones: no cutoffs, no snapshots
+
+def test_an_availability_day_is_open_until_its_last_slot(ctx):
+    plan, errors = resolve(ctx, spec(first_start="17:00", last_start="20:00", slot_minutes=90))
+    assert errors == [] and plan.cutoffs["2026-11-02"] == plan.days[0].slots[-1].start_utc
+
+
+def test_availability_events_refuse_a_cutoff(ctx):
+    _, errors = resolve(ctx, spec(cutoff={"time": "20:00", "days_before": 1}))
+    assert any("no cutoff" in e for e in errors)
+    _, errors = resolve(ctx, spec(days=[{"date": "2026-11-02", "cutoff_at": "2026-11-01 18:00"}]))
+    assert any("no cutoff" in e for e in errors)
+
+
+def test_a_stored_availability_spec_with_a_cutoff_still_resolves(ctx):
+    plan, errors = events.resolve(spec(cutoff={"time": "20:00", "days_before": 1}), ctx.cfg, ctx.grid, ctx.db,
+                                  NOW, stored=True)
+    assert errors == [] and plan.cutoffs["2026-11-02"] == plan.days[0].slots[-1].start_utc
+
+
+def test_no_snapshot_is_taken_for_an_availability_day(ctx, clock):
+    from bot import run_edit
+    from bot.snapshots import take_due_snapshots
+    run = make(ctx)
+    clock["now"] = datetime(2026, 11, 4, tzinfo=UTC)                # every slot is over
+    assert take_due_snapshots(ctx.db, clock["now"], ctx.cfg) == []
+    run_edit.close_event(ctx, ctx.db.run(run["id"]))
+    assert all(r["snapshot_utc"] is None for r in ctx.db.run_days(run["id"]))
+
+
+def test_a_player_can_still_tick_after_the_old_evening_before_cutoff(ctx, clock):
+    from bot.services import open_days
+    run = make(ctx)
+    clock["now"] = datetime(2026, 11, 2, 12, tzinfo=UTC)            # past 23:59 the evening before, before the slots
+    assert [d["day"] for d in open_days(ctx, ctx.db.run(run["id"]))] == ["2026-11-02", "2026-11-03"]
+
+
+def test_migration_opens_older_availability_days_until_their_last_slot(unmigrated_url, tmp_path):
+    import shutil
+    import psycopg
+    from conftest import dashboard_migrate as mig
+    folder = tmp_path / "upto_0033"
+    folder.mkdir()
+    for f in mig.MIGRATIONS_DIR.glob("[0-9]*.sql"):
+        if int(f.name[:4]) <= 33:
+            shutil.copy(f, folder)
+    with psycopg.connect(unmigrated_url, autocommit=True) as conn:
+        mig.apply_migrations(conn, folder)
+        conn.execute("INSERT INTO fights (id, name, short_name) VALUES (1, 'F', 'F')")
+        for rid, mode in ((1, "availability"), (2, "roles")):
+            conn.execute("INSERT INTO runs (id, guild_id, name, fight_id, start_date, end_date, signup_deadline_utc, "
+                         "status, created_by, created_utc, mode) VALUES (%s, '100', %s, 1, '2026-11-02', '2026-11-02', "
+                         "'x', 'open', '1', 'x', %s)", (rid, f"r{rid}", mode))
+            conn.execute("INSERT INTO run_days (run_id, day, cutoff_utc, planned_cutoff_utc) "
+                         "VALUES (%s, '2026-11-02', '2026-11-02T04:59:00+00:00', '2026-11-02T04:59:00+00:00')", (rid,))
+            for key, start in (("2026-11-02T17:00", "2026-11-02T22:00:00+00:00"),
+                               ("2026-11-02T20:00", "2026-11-03T01:00:00+00:00")):
+                conn.execute("INSERT INTO slots (run_id, slot_key, start_utc, minutes) VALUES (%s, %s, %s, 90)",
+                             (rid, key, start))
+        mig.apply_migrations(conn)
+        rows = conn.execute("SELECT run_id, cutoff_utc, planned_cutoff_utc FROM run_days ORDER BY run_id").fetchall()
+        assert rows == [(1, "2026-11-03T01:00:00+00:00", "2026-11-03T01:00:00+00:00"),
+                        (2, "2026-11-02T04:59:00+00:00", "2026-11-02T04:59:00+00:00")]
+
+
+# ---------------------------------------------------------------- menu, form and panel without cutoffs
+
+def test_started_slots_leave_the_menu_but_keep_their_ticks(ctx, clock):
+    run = make(ctx, first_start="17:00", last_start="20:00", slot_minutes=90)
+    ctx.db.upsert_player(5, "P5", now=NOW)
+    ctx.db.set_day_availability(run["id"], 5, "2026-11-02", ["2026-11-02T17:00", "2026-11-02T20:00"])
+    clock["now"] = datetime(2026, 11, 2, 23, tzinfo=UTC)          # 18:00 in New York: 17:00 has started
+    view = AvailabilityView(ctx, ctx.db.run(run["id"]), 5, "P5")
+    view.day = "2026-11-02"
+    view.sync()
+    assert [o.value for o in view.slot_select.options] == ["2026-11-02T18:30", "2026-11-02T20:00"]
+    view.slot_select._values = ["2026-11-02T18:30"]
+    view.slot_select._selected_values = ["2026-11-02T18:30"]
+    run_async(view.slot_select.callback(player(5)))
+    assert sorted(ctx.db.ticked_keys(run["id"], 5)) == ["2026-11-02T17:00", "2026-11-02T18:30"]
+
+
+def test_the_form_has_no_cutoff_step_for_availability(ctx):
+    view = event_form.EventFormView(ctx, 1)
+    labels = lambda: [getattr(c, "label", None) for c in view.children]       # noqa: E731
+    assert "Cutoff" in labels()
+    view.draft.mode = "availability"
+    view.draft.cutoff_time = "20:00"                                          # typed while it was a raid event
+    view.draft.overrides = {"2026-11-02": {"cutoff_at": "2026-11-01 18:00"}}
+    view.sync()
+    assert "Cutoff" not in labels()
+    spec = view.draft.to_spec()
+    assert "cutoff" not in spec and all(not isinstance(d, dict) or "cutoff_at" not in d for d in spec["days"])
+    assert "cutoff_at" not in event_form.DayModal(view, "2026-11-02").items
+
+
+def test_the_panel_of_an_availability_event_has_no_day_buttons(ctx):
+    from bot import run_edit
+    run = make(ctx)
+    labels = [getattr(c, "label", None) for c in run_edit.RunEditView(ctx, run["id"], 1).children]
+    assert not {"Close this day now", "Reopen this day", "Change cutoff"} & set(labels)
+    assert {"Edit details", "Change days", "Cancel event"} <= set(labels)

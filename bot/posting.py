@@ -2,6 +2,7 @@
 
 `ctx.get_channel` is an async callable (channel id -> channel or thread) that the bot sets. Tests pass fakes.
 """
+import asyncio
 import logging
 
 import discord
@@ -9,7 +10,7 @@ import discord
 from .config import ROLES, role_label
 from .db import parse_iso
 from . import retries
-from .services import checkpoint_label, day_label, find_channel, server_setting
+from .services import joined, checkpoint_label, day_label, find_channel, server_setting
 from .votes import cleanup_days, expected_end, party_end, slot_end, window_closes
 from .views import RatePromptView
 from .party_views import PartyActionsView
@@ -69,12 +70,23 @@ async def party_thread(ctx, run, slot, party, channel):
     return thread
 
 
+_posting = {}                                             # (run id, day) -> lock: one posting of a day at a time
+
+
 async def post_day_parties(ctx, run, day, channel, skip_ended=False):
     """Create one thread per approved party of the day and post its message there, then ask its members to confirm.
     Returns (parties posted, errors).
 
     Safe to run again after a failure: a party that has a thread reuses it and a party that was announced is skipped.
+    Two postings of the same day (approve pressed twice, or approve while a retry posts it) take turns, so the second
+    finds the parties posted instead of making a second thread for each.
     """
+    lock = _posting.setdefault((run["id"], day), asyncio.Lock())
+    async with lock:
+        return await _post_day_parties(ctx, run, day, channel, skip_ended)
+
+
+async def _post_day_parties(ctx, run, day, channel, skip_ended):
     checkpoints = ctx.db.checkpoints(run["fight_id"])
     posted, errors, refused = 0, [], False
     for slot, parties in ctx.db.approved_slots(run["id"], day):
@@ -174,6 +186,8 @@ async def post_rating_prompts(ctx):
         return 0
     groups, days_of = {}, {}                               # thread id -> parties posted there; guild -> days
     for p in ctx.db.parties_awaiting_rating():
+        if not joined(ctx, p["guild_id"]):
+            continue
         if p["guild_id"] not in days_of:
             days_of[p["guild_id"]] = cleanup_days(ctx.db, ctx.cfg, p["guild_id"])
         if party_end(p) > now:                             # its automatic end ("We started" moves it)

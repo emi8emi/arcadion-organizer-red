@@ -15,6 +15,7 @@ from .posting import post_rating_prompts
 from .openings import open_scheduled
 from .run_edit import close_finished, send_cancel_notices
 from .announce_card import AnnounceButton, refresh_due_cards
+from .grid_card import refresh_live_grids
 from .reminders import send_due_reminders, watch_fflogs
 from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs, watch_prog_points
 from .snapshots import take_due_snapshots
@@ -60,6 +61,7 @@ class RaidBot(discord.Client):
         super().__init__(intents=intents)
         self.ctx, self.guild_id = ctx, guild_id
         ctx.get_channel = self._get_channel
+        ctx.in_guild = self._in_guild
         ctx.send_dm = self._send_dm
         ctx.role_members = self._role_members if intents.members else None
         self.tree = app_commands.CommandTree(self)
@@ -136,6 +138,10 @@ class RaidBot(discord.Client):
         user = self.get_user(int(user_id)) or await self.fetch_user(int(user_id))
         await user.send(text, **({"view": view} if view is not None else {}))
 
+    def _in_guild(self, guild_id):
+        """Is the bot in this server? Until it has its server list (still starting), assume it is."""
+        return not self.is_ready() or self.get_guild(int(guild_id)) is not None
+
     async def _get_channel(self, channel_id):
         return self.get_channel(channel_id) or await self.fetch_channel(channel_id)
 
@@ -181,6 +187,10 @@ class RaidBot(discord.Client):
         except Exception:
             log.exception("updating announcements failed")
         try:
+            await refresh_live_grids(self.ctx)                                   # availability events' live grid cards
+        except Exception:
+            log.exception("updating live grids failed")
+        try:
             await open_scheduled(self.ctx)                                       # events whose open_at has passed
         except Exception:
             log.exception("scheduled opening failed")
@@ -188,12 +198,13 @@ class RaidBot(discord.Client):
             await watch_fflogs(self.ctx, self._get_channel)                      # tell organizers if FFLogs is down
         except Exception:
             log.exception("FFLogs watch failed")
-        try:
-            queue_refreshes(self.ctx)                                            # scheduled refresh (off unless prog_refresh_days > 0)
-            watch_prog_points(self.ctx)                                          # prog points edited: recheck signed-up players
-            purge_cache(self.ctx)                                                # characters unlinked for 30 days
-        except Exception:
-            log.exception("prog map upkeep failed")
+        for step in (queue_refreshes,                                            # scheduled refresh (off unless prog_refresh_days > 0)
+                     watch_prog_points,                                          # prog points edited: recheck signed-up players
+                     purge_cache):                                               # characters unlinked for 30 days
+            try:
+                step(self.ctx)
+            except Exception:
+                log.exception("prog map upkeep (%s) failed", step.__name__)
         try:
             await send_due_reminders(self.ctx, self._get_channel)
         except Exception:

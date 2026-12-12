@@ -13,7 +13,7 @@ import discord
 from . import event_form, events, handlers, openings, retries
 from .db import DuplicateRun, parse_iso
 from .grid import parse_local_datetime
-from .services import cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, day_label, day_state, tz_label, user_tz, valid_timezone
+from .services import joined, cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, day_label, day_state, tz_label, user_tz, valid_timezone
 from .snapshots import ensure_snapshot
 from .views import RunPickerView
 
@@ -33,14 +33,16 @@ def close_event(ctx, run, actor_id=None, action="close"):
     if run["status"] != "open":
         return f"**{run['name']}** is not open."
     now = ctx.now()
-    for row in ctx.db.run_days(run["id"]):
-        if now < cutoff_of(row):
-            ctx.db.set_cutoff(run["id"], row["day"], now)
-            ctx.db.take_snapshot(run["id"], row["day"], ctx.cfg, now)
-        else:
-            ensure_snapshot(ctx, run, row["day"])     # closed earlier but the loop has not got to it
-    ctx.db.set_run_status(run["id"], "closed")
-    ctx.db.log_run(run["id"], actor_id, action, now)
+    with ctx.db.conn:                                 # all of it or nothing: a crash never leaves it half closed
+        for row in ctx.db.run_days(run["id"]):
+            if now < cutoff_of(row):
+                ctx.db.set_cutoff(run["id"], row["day"], now)
+                if run["mode"] != "availability":     # availability ticks are always read live
+                    ctx.db.take_snapshot(run["id"], row["day"], ctx.cfg, now)
+            else:
+                ensure_snapshot(ctx, run, row["day"])     # closed earlier but the loop has not got to it
+        ctx.db.set_run_status(run["id"], "closed")
+        ctx.db.log_run(run["id"], actor_id, action, now)
     n = len({r["discord_id"] for r in ctx.db.tick_rows(run["id"])})
     return (f"**{run['name']}** is closed for every day, with {n} players signed up. "
             "Check /run status, then /draft export for each day." if run["mode"] == "roles" else
@@ -56,7 +58,11 @@ async def close_finished(ctx):
     for run_id, end in sorted(ctx.db.open_run_slot_ends().items()):
         if now >= end:
             run = ctx.db.run(run_id)
-            close_event(ctx, run, None, "auto_close")
+            try:
+                close_event(ctx, run, None, "auto_close")
+            except Exception:                      # one broken event must not hold back the others every minute
+                logging.getLogger("raidbot").exception("auto-closing event %s failed", run_id)
+                continue
             closed.append(run_id)
             if now - end <= timedelta(days=1):
                 await tell_organizers(ctx, run["guild_id"], f"**{run['name']}** closed by itself; its last slot ended.",
@@ -67,6 +73,8 @@ async def close_finished(ctx):
 async def tell_organizers(ctx, guild_id, text, *, key):
     """Post `text` in the server's reminder channel. A missing permission is retried; no channel set (or one that
     is gone) means there is nobody to tell."""
+    if not joined(ctx, guild_id):
+        return False
     channel_id = server_setting(ctx, guild_id, "reminder_channel_id")
     channel = await find_channel(ctx, channel_id, warn=False)
     if channel is None:
@@ -118,8 +126,9 @@ def _restore_cutoffs(ctx, run, days, now):
     done = []
     for row in days:
         if _reopenable(ctx, row, now):
-            ctx.db.set_cutoff(run["id"], row["day"], parse_iso(row["planned_cutoff_utc"]), reset_export=True)
-            ctx.db.clear_snapshot(run["id"], row["day"])
+            with ctx.db.conn:                         # never a reopened day that keeps its old snapshot
+                ctx.db.set_cutoff(run["id"], row["day"], parse_iso(row["planned_cutoff_utc"]), reset_export=True)
+                ctx.db.clear_snapshot(run["id"], row["day"])
             done.append(row["day"])
     return done
 
@@ -211,6 +220,8 @@ async def send_cancel_notices(ctx):
     from .parties import thread_of
     now, sent = ctx.now(), 0
     for run in ctx.db.cancel_notices_due(now):
+        if not joined(ctx, run["guild_id"]):        # still due once the bot is back in that server
+            continue
         days = {r["day"] for r in ctx.db.run_days(run["id"]) if r["cancelled_utc"]}
         for party in ctx.db.parties(run["id"]):
             if party["status"] == "confirmed" and party["slot_key"][:10] in days:
@@ -255,6 +266,9 @@ def move_cutoff(ctx, run, row, new_cutoff, timezone=None, default_tz=None, actor
     is refused, never replaced."""
     if event_phase(ctx, run) in ("finished", "cancelled"):
         return "This event is over; its cutoffs can't change."
+    if ctx.db.approved_slots(run["id"], row["day"]):
+        return (f"{day_label(row['day'])} already has approved parties, so its signups can't reopen. "
+                "Change a party with Edit composition under its message instead.")
     typed = (timezone or "").strip()
     if typed and not valid_timezone(typed):
         return f"'{typed}' is not a timezone name like Europe/London. Nothing was changed."
@@ -272,12 +286,14 @@ def move_cutoff(ctx, run, row, new_cutoff, timezone=None, default_tz=None, actor
                 f"({discord.utils.format_dt(first, 'F')}).")
     if cutoff <= ctx.now():
         return "That time has already passed. To close a day now use Close this day."
-    if run["status"] == "closed":
-        ctx.db.set_run_status(run["id"], "open")
     was_exported = bool(row["exported_utc"])
-    ctx.db.set_cutoff(run["id"], row["day"], cutoff, reset_export=True, planned=True)
-    ctx.db.clear_snapshot(run["id"], row["day"])         # the day reopens; a new snapshot is taken at the new cutoff
-    ctx.db.log_run(run["id"], actor_id, "change_cutoff", ctx.now(), detail={"day": row["day"], "cutoff": cutoff.isoformat()})
+    with ctx.db.conn:                                    # all of it or nothing
+        if run["status"] == "closed":
+            ctx.db.set_run_status(run["id"], "open")
+        ctx.db.set_cutoff(run["id"], row["day"], cutoff, reset_export=True, planned=True)
+        ctx.db.clear_snapshot(run["id"], row["day"])     # the day reopens; a new snapshot is taken at the new cutoff
+        ctx.db.log_run(run["id"], actor_id, "change_cutoff", ctx.now(),
+                       detail={"day": row["day"], "cutoff": cutoff.isoformat()})
     note = (" It had been exported, so export again after the new cutoff; the stored draft for that day stays "
             "until you import a new one." if was_exported else "")
     if row["snapshot_utc"]:
@@ -432,9 +448,12 @@ class RunEditView(discord.ui.View):
         self.days_button.callback = self.change_days_modal
         self.cancel_button = discord.ui.Button(label="Cancel event", style=discord.ButtonStyle.danger, row=3)
         self.cancel_button.callback = self.ask_cancel
-        for item in (self.day_select, self.toggle, self.close_day_button, self.reopen_day_button, self.cutoff_button,
-                     self.days_button,
-                     self.details_button, self.cancel_button):
+        self.grid_button = discord.ui.Button(label="Live grid", style=discord.ButtonStyle.secondary, row=3)
+        self.grid_button.callback = self.live_grid
+        bare = self.run["mode"] == "availability"      # no cutoffs: nothing to close, reopen or move per day
+        for item in (self.day_select, self.toggle, *(() if bare else (self.close_day_button, self.reopen_day_button,
+                                                                      self.cutoff_button)),
+                     self.days_button, self.details_button, self.cancel_button, *((self.grid_button,) if bare else ())):
             self.add_item(item)
         self.sync()
 
@@ -466,6 +485,7 @@ class RunEditView(discord.ui.View):
         self.cancel_button.disabled = phase not in ("open", "closed")
         self.close_day_button.disabled = not (status == "open" and day_state(ctx, run, self.row()) == "open")
         self.reopen_day_button.disabled = not can_reopen_day(ctx, run, self.row())
+        self.grid_button.label = "Stop live grid" if run["grid_message_id"] else "Live grid"
 
     def text(self):
         return render(self.ctx, self.run, self.day, self.notice)
@@ -533,6 +553,16 @@ class RunEditView(discord.ui.View):
     async def change_days_modal(self, interaction):
         await interaction.response.send_modal(DaysModal(self))
 
+    async def live_grid(self, interaction):
+        """Availability events: post a live grid card in a channel, or stop the one that is posted."""
+        from . import grid_card
+        run = self.run
+        if run["grid_message_id"]:
+            text = await grid_card.stop_live(self.ctx, run)
+            return await self.redraw(interaction, text)
+        await interaction.response.send_message("Where should the live grid go? It updates itself as people sign up.",
+                                                view=GridChannelView(self), ephemeral=True)
+
     async def ask_cancel(self, interaction):
         run, uid = self.run, interaction.user.id
         await self.confirm(interaction, f"Cancel **{run['name']}**? Days already played stay as they are; every day "
@@ -548,6 +578,24 @@ def _day_state_plain(ctx, run, row, tz_name):
     local = cut.astimezone(ZoneInfo(tz_name)).strftime("%a %d %b %H:%M ") + tz_label(tz_name, cut)
     return {"open": f"open, closes {local}", "draft": f"not open yet, closes {local}",
             "closed": f"closed {local}", "exported": f"exported"}[state][:100]
+
+
+class GridChannelView(discord.ui.View):
+    """Pick the channel for an availability event's live grid card."""
+
+    def __init__(self, panel):
+        super().__init__(timeout=600)
+        self.panel = panel
+        self.channel = discord.ui.ChannelSelect(placeholder="Channel for the live grid", min_values=1, max_values=1,
+                                                channel_types=[discord.ChannelType.text])
+        self.channel.callback = self.picked
+        self.add_item(self.channel)
+
+    async def picked(self, interaction):
+        from . import grid_card
+        run = self.panel.run
+        text = await grid_card.post_live(self.panel.ctx, run, self.channel.values[0].id)
+        await interaction.response.edit_message(content=text, view=None)
 
 
 class CutoffModal(discord.ui.Modal):

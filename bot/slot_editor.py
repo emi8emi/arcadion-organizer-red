@@ -78,13 +78,13 @@ class SlotEditView(discord.ui.View):
     def player(self, did):
         """The players row (cached for this click; players() fills the cache for many at once)."""
         if did not in self._players:
-            self._players[did] = self.ctx.db.get_player(did)
+            self._players[did] = self.ctx.db.get_player(did, self.fight_id())
         return self._players[did]
 
     def players(self, ids):
         missing = [d for d in ids if d not in self._players]
         if missing:
-            found = self.ctx.db.players_by_ids(missing)
+            found = self.ctx.db.players_by_ids(missing, self.fight_id())
             self._players.update({d: found.get(d) for d in missing})
         return {d: self._players[d] for d in ids}
 
@@ -118,7 +118,11 @@ class SlotEditView(discord.ui.View):
         return [d for d in db.standby_pool(self.slot_id) if d not in taken]
 
     def run_id(self):
-        return self.ctx.db.conn.execute("SELECT run_id FROM slots WHERE id = ?", (self.slot_id,)).fetchone()[0]
+        return self.ctx.db.slot(self.slot_id)["run_id"]
+
+    def fight_id(self):
+        """The event's fight: prog is per fight."""
+        return self.ctx.db.run(self.run_id())["fight_id"]
 
     def facts(self, ids):
         """{discord_id: (prog idx or None, roles, FFLogs mark text)} for the text and pickers; two queries for
@@ -181,8 +185,8 @@ class SlotEditView(discord.ui.View):
         cands = self.candidates()
         progs = {d: g for d, g, _ in cands}
         busy = {d: len(rows) for d, rows in db.player_parties_many(run["id"], list(progs)).items()}
-        helpers = set(db.helper_ids(run["fight_id"]))
-        needs = {d: n for d, n in db.support_needs(run["fight_id"]).items() if n["required"]}
+        helpers = set(db.helper_ids(run["fight_id"], run["guild_id"]))
+        needs = {d: n for d, n in db.support_needs(run["fight_id"], run["guild_id"]).items() if n["required"]}
         targets_of = {pid: ((db.party(pid) or {})["target_idx"] or 0) for pid in targets}
         flagged = {}                                        # (party, role) -> {id: warnings}, checked once
 
@@ -263,8 +267,7 @@ class SlotEditView(discord.ui.View):
         ids = self.standby()
         if self.f_scope == "run":
             taken = {did for st in party_edit.load(self.ctx, self.slot_id).values() for did in st["members"]}
-            ids = sorted({r[0] for r in db.conn.execute("SELECT discord_id FROM availability WHERE run_id = ?",
-                                                        (self.run_id(),))} - taken)
+            ids = sorted(db.signup_ids(self.run_id()) - taken)
         out = []
         self.players(ids)
         for d in ids:
@@ -406,14 +409,14 @@ class SlotEditView(discord.ui.View):
         """The whole editor text (render_parts splits it for Discord)."""
         ctx, db = self.ctx, self.ctx.db
         plan = self.preview()
-        slot = db.conn.execute("SELECT * FROM slots WHERE id = ?", (self.slot_id,)).fetchone()
+        slot = db.slot(self.slot_id)
         run = db.run(slot["run_id"])
         cps = db.checkpoints(run["fight_id"])
         prog_of = lambda g: checkpoint_name(cps, g) if g is not None else "no prog"               # noqa: E731
         lines = [f"**Edit slot** · {day_label(slot['slot_key'][:10])} {slot_ts(slot['start_utc'])}"
                  + (f" · {len(self.ops)} staged change(s), nothing applied yet" if self.ops else "")]
         parties = {p["id"]: p for p in db.active_slot_parties(self.slot_id)}
-        needs = db.support_needs(run["fight_id"])
+        needs = db.support_needs(run["fight_id"], run["guild_id"])
         pool = self.standby()
         facts = self.facts([d for st in plan.after.values() for d in st["members"]] + pool)
         order = {r: i for i, r in enumerate(ROLES)}
@@ -903,8 +906,8 @@ class NewPartyModal(discord.ui.Modal):
         super().__init__(title="New party")
         self.owner = view
         db = view.ctx.db
-        cps = db.checkpoints(db.run(view.run_id())["fight_id"])
-        ticked = [db.get_player(d) for d in view.standby()]
+        cps = db.checkpoints(view.fight_id())
+        ticked = [db.get_player(d, view.fight_id()) for d in view.standby()]
         progs = sorted(p["prog_index"] for p in ticked if p and p["prog_index"] is not None)
         mid = progs[len(progs) // 2] if progs else (cps[0]["idx"] if cps else 0)
         self.target = discord.ui.Select(options=[

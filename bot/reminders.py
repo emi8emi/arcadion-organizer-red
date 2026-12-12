@@ -12,7 +12,7 @@ import discord
 
 from . import heatmap
 from .db import parse_iso
-from .services import day_label, find_channel, server_setting
+from .services import joined, day_label, find_channel, server_setting
 
 log = logging.getLogger("raidbot")
 _unreachable = set()          # reminder channels already reported as gone, so the log gets one line, not one a minute
@@ -66,6 +66,8 @@ async def send_due_reminders(ctx, get_channel):
     sent, channels = 0, {}
     for item in items:
         guild_id = item["guild_id"]
+        if not joined(ctx, guild_id):                # stays due, in case the bot is added back
+            continue
         channel_id = server_setting(ctx, guild_id, "reminder_channel_id")
         if not channel_id:
             continue
@@ -94,11 +96,13 @@ async def send_due_reminders(ctx, get_channel):
 
 async def _tell_organizers(ctx, get_channel, text):
     """Post `text` in the reminder channel of every server that runs events here. Returns how many posts went out."""
-    guilds = {r["guild_id"] for r in ctx.db.conn.execute("SELECT DISTINCT guild_id FROM runs").fetchall()}
+    guilds = ctx.db.run_guild_ids()
     if ctx.cfg.get("home_guild_id"):
         guilds.add(str(ctx.cfg["home_guild_id"]))
     sent = 0
     for guild_id in sorted(guilds):
+        if not joined(ctx, guild_id):
+            continue
         channel_id = server_setting(ctx, guild_id, "reminder_channel_id")
         channel = await find_channel(SimpleNamespace(get_channel=get_channel), channel_id, warn=False) if channel_id else None
         if channel is None:

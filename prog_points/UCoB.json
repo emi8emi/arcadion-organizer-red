@@ -234,7 +234,8 @@
         {
           "type": "hp",
           "enemy": "Bahamut Prime",
-          "lte": 20.0
+          "lte": 20.0,
+          "phase": 5
         }
       ],
       "tags": [

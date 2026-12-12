@@ -18,7 +18,7 @@ from datetime import timedelta
 import discord
 
 from .db import parse_iso
-from .services import find_channel, server_setting
+from .services import find_channel, joined, server_setting
 
 log = logging.getLogger("raidbot")
 
@@ -76,11 +76,14 @@ def channel_of(target, fallback=None):
 async def add(ctx, kind, key, *, guild_id, channel_id, what, payload=None, error=None):
     """Store a failed action (or count one more failure of a stored one). Returns True when it is new. The first
     failure in a server + channel is told to the organizers."""
+    if not joined(ctx, guild_id):                     # the bot isn't in that server: nothing to wait for
+        return False
     db, now = ctx.db, ctx.now()
     old = db.retry(kind, key)
     merged = _merge(payload_of(old), payload or {}) if old else (payload or {})
+    more = old is not None and merged != payload_of(old)      # new work merged in: its retry_days start now
     new = db.add_retry(kind, key, guild_id, channel_id, what, json.dumps(merged, sort_keys=True),
-                       str(error or "")[:300] or None, now, now + _wait(ctx))
+                       str(error or "")[:300] or None, now, now + _wait(ctx), renew=more)
     moved = old is not None and str(old["channel_id"]) != str(channel_id)      # e.g. the panel channel was changed
     if new or moved:
         log.warning("missing permission in channel %s of server %s: could not %s; retrying every %s minutes",
@@ -109,7 +112,7 @@ async def run_due(ctx, guild_id=None, force=False):
     done, failing, worked = [], [], set()
     for row in db.retries_due(now, guild_id, force):
         row = db.retry_by_id(row["id"])                  # an earlier action of this pass may have done or bumped it
-        if row is None:
+        if row is None or not joined(ctx, row["guild_id"]):   # not in that server now: kept for when it's back
             continue
         if now - parse_iso(row["created_utc"]) > timedelta(days=ctx.cfg.get("retry_days", 7)):
             log.warning("giving up on '%s' in channel %s of server %s after %s attempts",
@@ -155,7 +158,7 @@ async def run_due(ctx, guild_id=None, force=False):
 
 def _load_runners():
     """The runners live next to the code they retry; importing those modules registers them."""
-    from . import announce_card, confirmations, openings, panel, parties, party_edit, posting, run_edit, threads_cleanup  # noqa: F401
+    from . import announce_card, confirmations, grid_card, openings, panel, parties, party_edit, posting, run_edit, threads_cleanup  # noqa: F401
 
 
 async def _tell(ctx, guild_id, text):

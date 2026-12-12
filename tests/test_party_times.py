@@ -151,3 +151,11 @@ def test_an_automatic_end_cannot_be_undone_since_it_would_end_again(ctx, make_ru
     org = press(ctx, pid, organizer(user_id=500))
     assert "Undo it?" not in org.text and "🏁 We actually finished" in org.text
     assert not org.response.sent[0].get("view")
+
+
+def test_a_run_deleted_during_auto_end_does_not_stop_the_loop(ctx, make_run, clock, monkeypatch):
+    from bot import prog_queue
+    run, pid, thread, chan = approved(ctx, make_run)
+    monkeypatch.setattr(prog_queue, "enqueue_party_end", lambda ctx_, party_id: ctx.db.delete_run(run["id"]))
+    clock["now"] = START + timedelta(minutes=90)
+    assert run_async(parties.auto_end_parties(ctx)) == [pid]                # an organizer deleted it meanwhile

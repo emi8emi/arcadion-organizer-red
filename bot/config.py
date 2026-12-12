@@ -77,6 +77,8 @@ DEFAULTS = {
     "prog_refresh_days": 0,             # scan every linked character again (only new reports) this often; 0 = never
     "prog_register_budget_share": 0.5,  # registrations and refreshes run only under this share of the hourly points
     "prog_party_budget_share": 0.9,     # party-end lookups run only under this share
+    "prog_party_search_points": 30,     # rough cost of one party search: alts are tried only if the budget covers the queue
+    "prog_job_max_errors": 12,          # FFLogs failures in a row before a lookup is given up (waits grow to 2 h)
     "prog_best_pull_candidates": 25,    # reports whose players are read (1 point each) to find the furthest pull the character was in
     # Prog trust (docs/feedback-and-scoring.md): where the export says a player is ready to be seated
     "trust_band_low": 0.4,              # trust below this is low

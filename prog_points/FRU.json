@@ -210,15 +210,6 @@
           "kind": "begincast",
           "nth": 1,
           "phase": 4
-        },
-        {
-          "type": "cast",
-          "ability": "Darklit Dragonsong",
-          "aid": 40239,
-          "source": "Usurper of Frost",
-          "kind": "begincast",
-          "nth": 1,
-          "phase": 4
         }
       ],
       "tags": [],

@@ -91,6 +91,20 @@ def test_lists_in_the_payload_are_merged(ctx, clock):
     assert retries.payload_of(ctx.db.retries_of(G)[0]) == {"remove": ["1", "2"], "thread_id": "9"}
 
 
+def test_new_work_merged_into_a_stored_action_restarts_its_week(ctx, clock):
+    """A failure merged in on day 6 (more members to add) must not be dropped on day 7 with the first one."""
+    server(ctx)
+    add(ctx, 1, payload={"add": ["1"]})
+    first = ctx.db.retries_of(G)[0]["created_utc"]
+    clock["now"] += timedelta(days=6)
+    add(ctx, 1, payload={"add": ["2"]})                       # new work
+    renewed = ctx.db.retries_of(G)[0]["created_utc"]
+    assert renewed > first
+    clock["now"] += timedelta(minutes=10)
+    add(ctx, 1, payload={"add": ["2"]})                       # the same work failing again: its age stays
+    assert ctx.db.retries_of(G)[0]["created_utc"] == renewed
+
+
 def test_due_actions_run_after_the_wait_and_success_is_told(ctx, clock, monkeypatch):
     s = server(ctx)
     calls = []

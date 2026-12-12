@@ -60,6 +60,12 @@ def drop_units(pos, prog, n_checkpoints):
     return abs(pos[prog] - pos[max(prog - n_checkpoints, 0)])
 
 
+def _export_name(db, run, day):
+    """The event's name as the day was first exported (a rename since must not make its draft stale)."""
+    row = db.run_day(run["id"], day) if day else None
+    return (row["export_name"] if row is not None and row["export_name"] else None) or run["name"]
+
+
 def _player_sort_key(discord_id):
     return (len(discord_id), discord_id)
 
@@ -91,9 +97,8 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
     things carry over from earlier days of the same run, so the solver needs no change:
     * each player's max_per_run drops by the parties they already have on earlier days (players with none
       left are left out and listed in `warnings`);
-    * "unmatched last run" also looks at the latest earlier day that has a stored draft.
-    Only approved (confirmed) parties on earlier days count for that; an earlier day that still has an
-    unapproved draft is listed in `warnings` instead.
+    * "unmatched last run" also looks at the latest earlier day that has approved (confirmed) parties; an
+    earlier day that still has an unapproved draft is listed in `warnings` instead.
 
     The "votes" list holds each player pair's current like or dislike (see votes.votes_for_export). Votes
     are read as of the day's snapshot time, so a vote cast after the cutoff does not change the export;
@@ -107,8 +112,8 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
     now = now or datetime.now(timezone.utc)
     checkpoints = db.checkpoints(run["fight_id"])
     pos = phase_positions(checkpoints, cfg["solver_phase_cross_cost"])
-    helpers = db.helper_ids(run["fight_id"]) | {str(d) for d in extra_helpers}     # grants + holders of the helper role
-    needs = db.support_needs(run["fight_id"])
+    helpers = db.helper_ids(run["fight_id"], run["guild_id"]) | {str(d) for d in extra_helpers}     # grants + holders of the helper role
+    needs = db.support_needs(run["fight_id"], run["guild_id"])
     unmatched = db.previous_unmatched(run, day)
     played = db.played_counts(run["id"], day) if day else {}
 
@@ -154,6 +159,10 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
                             f"part{'y' if played[did] == 1 else 'ies'} earlier in this run (their max is {lim['max_per_run']})")
             continue
         prog = row["prog_index"]
+        if prog not in pos:                                # a prog saved for another fight (old snapshots)
+            warnings.append(f"{row['display_name']} ({did}) left out: their prog is not a checkpoint of this fight; "
+                            "they need to pick it again with /availability")
+            continue
         if did in demoted and did not in helpers and prog > 0:
             prog -= 1                                      # reports say they keep holding parties back: one checkpoint lower
             warnings.append(f"{row['display_name']} ({did}) is placed one checkpoint below their prog because "
@@ -205,7 +214,7 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
     fight = db.fight(run["fight_id"])
     data = {
         "version": EXPORT_VERSION,
-        "run": {"name": run["name"], "timezone": cfg["timezone"]},
+        "run": {"name": _export_name(db, run, day), "timezone": cfg["timezone"]},
         "fight": {"name": fight["name"],
                   "checkpoints": export_checkpoints(cfg, fight, checkpoints)},
         "slots": slots,

@@ -102,3 +102,12 @@ def test_parse_hm_rejects_bad_times(bad):
 def test_short_label():
     s = day_slots(date(2026, 11, 2), G)[6]
     assert short_label(s, "America/New_York") == "Mon 02 Nov 17:00"
+
+
+def test_today_is_the_new_york_date_not_the_servers(monkeypatch):
+    """At 21:00 in New York it is already tomorrow in UTC (where the bot's container lives)."""
+    from datetime import date, datetime, timezone
+    from bot import grid
+    monkeypatch.setattr(grid, "_utcnow", lambda: datetime(2026, 11, 3, 2, 0, tzinfo=timezone.utc))
+    assert grid.parse_date("today") == date(2026, 11, 2)
+    assert grid.parse_date("tomorrow") == date(2026, 11, 3)

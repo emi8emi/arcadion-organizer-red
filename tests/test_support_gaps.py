@@ -19,7 +19,7 @@ def party_with(ctx, slot, who):
 
 def test_a_player_who_needs_support_is_flagged_until_enough_company_sits_with_them(ctx, make_run, clock):
     run, slot, chan = setup(ctx, make_run)
-    ctx.db.set_support_need(run["fight_id"], "1", 2, True, "9", ctx.now())
+    ctx.db.set_support_need(run["fight_id"], 100, "1", 2, True, "9", ctx.now())
     pid = party_with(ctx, slot, [("1", "main_tank", 0), ("3", "melee", 0)])           # 3 has a higher prog: one of two
     [(did, need, have, required)] = support.party_gaps(ctx, run, pid)
     assert (did, need, have, required) == ("1", 2, 1, True)
@@ -30,7 +30,7 @@ def test_a_player_who_needs_support_is_flagged_until_enough_company_sits_with_th
 
 def test_a_seated_helper_counts_and_is_not_the_one_supported(ctx, make_run, clock):
     run, slot, chan = setup(ctx, make_run)
-    ctx.db.set_support_need(run["fight_id"], "3", 1, False, "9", ctx.now())
+    ctx.db.set_support_need(run["fight_id"], 100, "3", 1, False, "9", ctx.now())
     pid = party_with(ctx, slot, [("3", "melee", 0), ("4", "off_tank", 1)])           # same prog, but 4 is a helper
     assert support.party_gaps(ctx, run, pid) == []
     ctx.db.conn.execute("UPDATE party_members SET is_helper = 0 WHERE party_id = ? AND discord_id = '4'", (pid,))
@@ -39,7 +39,7 @@ def test_a_seated_helper_counts_and_is_not_the_one_supported(ctx, make_run, cloc
 
 def test_the_editor_and_hub_show_the_gap_and_the_marks(ctx, make_run, clock):
     run, slot, chan = setup(ctx, make_run)
-    ctx.db.set_support_need(run["fight_id"], "1", 2, False, "9", ctx.now())
+    ctx.db.set_support_need(run["fight_id"], 100, "1", 2, False, "9", ctx.now())
     party_with(ctx, slot, [("1", "main_tank", 0), ("4", "off_tank", 1)])
     text = editor(ctx, slot).render()
     assert "needs 2 helper(s) and has 1" in text and "🆘2" in text and "⭐" in text
@@ -51,8 +51,8 @@ def test_the_editor_and_hub_show_the_gap_and_the_marks(ctx, make_run, clock):
 def test_the_helper_panel_warns_about_granted_helpers_without_the_role(ctx, make_run, clock):
     run, slot, chan = setup(ctx, make_run)
     fight = ctx.db.fight(run["fight_id"])
-    ctx.db.grant_helper(fight["id"], "1", "9", ctx.now())
-    ctx.db.grant_helper(fight["id"], "2", "9", ctx.now())
+    ctx.db.grant_helper(fight["id"], 100, "1", "9", ctx.now())
+    ctx.db.grant_helper(fight["id"], 100, "2", "9", ctx.now())
     ctx.db.set_helper_role(fight["id"], run["guild_id"], 77, "9", ctx.now())
     ctx.role_members = lambda g, r: ["2", "8"]
     text = helper_panel.render(ctx, fight, run["guild_id"])

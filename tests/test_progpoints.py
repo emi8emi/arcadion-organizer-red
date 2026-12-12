@@ -136,3 +136,12 @@ def test_a_gate_needs_conditions_and_gets_a_default_name():
                                       "gate": {"conditions": [{"type": "kill"}], "mode": "any"}}]})
     assert doc["points"][0]["gate"]["name"] == "Puzzle before Ultima"
     assert doc["points"][0]["gate"]["mode"] == "any"
+
+
+def test_an_hp_condition_reads_every_enemy_of_that_name_in_its_phase():
+    """UCoB: Bahamut Prime is fought in P3 and again in P5 (another actor); the P5 one is the one that counts."""
+    cond = {"type": "hp", "enemy": "Bahamut Prime", "lte": 20.0, "phase": 5}
+    pull = {"duration": 300.0, "phases": [{"id": 3, "t": 0.0}, {"id": 5, "t": 150.0}],
+            "hp": [{"name": "Bahamut Prime", "max": 1, "points": [[10.0, 30.0], [100.0, 25.0]]},
+                   {"name": "Bahamut Prime", "max": 1, "points": [[160.0, 60.0], [200.0, 15.0]]}]}
+    assert pp.condition_time(cond, pull) == 200.0

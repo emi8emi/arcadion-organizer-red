@@ -55,16 +55,17 @@ def parse_hm(text):
 
 
 
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
 def parse_date(text):
+    """'2026-11-02', or today / tomorrow / yesterday as New York dates (the grid's days; the host runs in UTC)."""
     cleaned = text.strip().lower()
-    
-    if cleaned == "today":
-        return date.today()
-    if cleaned == "tomorrow":
-        return date.today() + timedelta(days=1)
-    if cleaned == "yesterday":
-        return date.today() - timedelta(days=1)
-        
+    today = _utcnow().astimezone(ZoneInfo("America/New_York")).date()
+    shift = {"today": 0, "tomorrow": 1, "yesterday": -1}
+    if cleaned in shift:
+        return today + timedelta(days=shift[cleaned])
     return date.fromisoformat(cleaned)
 
 

@@ -113,7 +113,7 @@ def plan(ctx, slot_id, ops, *, is_helper=None):
     rows = {p["id"]: db.party(p["id"]) for p in db.active_slot_parties(slot_id)}
     if rows:
         run = db.run(next(iter(rows.values()))["run_id"])
-        helpers = set(db.helper_ids(run["fight_id"]))
+        helpers = set(db.helper_ids(run["fight_id"], run["guild_id"]))
     label = lambda pid: f"party {after[pid]['index'] + 1}"                                           # noqa: E731
 
     def party_ok(pid, what):

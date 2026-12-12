@@ -90,7 +90,8 @@ async def press_cancel(ctx, interaction, slot_id):
     if error:
         return await _reply(interaction, error)
     await _reply(interaction, "Why can't you make it? The default is that you are unavailable at this slot, which "
-                              "takes the slot out of your signup so the organizers can refill the party.",
+                              "takes the slot out of your signup so the organizers can refill the party. Your reason is posted in the "
+                              "channel, so everyone sees it.",
                  view=DeclineView(ctx, slot_id, str(interaction.user.id)))
 
 
@@ -129,7 +130,8 @@ class DeclineView(discord.ui.View):
 
 
 class OtherReasonModal(discord.ui.Modal, title="Why can't you make it?"):
-    text = discord.ui.TextInput(label="Reason", max_length=200, required=True)
+    text = discord.ui.TextInput(label="Reason", max_length=200, required=True,
+                                placeholder="Everyone in the channel sees this, so keep it short")
 
     def __init__(self, ctx, slot_id):
         super().__init__()

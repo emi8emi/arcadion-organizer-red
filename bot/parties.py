@@ -12,7 +12,7 @@ import discord
 from .config import ROLES, role_label
 from .db import parse_iso, split_roles
 from . import retries
-from .services import checkpoint_label, find_channel, server_setting
+from .services import joined, checkpoint_label, find_channel, server_setting
 from .votes import expected_end, slot_end
 
 log = logging.getLogger("raidbot")
@@ -71,7 +71,7 @@ def swap_checks_many(ctx, party, ids, in_role, moving=False):
     db, cfg = ctx.db, ctx.cfg
     run_id, slot_key = party["run_id"], party["slot_key"]
     ids = [str(d) for d in ids]
-    players = db.players_by_ids(ids)
+    players = db.players_by_ids(ids, db.run(run_id)["fight_id"])
     ticked = db.ticked_keys_many(run_id, ids)
     mine_of = {} if moving else db.player_parties_many(run_id, ids)
     limits = {} if moving else db.limits_many(run_id, ids, cfg)
@@ -212,15 +212,25 @@ async def auto_end_parties(ctx):
         end = expected_end(row)
         if end <= ctx.now() and ctx.db.end_party(row["id"], end, "auto", row["actual_minutes"] or row["minutes"],
                                                  scheduled_end=slot_end(row)):
-            ended.append(row["id"])
-    from .prog_queue import enqueue_party_end
-    for party_id in ended:
-        enqueue_party_end(ctx, party_id)
-        await refresh_party_message(ctx, party_id)
-        from .party_views import finish_open
-        if finish_open(ctx.db.party(party_id), ctx.now()):     # not when the bot was down past the hour
+            ended.append((row["id"], row["guild_id"]))
+    from . import prog_queue
+    from .party_views import finish_open
+    for party_id, guild_id in ended:                # each step on its own: the party is already done, nothing retries
+        here = joined(ctx, guild_id)
+        steps = [lambda: prog_queue.enqueue_party_end(ctx, party_id)]
+        if here:                                    # the bot is in that server: update the party's message too
+            steps.append(lambda: refresh_party_message(ctx, party_id))
+        for step in steps:
+            try:
+                result = step()
+                if hasattr(result, "__await__"):
+                    await result
+            except Exception:
+                log.exception("after auto-ending party %s", party_id)
+        party = ctx.db.party(party_id)              # None: its event was deleted meanwhile
+        if here and party is not None and finish_open(party, ctx.now()):     # not when the bot was down past the hour
             await say_in_thread(ctx, party_id, TIME_UP)
-    return ended
+    return [party_id for party_id, _ in ended]
 
 
 TIME_UP = ("⏰ The party's time is up, so I marked it as ended. Still in there? Press **🏁 We actually finished** "
@@ -289,7 +299,7 @@ def party_json(ctx, party_id):
     }
 
 
-def plan_import(ctx, data):
+def plan_import(ctx, data, guild_id):
     """Turn an edited party JSON into (party_id, ops, warnings, errors).
 
     ops: {"kind": "swap", out, in, role, code, text} or {"kind": "role", player, role}. Removed and added players
@@ -302,7 +312,10 @@ def plan_import(ctx, data):
     except (KeyError, TypeError, ValueError):
         return None, [], [], ["The file is not a party export (needs party_id and members with player and role)."]
     party = ctx.db.party(party_id)
-    if party is None or party["status"] not in ("confirmed", "done"):
+    run = ctx.db.run(party["run_id"]) if party is not None else None
+    if run is None or str(run["guild_id"]) != str(guild_id):        # party ids count up: never another server's
+        return party_id, [], [], ["That is not a party of this server."]
+    if party["status"] not in ("confirmed", "done"):
         return party_id, [], [], ["That party is not approved, so it cannot be edited."]
     if any(role not in ROLES for _, role in new) or len({p for p, _ in new}) != len(new):
         return party_id, [], [], ["Every member needs a unique player and a role of main_tank, off_tank, regen, shield, melee, ranged or caster."]

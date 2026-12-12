@@ -21,10 +21,10 @@ from . import heatmap
 from .config import ROOT, role_label
 from .db import DraftConflict, DuplicateRun, parse_iso
 from .grid import parse_date, parse_local_datetime
-from .services import (day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
+from .services import (notice_above, day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
                        profile_text, server_setting, signup_open, tick_lines, user_tz, valid_timezone,
                        validate_limits)
-from .snapshots import ensure_snapshot
+from .snapshots import ensure_snapshot, freeze_closed_days
 from .solver_io import DraftError, build_signups, fingerprint, import_draft, is_note
 from .posting import post_day_parties
 from .parties import apply_swap, plan_import
@@ -61,6 +61,14 @@ def role_helper_ids(ctx, run):
     if role_id is None or ctx.role_members is None:
         return set()
     return {str(d) for d in (ctx.role_members(run["guild_id"], role_id) or ())}
+
+
+def export_role_helpers(ctx, run, day):
+    """The helper-role holders the day's export used, else (never exported this way) the live ones."""
+    row = ctx.db.run_day(run["id"], day) if day else None
+    if row is not None and row["export_role_helpers"] is not None:
+        return set(json.loads(row["export_role_helpers"]))
+    return role_helper_ids(ctx, run)
 
 
 async def require_organizer(ctx, interaction):
@@ -195,6 +203,10 @@ async def run_open(ctx, interaction, name=None):
     await say(interaction, text)
 
 
+NO_CUTOFF_DAYS = ("Availability events have no cutoff: each slot stays open until it starts, so there is no day to "
+                  "close or move. Close the whole event, or change its days in /run edit.")
+
+
 async def run_close(ctx, interaction, name=None, day=None):
     """Plain entry point: close one day now, or the whole event."""
     if not await require_organizer(ctx, interaction):
@@ -203,6 +215,8 @@ async def run_close(ctx, interaction, name=None, day=None):
     if run is None:
         return
     if day:
+        if run["mode"] == "availability":
+            return await say(interaction, NO_CUTOFF_DAYS)
         row = await find_day(ctx, interaction, run, day)
         if row is None:
             return
@@ -219,6 +233,8 @@ async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None
     run = await find_run(ctx, interaction, name)
     if run is None:
         return
+    if run["mode"] == "availability":
+        return await say(interaction, NO_CUTOFF_DAYS)
     row = await find_day(ctx, interaction, run, day)
     if row is None:
         return
@@ -258,6 +274,15 @@ async def run_status(ctx, interaction, name=None, day=None):
             key = parse_day(day)
         except ValueError:
             return await say(interaction, DAY_HINT)
+    if run["mode"] == "availability" and key is None:          # the grid card, in the organizer's own timezone
+        from . import grid_card
+        tz_name = user_tz(ctx, interaction.user.id, run["guild_id"])
+        await say(interaction, None, embed=grid_card.render(ctx, run, tz_name),
+                  view=grid_card.GridView(ctx, run, interaction.user.id, tz_name))
+        log_lines = run_log_lines(ctx, run)
+        if log_lines:
+            await interaction.followup.send("\n".join(["**Recent changes:**", *log_lines]), ephemeral=True)
+        return
     _ensure_snapshots(ctx, run, key)
     first, *rest = heatmap.render(ctx.db, run, ctx.cfg, key, preface=day_summary_lines(ctx, run, key))
     log_lines = run_log_lines(ctx, run)
@@ -318,7 +343,7 @@ async def availability(ctx, interaction, timezone=None, run_id=None):
 
             async def then(answer, notice):
                 view = AvailabilityView(ctx, ctx.db.run(run["id"]), answer.user.id, answer.user.display_name)
-                await answer.response.edit_message(content=f"{notice}\n\n{view.render()}"[:2000], view=view)
+                await answer.response.edit_message(content=notice_above(notice, view.render()), view=view)
             await it.response.send_message(FIRST_TZ_QUESTION, ephemeral=True,
                                            view=TimezoneView(ctx, it.user.id, it.guild_id, then=then))
         else:
@@ -336,6 +361,11 @@ async def availability(ctx, interaction, timezone=None, run_id=None):
     if run_id is not None:                                   # from an event's own announcement: no picker
         run = ctx.db.run(run_id)
         return await (proceed(interaction, run) if run else say(interaction, "This event is gone."))
+    if timezone and not signup_runs(ctx, interaction.guild_id):     # nothing to sign up for: still keep the clock
+        ctx.db.upsert_player(interaction.user.id, interaction.user.display_name, tz=timezone, now=ctx.now())
+        ctx.db.mark_tz_asked(interaction.user.id, ctx.now())
+        return await say(interaction, f"🕒 Saved: slot times show in {timezone} now. "
+                                      "No run is open for signups right now.")
     await choose_run(ctx, interaction, proceed)
 
 
@@ -361,6 +391,7 @@ async def _limits_for(ctx, interaction, run, max_per_day, max_per_run, drop_chec
             err = "Max per run cannot be smaller than your max per day."
         if err:
             return await say(interaction, err)
+        freeze_closed_days(ctx)
         ctx.db.upsert_player(interaction.user.id, interaction.user.display_name, now=ctx.now())
         ctx.db.set_limits(run["id"], interaction.user.id, ctx.cfg, max_per_day=max_per_day,
                           max_per_run=max_per_run, drop_checkpoints=drop_checkpoints)
@@ -406,7 +437,7 @@ def schedule_card(ctx, run, uid):
         lines = ["availability only: just the slots you can play"]
     else:
         lines = [profile_text(ctx, run, uid), *locked_prog_lines(ctx, run, uid)]
-    lines += double_booking_lines(ctx.db.double_bookings(run["id"], uid))
+    lines += double_booking_lines(ctx.db.double_bookings(run["id"], uid, ctx.now()))
     if not keys and not mine:
         lines.append("You haven't ticked any slots in this event.")
     card = discord.Embed(title=f"{run['name']} · {PHASE_WORDS[event_phase(ctx, run)]}"[:256],
@@ -432,6 +463,16 @@ def schedule_card(ctx, run, uid):
     return card
 
 
+def _fit_card(card, limit):
+    """Drop a card's last days until it fits in `limit` characters, and say how many were left out."""
+    dropped = 0
+    while len(card) > limit - 60 and len(card.fields) > 1:
+        card.remove_field(len(card.fields) - 1)
+        dropped += 1
+    if dropped:
+        card.set_footer(text=f"+{dropped} more days: open /availability to see them all.")
+
+
 async def myschedule(ctx, interaction, run_id=None):
     """Every open or closed event (several can run at once), else the newest run; one card each. With `run_id`
     (an announcement's My schedule button) only that event."""
@@ -445,6 +486,8 @@ async def myschedule(ctx, interaction, run_id=None):
     cards, total = [], 0
     for run in runs:
         card = schedule_card(ctx, run, uid)
+        if not cards:
+            _fit_card(card, 5800)                           # the first card always shows, trimmed if it must be
         if len(cards) == 10 or total + len(card) > 5800:    # Discord: 10 cards and 6000 characters per message
             break
         cards.append(card)
@@ -513,7 +556,8 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
                                       "anyway (the draft goes stale if anyone changes their signup afterwards).")
 
     _ensure_snapshots(ctx, run)
-    data, warnings = build_signups(ctx.db, run, ctx.cfg, day_key, ctx.now(), role_helper_ids(ctx, run))
+    role_helpers = role_helper_ids(ctx, run)
+    data, warnings = build_signups(ctx.db, run, ctx.cfg, day_key, ctx.now(), role_helpers)
     late, warnings = _split_warnings(warnings)
     if not data["players"]:
         lines = [f"Nobody is ready to play on {day_label(day_key)} (no one ticked slots with roles and prog set), "
@@ -528,6 +572,7 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
     out_dir.mkdir(parents=True, exist_ok=True)
     filename = f"{slug(run['name'])}-{day_key}-signups.json"
     (out_dir / filename).write_bytes(body)
+    ctx.db.set_export_role_helpers(run["id"], day_key, role_helpers)
     if state != "open":                         # a forced early export must not silence the reminders
         ctx.db.mark_exported(run["id"], day_key, ctx.now())
 
@@ -548,15 +593,26 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
         await interaction.followup.send(msg[:1990], ephemeral=True)
 
 
+AMBIGUOUS = object()
+
+
 def _day_of_draft(ctx, run, draft):
-    """Which exported day a draft file belongs to, found by matching its fingerprint to each day's export."""
-    exported = sorted((r for r in ctx.db.run_days(run["id"]) if r["exported_utc"]),
-                      key=lambda r: r["exported_utc"], reverse=True)
-    for row in exported:
-        data, _ = build_signups(ctx.db, run, ctx.cfg, row["day"], ctx.now(), role_helper_ids(ctx, run))
+    """Which day a draft file belongs to, found by matching its fingerprint to the signups of each day that was
+    exported (newest export first, then forced exports of open days, which are not marked exported but keep their
+    role helpers; cancelled days last, so their import says so). Each try is a whole export, so days never exported
+    are not tried. None match: the only exported day (its staleness is reported), AMBIGUOUS when several were,
+    else None."""
+    rows = [r for r in ctx.db.run_days(run["id"]) if r["exported_utc"] or r["export_role_helpers"] is not None]
+    live = [r for r in rows if not r["cancelled_utc"]]
+    exported = sorted((r for r in live if r["exported_utc"]), key=lambda r: r["exported_utc"], reverse=True)
+    forced = [r for r in live if not r["exported_utc"]]
+    for row in exported + forced + [r for r in rows if r["cancelled_utc"]]:
+        data, _ = build_signups(ctx.db, run, ctx.cfg, row["day"], ctx.now(), export_role_helpers(ctx, run, row["day"]))
         if fingerprint(data) == draft.get("input_fingerprint"):
             return row["day"]
-    return exported[0]["day"] if exported else None      # none match: report staleness for the latest export
+    if len(exported) > 1:
+        return AMBIGUOUS
+    return exported[0]["day"] if exported else None
 
 
 async def draft_import(ctx, interaction, draft_file, name=None, day=None):
@@ -581,10 +637,13 @@ async def draft_import(ctx, interaction, draft_file, name=None, day=None):
         return await say(interaction, "That file is not valid JSON.")
     if day_key is None and isinstance(draft, dict):
         day_key = _day_of_draft(ctx, run, draft)
+        if day_key is AMBIGUOUS:
+            return await say(interaction, "Draft refused: it doesn't match the current signups of any day. Import it "
+                                          "again with day:<day> to see what changed for that day.")
     if _cancelled(ctx, run, day_key):
         return await say(interaction, _cancelled(ctx, run, day_key))
     try:
-        s = import_draft(ctx.db, run, draft, ctx.cfg, day_key, ctx.now(), role_helper_ids(ctx, run))
+        s = import_draft(ctx.db, run, draft, ctx.cfg, day_key, ctx.now(), export_role_helpers(ctx, run, day_key))
     except DraftError as e:
         return await say(interaction, f"Draft refused: {e}")
     except DraftConflict:
@@ -599,7 +658,16 @@ async def draft_import(ctx, interaction, draft_file, name=None, day=None):
         lines.append(f"• {slot}: {reason}")
     if len(s["slot_notes"]) > 5:
         lines.append(f"… and {len(s['slot_notes']) - 5} more unfilled slots.")
+    prompted = [sl["id"] for sl in (ctx.db.slots_on(run["id"], day_key) if day_key else ctx.db.run_slots(run["id"]))
+                if cf.prompt_rows(ctx.db, sl["id"]).get("draft")]
+    if prompted:
+        lines.append("The confirmation messages already posted now show the new parties.")
     await say(interaction, "\n".join(lines)[:1990])
+    for sid in prompted:                                 # after the reply: Discord edits can take a moment
+        try:
+            await cf.refresh_prompts(ctx, sid)
+        except Exception:
+            logging.getLogger("raidbot").exception("refreshing the confirmation message of slot %s failed", sid)
 
 
 async def draft_confirm(ctx, interaction, name=None, day=None):
@@ -1030,8 +1098,7 @@ async def debug_apicost(ctx, interaction, name, world):
     if ctx.fflogs is None:
         return await say(interaction, "FFLogs is not configured (fflogs_client_id / fflogs_client_secret).")
     from . import apicost
-    char = ctx.db.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
-                               (name.strip(), world.strip())).fetchone()
+    char = ctx.db.character_named(name.strip(), world.strip())
     char = ({k: char[k] for k in char.keys()} if char is not None       # any character FFLogs knows, registered or not
             else {"id": None, "name": name.strip(), "world": world.strip(), "fflogs_id": None})
     await interaction.response.defer(ephemeral=True)
@@ -1056,8 +1123,7 @@ async def debug_apilist(ctx, interaction, name, world, sizes="30,60,90"):
         return await say(interaction, "Sizes: up to four numbers from 1 to 100, like 30,60,90.")
     from . import apicost
     from .prog_queue import scoreable_fights
-    char = ctx.db.conn.execute("SELECT * FROM characters WHERE lower(name) = lower(?) AND lower(world) = lower(?)",
-                               (name.strip(), world.strip())).fetchone()
+    char = ctx.db.character_named(name.strip(), world.strip())
     if char is None:
         char = {"id": None, "name": name.strip(), "world": world.strip(), "fflogs_id": None}
     fights = scoreable_fights(ctx)
@@ -1083,7 +1149,7 @@ async def prog_check(ctx, interaction, member, content=None):
         queue_rechecks(ctx, member.id, fight)                                # stale FFLogs data: look again (queued)
     except Exception:                                                        # never in the way of the report
         logging.getLogger("raidbot").exception("queueing an FFLogs recheck for /feedback prog failed")
-    first, *rest = _chunks(report_lines(ctx, member.id, fight))              # the FFLogs map can make it long
+    first, *rest = _chunks(report_lines(ctx, member.id, fight, interaction.guild_id))              # the FFLogs map can make it long
     await say(interaction, first)
     for msg in rest:
         await interaction.followup.send(msg, ephemeral=True)
@@ -1244,7 +1310,7 @@ async def debug_setprog(ctx, interaction, member, checkpoint, content=None):
     cps = ctx.db.checkpoints(fight["id"])
     if checkpoint not in {c["idx"] for c in cps}:
         return await say(interaction, f"Checkpoint must be a number from 0 to {max(c['idx'] for c in cps)}.")
-    ctx.db.upsert_player(member.id, member.display_name, prog_index=checkpoint, now=ctx.now())
+    ctx.db.upsert_player(member.id, member.display_name, prog_index=checkpoint, fight_id=fight["id"], now=ctx.now())
     await say(interaction, f"{member.display_name}'s prog is now {_prog_text(cps, checkpoint)}.")
 
 
@@ -1354,7 +1420,7 @@ async def debug_score(ctx, interaction, member, count=10, character=None, reset=
     if row["confirmed_idx"] is not None:
         text += f"\nHighest confirmed: {label(row['confirmed_idx'])}, {row['confirmed_mode']}, {_day(row['confirmed_utc'])}" \
                 + (" (new)" if raised else "")
-    chosen_prog = (ctx.db.get_player(member.id) or {"prog_index": None})["prog_index"]
+    chosen_prog = (ctx.db.get_player(member.id, fight["id"]) or {"prog_index": None})["prog_index"]
     text += (f"\nThe prog {member.display_name} selected is unchanged: "
              + (label(chosen_prog) if chosen_prog is not None else "unset") + " (/feedback prog compares the two).")
     await say(interaction, text[:1990])
@@ -1374,7 +1440,7 @@ async def party_import(ctx, interaction, party_file):
         return await say(interaction, "That is not valid JSON.")
     if not isinstance(data, dict):
         return await say(interaction, "That is not a party export.")
-    party_id, ops, warnings, errors = plan_import(ctx, data)
+    party_id, ops, warnings, errors = plan_import(ctx, data, interaction.guild_id)
     if errors:
         return await say(interaction, "Import refused, nothing changed:\n" + "\n".join("• " + e for e in errors))
     if not ops:

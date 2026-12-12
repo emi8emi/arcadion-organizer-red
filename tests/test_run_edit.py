@@ -1,6 +1,7 @@
 """/run edit: one panel to open, close and adjust an event."""
 import discord
 from datetime import date, datetime, timezone
+import pytest
 
 from bot import handlers, run_edit
 from bot.commands import RunGroup
@@ -370,6 +371,31 @@ def test_reopen_event_restores_planned_cutoffs(ctx, make_run, clock):
         assert rows[d]["cutoff_utc"] == planned[d] and rows[d]["snapshot_utc"] is None
 
 
+def test_a_close_that_fails_half_way_changes_nothing(ctx, make_run, clock, monkeypatch):
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    before = [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])]
+
+    def broken(*a, **kw):
+        raise RuntimeError("crash")
+    monkeypatch.setattr(ctx.db, "set_run_status", broken)
+    with pytest.raises(RuntimeError):
+        run_edit.close_event(ctx, run, actor_id=1)
+    assert [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])] == before
+
+
+def test_a_reopen_that_fails_half_way_keeps_the_day_closed_with_its_snapshot(ctx, make_run, clock, monkeypatch):
+    run = _per_day_run_after_day_one(ctx, make_run, clock)
+    run_edit.close_event(ctx, run, actor_id=1)
+    before = [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])]
+
+    def broken(*a, **kw):
+        raise RuntimeError("crash")
+    monkeypatch.setattr(ctx.db, "clear_snapshot", broken)
+    with pytest.raises(RuntimeError):
+        run_edit.reopen_event(ctx, ctx.db.run(run["id"]), actor_id=1)
+    assert [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])] == before
+
+
 def test_reopen_refused_when_nothing_qualifies(ctx, make_run, clock):
     run = make_run("Event A", status="closed")                            # every cutoff passed on 10-30
     clock["now"] = datetime(2026, 10, 31, tzinfo=UTC)
@@ -477,3 +503,16 @@ def test_auto_close_is_logged_as_the_bot(ctx, make_run, clock):
     run_async(run_edit.close_finished(ctx))
     [entry] = ctx.db.run_log(run["id"])
     assert entry["action"] == "auto_close" and entry["actor_id"] is None
+
+
+def test_a_day_with_approved_parties_keeps_its_cutoff(ctx, make_run, clock):
+    """Reopening it would let players untick from posted parties, and no new draft could ever be imported for it."""
+    from test_approve import D2, FakeParties, approve, attach, setup_day
+    run, _ = setup_day(ctx, make_run)
+    attach(ctx, FakeParties())
+    approve(ctx)
+    row = next(r for r in ctx.db.run_days(run["id"]) if r["day"] == D2)
+    before = row["cutoff_utc"]
+    text = run_edit.move_cutoff(ctx, ctx.db.run(run["id"]), row, "2026-11-02 06:00")
+    assert "approved parties" in text
+    assert next(r for r in ctx.db.run_days(run["id"]) if r["day"] == D2)["cutoff_utc"] == before

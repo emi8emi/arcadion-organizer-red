@@ -12,6 +12,7 @@ from datetime import timedelta
 import discord
 
 from . import retries
+from .services import joined
 from .votes import cleanup_days, party_end, slot_end
 
 log = logging.getLogger("raidbot")
@@ -33,6 +34,8 @@ async def cleanup_threads(ctx, run_id=None, day=None, ignore_age=False):
         return (run_id is None or row["run_id"] == run_id) and (day is None or row["slot_key"][:10] == day)
 
     for guild_id in db.guilds_with_threads():
+        if not joined(ctx, guild_id):
+            continue
         days = 0 if ignore_age else cleanup_days(db, ctx.cfg, guild_id)
         if not days and not ignore_age:
             continue

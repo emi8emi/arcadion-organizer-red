@@ -11,7 +11,7 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from .db import iso, parse_iso
+from .db import parse_iso
 
 NAME_RE = re.compile(r"^[A-Za-z'-]{2,15} [A-Za-z'-]{2,15}$")
 WORLD_RE = re.compile(r"^[A-Za-z]{3,20}$")
@@ -41,31 +41,25 @@ def label(char):
 # ------------------------------------------------------------------ characters
 
 def list_characters(db, discord_id):
-    return db.conn.execute("SELECT * FROM characters WHERE discord_id = ? ORDER BY id",
-                           (str(discord_id),)).fetchall()
+    return db.characters_of(discord_id)
 
 
 def get_character(db, discord_id, char_id):
     """A character by row id, only if it belongs to this player (else None)."""
-    return db.conn.execute("SELECT * FROM characters WHERE id = ? AND discord_id = ?",
-                           (char_id, str(discord_id))).fetchone()
+    return db.character(char_id, discord_id)
 
 
 def owns(db, discord_id, name, world):
-    return db.conn.execute(
-        "SELECT 1 FROM characters WHERE discord_id = ? AND lower(name) = lower(?) AND lower(world) = lower(?)",
-        (str(discord_id), name, world)).fetchone() is not None
+    return db.character_named(name, world, discord_id) is not None
 
 
 def delete_character(db, discord_id, char_id, now=None):
     """Unlink a character. Its FFLogs progress stays cached (by Lodestone id) but no longer counts for the player."""
     row = get_character(db, discord_id, char_id)
-    with db.conn:
-        cur = db.conn.execute("DELETE FROM characters WHERE id = ? AND discord_id = ?",
-                              (char_id, str(discord_id)))
-    if cur.rowcount > 0 and row is not None:
+    deleted = db.delete_character(char_id, discord_id)
+    if deleted and row is not None:
         db.mark_unlinked_if_orphaned(row["lodestone_id"], now or datetime.now(timezone.utc))
-    return cur.rowcount > 0
+    return deleted
 
 
 def characters_line(db, discord_id):
@@ -78,26 +72,19 @@ def characters_line(db, discord_id):
 # ------------------------------------------------------------------ claims (one pending per player)
 
 def get_claim(db, discord_id):
-    return db.conn.execute("SELECT * FROM character_claims WHERE discord_id = ?", (str(discord_id),)).fetchone()
+    return db.claim(discord_id)
 
 
 def start_claim(db, discord_id, name, world, now):
     """Begin (or replace) the player's single pending claim. Returns the new code."""
     token = new_token()
-    with db.conn:
-        db.conn.execute(
-            """INSERT INTO character_claims (discord_id, name, world, token, token_utc) VALUES (?, ?, ?, ?, ?)
-               ON CONFLICT (discord_id) DO UPDATE SET name = excluded.name, world = excluded.world,
-                 token = excluded.token, token_utc = excluded.token_utc, last_try_utc = NULL""",
-            (str(discord_id), name, world, token, iso(now)))
+    db.start_claim(discord_id, name, world, token, now)
     return token
 
 
 def renew_claim(db, discord_id, now):
     token = new_token()
-    with db.conn:
-        db.conn.execute("UPDATE character_claims SET token = ?, token_utc = ? WHERE discord_id = ?",
-                        (token, iso(now), str(discord_id)))
+    db.renew_claim(discord_id, token, now)
     return token
 
 
@@ -114,9 +101,7 @@ def cooldown_left(claim, now):
 
 
 def touch_claim(db, discord_id, now):
-    with db.conn:
-        db.conn.execute("UPDATE character_claims SET last_try_utc = ? WHERE discord_id = ?",
-                        (iso(now), str(discord_id)))
+    db.touch_claim(discord_id, now)
 
 
 def complete_claim(db, discord_id, profile, now):
@@ -125,20 +110,7 @@ def complete_claim(db, discord_id, profile, now):
     If another player held this Lodestone character, their link is removed (taking over is allowed because
     only someone who controls the profile can get here). Their signups keep pointing at nothing (FK SET NULL).
     """
-    did = str(discord_id)
-    with db.conn:
-        other = db.conn.execute("SELECT discord_id FROM characters WHERE lodestone_id = ? AND discord_id != ?",
-                                (profile.lodestone_id, did)).fetchone()
-        if other:
-            db.conn.execute("DELETE FROM characters WHERE lodestone_id = ?", (profile.lodestone_id,))
-        db.conn.execute(
-            """INSERT INTO characters (discord_id, lodestone_id, name, world, verified_utc) VALUES (?, ?, ?, ?, ?)
-               ON CONFLICT (lodestone_id) DO UPDATE SET name = excluded.name, world = excluded.world,
-                 verified_utc = excluded.verified_utc""",
-            (did, profile.lodestone_id, profile.name, profile.world, iso(now)))
-        db.conn.execute("DELETE FROM character_claims WHERE discord_id = ?", (did,))
-    row = db.conn.execute("SELECT * FROM characters WHERE lodestone_id = ?", (profile.lodestone_id,)).fetchone()
-    return row, (other["discord_id"] if other else None)
+    return db.complete_claim(discord_id, profile.lodestone_id, profile.name, profile.world, now)
 
 
 # ------------------------------------------------------------------ FFLogs sync
@@ -163,7 +135,4 @@ async def refresh(db, fflogs, char, now):
     if ident is None or ident.lodestone_id != char["lodestone_id"]:
         return char, False
     changed = (ident.name, ident.world) != (char["name"], char["world"])
-    with db.conn:
-        db.conn.execute("UPDATE characters SET name = ?, world = ?, fflogs_id = ?, synced_utc = ? WHERE id = ?",
-                        (ident.name, ident.world, ident.fflogs_id, iso(now), char["id"]))
-    return db.conn.execute("SELECT * FROM characters WHERE id = ?", (char["id"],)).fetchone(), changed
+    return db.sync_character(char["id"], ident.name, ident.world, ident.fflogs_id, now), changed

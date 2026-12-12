@@ -25,18 +25,20 @@ every problem at once.
 }
 ```
 
-* **Availability-only events (when2meet style, migration 0007):** `"mode": "availability"` (default `"roles"`) with an
-  optional `"party_size"` (1 to 100, default 8) only collects who can make which slot. `content` is then optional.
-  Players tick slots and nothing else (no roles, prog, limits or characters); there is no solver, draft, party or
-  export reminder, and those commands refuse such an event. `/run status` lists how many people ticked each slot and
-  how many full groups of `party_size` that makes; with `day` it names who is free. `party_size` is refused for
-  `roles` events: a role party's size and role mix come from `party` in `config.json` (custom role lists per event
-  are not built yet). Runs keep a placeholder fight so the schema stays unchanged.
+* **Availability-only events (when2meet style, migrations 0007 and 0034):** `"mode": "availability"` (default
+  `"roles"`) with an optional `"party_size"` (1 to 100, default 8) only collects who can make which slot. `content` is
+  then optional. Players tick slots and nothing else (no roles, prog, limits or characters); there is no solver, draft,
+  party, snapshot or export reminder, and those commands refuse such an event. **No cutoff:** `cutoff` and a day's
+  `cutoff_at` are refused ("each slot stays open until it starts"); a day's stored cutoff is its last slot start, and
+  events saved before keep resolving (their cutoff is ignored). `/run status` is a grid card (see
+  `running-events.md`). `party_size` is refused for `roles` events: a role party's size and role mix come from
+  `party` in `config.json` (custom role lists per event are not built yet). Runs keep a placeholder fight so the
+  schema stays unchanged.
 * Only `name` and `days` are required (and `content` for `roles` events). `days` is a list (a date, or an object that can override
   `first_start`, `last_start`, `slot_minutes` and `cutoff_at` for that day) or a range `{"from", "to"}`. Pick any
   days: skip some, or spread them over weeks, up to `max_run_days`.
-* A day's slot starts are `first_start`, then every `slot_minutes`, up to and including `last_start`. They no longer
-  have to sit on the old 08:00 grid. Slot times are in the grid timezone (`timezone` in `config.json`);
+* A day's slot starts are `first_start`, then every `slot_minutes`, up to and including `last_start`, at most 25 a day
+  (a player's slot menu holds 25). They no longer have to sit on the old 08:00 grid. Slot times are in the grid timezone (`timezone` in `config.json`);
   `cutoff_at`, `cutoff.time` and `open_at` are read in `cutoff_timezone` (default: the grid timezone; the guided
   form fills in the organizer's own timezone). It must be a real zone name like Europe/London: legacy names like EST
   are refused.

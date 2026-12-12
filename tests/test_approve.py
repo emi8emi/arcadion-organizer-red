@@ -233,3 +233,28 @@ def test_thread_names_and_messages_fit_discords_limits(ctx, make_run):
     approve(ctx, run["name"], D2)
     thread = next(iter(chan.threads.values()))
     assert len(thread.name) <= 100 and all(len(m["content"]) <= 2000 for m in thread.sent)
+
+
+def test_two_postings_of_a_day_at_once_make_one_thread_per_party(ctx, make_run, clock):
+    """Approve pressed twice (or approve while the retry loop posts the day): the second waits and finds them posted."""
+    import asyncio
+    from bot.posting import post_day_parties
+    run, ids = setup_day(ctx, make_run, (S2, S2B))
+    chan = FakeParties()
+    attach(ctx, chan)
+    slow = chan.create_thread
+
+    async def create_thread(*a, **kw):
+        await asyncio.sleep(0)                           # Discord takes a moment: the other posting gets a turn
+        return await slow(*a, **kw)
+    chan.create_thread = create_thread
+    it = approve(ctx)                                    # confirms the day (and posts it once)
+    assert len(chan.threads) == 2, it.text
+    with ctx.db.conn:                                    # as if that posting had failed before any thread
+        ctx.db.conn.execute("UPDATE parties SET message_id = NULL, thread_id = NULL WHERE run_id = ?", (run["id"],))
+
+    async def both():
+        await asyncio.gather(post_day_parties(ctx, run, D2, chan), post_day_parties(ctx, run, D2, chan))
+    before = len(chan.threads)
+    run_async(both())
+    assert len(chan.threads) - before == 2               # two parties, one new thread each

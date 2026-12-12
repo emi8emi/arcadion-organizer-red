@@ -29,12 +29,7 @@ def for_players(db, ids, cfg=None, now=None):
     ids = [str(i) for i in ids]
     if not ids:
         return {}
-    marks = ", ".join("?" for _ in ids)
-    played = {r["discord_id"]: r["n"] for r in db.conn.execute(
-        f"SELECT discord_id, COUNT(*) AS n FROM play_log WHERE discord_id IN ({marks}) GROUP BY discord_id", ids)}
-    missed = {r["player_id"]: r["n"] for r in db.conn.execute(
-        f"SELECT player_id, COUNT(*) AS n FROM party_changes WHERE reason_code = 'no_show' "
-        f"AND kind IN ('swap', 'remove') AND player_id IN ({marks}) GROUP BY player_id", ids)}
+    played, missed = db.play_counts(ids), db.no_show_counts(ids)
     cut = {}
     if cfg is not None and now is not None:
         from .votes import holdback_penalties
