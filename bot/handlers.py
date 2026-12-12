@@ -24,7 +24,7 @@ from .grid import parse_date, parse_local_datetime
 from .services import (day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
                        profile_text, server_setting, signup_open, tick_lines, user_tz, valid_timezone,
                        validate_limits)
-from .snapshots import ensure_snapshot
+from .snapshots import ensure_snapshot, freeze_closed_days
 from .solver_io import DraftError, build_signups, fingerprint, import_draft, is_note
 from .posting import post_day_parties
 from .parties import apply_swap, plan_import
@@ -366,6 +366,7 @@ async def _limits_for(ctx, interaction, run, max_per_day, max_per_run, drop_chec
             err = "Max per run cannot be smaller than your max per day."
         if err:
             return await say(interaction, err)
+        freeze_closed_days(ctx)
         ctx.db.upsert_player(interaction.user.id, interaction.user.display_name, now=ctx.now())
         ctx.db.set_limits(run["id"], interaction.user.id, ctx.cfg, max_per_day=max_per_day,
                           max_per_run=max_per_run, drop_checkpoints=drop_checkpoints)

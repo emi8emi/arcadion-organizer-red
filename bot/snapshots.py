@@ -35,6 +35,15 @@ def take_due_snapshots(db, now, cfg):
     return taken
 
 
+def freeze_closed_days(ctx):
+    """Before a player's edit: snapshot any day whose cutoff just passed, so the edit lands after it (the loop takes
+    snapshots once a minute). Never in the way of the edit."""
+    try:
+        take_due_snapshots(ctx.db, ctx.now(), ctx.cfg)
+    except Exception:
+        log.exception("snapshot before an edit failed")
+
+
 def ensure_snapshot(ctx, run, day):
     """Lazy snapshot for a closed day that has none (the loop did not get to it yet, or was down).
 

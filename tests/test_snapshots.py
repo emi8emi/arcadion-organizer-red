@@ -312,3 +312,16 @@ def test_real_solver_round_trip_survives_a_profile_edit_after_the_cutoff(ctx, ma
     ctx.db.upsert_player(1, "Renamed", roles=["melee"], prog_index=12, fight_id=1)         # edited while the solver ran
     summary = import_draft(ctx.db, run, json.loads(out.read_text()), ctx.cfg, D2)
     assert summary["parties"] == 1 and summary["seated"] == 8
+
+
+def test_an_edit_in_the_minute_after_a_cutoff_does_not_land_in_that_days_snapshot(ctx, make_run, clock):
+    """Prog stays editable while Tuesday is open; Monday's snapshot is still keeping the prog Monday closed with."""
+    from bot.views import AvailabilityView
+    run, ids = world(ctx, make_run, clock)
+    p1 = ids[0]
+    before = ctx.db.get_player(p1, 1)["prog_index"]
+    view = AvailabilityView(ctx, run, p1, "P1")
+    view.prog_select._values = [str(before + 3)]
+    run_async(view.prog_select.callback(player(p1)))
+    assert ctx.db.get_player(p1, 1)["prog_index"] == before + 3
+    assert ctx.db.snapshot_rows(run["id"], D2)[str(p1)]["prog_index"] == before

@@ -8,6 +8,7 @@ from .config import ROLES, role_label
 from .db import parse_iso, split_roles
 from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, submit_holdbacks, submit_nobody,
                     time_reason, run_cleanup_days)
+from .snapshots import freeze_closed_days
 from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
                        profile_text, signup_open, snapshot_note, tick_lines, slot_time_label, tz_label, user_tz,
                        validate_limits)
@@ -183,6 +184,8 @@ class AvailabilityView(discord.ui.View):
         if not ok:
             await interaction.response.edit_message(content=why, view=None)
             self.stop()
+        else:
+            freeze_closed_days(self.ctx)
         return ok
 
     async def guard_day(self, interaction):
