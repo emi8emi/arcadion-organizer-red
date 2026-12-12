@@ -84,3 +84,20 @@ def test_the_first_transaction_after_the_database_dropped_the_connection_reconne
     with conn:
         conn.execute("INSERT INTO reconnect_probe VALUES (1)")
     assert admin.execute("SELECT count(*) FROM reconnect_probe").fetchone()[0] == 1
+
+
+def test_credentials_can_come_from_the_environment_instead_of_the_url(db_url, monkeypatch):
+    """docker-compose passes PGUSER / PGPASSWORD, so a password with @ / : # % can't break the URL."""
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+    parts = conninfo_to_dict(db_url)
+    monkeypatch.setenv("PGUSER", parts.pop("user"))
+    monkeypatch.setenv("PGPASSWORD", parts.pop("password", "") or "")
+    conn = Conn(make_conninfo(**parts))
+    assert conn.execute("SELECT 1").fetchone()[0] == 1
+
+
+def test_compose_keeps_the_password_out_of_the_database_url():
+    from pathlib import Path
+    compose = (Path(__file__).resolve().parent.parent / "docker-compose.yml").read_text()
+    urls = [line for line in compose.splitlines() if "DATABASE_URL:" in line]
+    assert urls and not any("POSTGRES_PASSWORD" in line for line in urls)
