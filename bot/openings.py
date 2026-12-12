@@ -35,6 +35,8 @@ async def announce(ctx, run, rows):
         return ""
     try:
         await post_announcement(ctx, run, rows, channel_id)
+    except OtherServer:
+        return f"\n⚠ <#{channel_id}> is not a channel of this server, so I didn't post the announcement there."
     except Exception as e:
         log.warning("could not post the announcement of %s in channel %s", run["name"], channel_id, exc_info=True)
         text = (f"\n⚠ I could not post the announcement in <#{channel_id}>. I need View Channel and Send Messages "
@@ -48,10 +50,17 @@ async def announce(ctx, run, rows):
     return f"\nAnnounced in <#{channel_id}>."
 
 
+class OtherServer(Exception):
+    """The announce channel (an id typed into an event file) belongs to another server."""
+
+
 async def post_announcement(ctx, run, rows, channel_id):
-    """Post the announcement now (raises what Discord raises) and remember it, with the card's hash."""
+    """Post the announcement now (raises what Discord raises, or OtherServer) and remember it, with the card's hash."""
     from .announce_card import card_hash
     channel = await ctx.get_channel(int(channel_id))
+    guild = getattr(channel, "guild", None)
+    if guild is not None and str(guild.id) != str(run["guild_id"]):
+        raise OtherServer(channel_id)
     content, card, view = await announcement(ctx, ctx.db.run(run["id"]))
     message = await channel.send(content, embed=card, **({"view": view} if view else {}),
                                  allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False))
@@ -68,7 +77,10 @@ async def _retry_announce(ctx, payload):
     channel_id = (spec.get("announce") or {}).get("channel_id")
     if not channel_id:
         return None
-    await post_announcement(ctx, run, ctx.db.run_days(run["id"]), channel_id)
+    try:
+        await post_announcement(ctx, run, ctx.db.run_days(run["id"]), channel_id)
+    except OtherServer:
+        return None
     return True
 
 

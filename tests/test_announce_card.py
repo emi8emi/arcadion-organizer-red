@@ -169,3 +169,13 @@ def test_a_retry_that_is_still_refused_stays_queued(ctx, chan):
     assert run_async(retries.RUNNERS["announce_edit"](ctx, {"run_id": run["id"]})) is False
     chan.messages.clear()                                            # then the message is deleted by hand
     assert run_async(retries.RUNNERS["announce_edit"](ctx, {"run_id": run["id"]})) is None
+
+
+def test_an_announce_channel_of_another_server_is_refused(ctx, chan):
+    from types import SimpleNamespace
+    chan.guild = SimpleNamespace(id=999)                               # the event file named someone else's channel
+    run_async(handlers.submit_event(ctx, organizer(), spec(name="Elsewhere", announce={"channel_id": "11"})))
+    it = organizer()
+    run_async(handlers.run_open(ctx, it, "Elsewhere"))
+    assert chan.sent == [] and "not a channel of this server" in it.text
+    assert ctx.db.get_run(100, "Elsewhere")["announce_message_id"] is None
