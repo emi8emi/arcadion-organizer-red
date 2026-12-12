@@ -444,3 +444,15 @@ def test_drop_checkpoints_count_from_the_ready_prog(ctx, world, claim, shown, ov
     assert p1["scores"]["ready_prog"] == ready and p1["scores"]["drop_checkpoints"] == 1
     cfg = json.loads((SOLVER_DIR / "config.json").read_text())
     assert set(solve.compatible_targets(p1, solve.Fight(data["fight"], cfg["phase_cross_cost"]), cfg)) == allowed
+
+
+def test_renaming_the_event_after_an_export_does_not_make_its_draft_stale(ctx, make_run):
+    from bot import run_edit
+    run = make_run("Typo week 1")
+    add_player(ctx, run, 1, ["melee"], 3, [SLOT])
+    day = SLOT[:10]
+    before, _ = build_signups(ctx.db, run, ctx.cfg, day)
+    ctx.db.mark_exported(run["id"], day, NOW)
+    ok, _ = run_edit.edit_details(ctx, run, "Fixed week 1", None)
+    after, _ = build_signups(ctx.db, ctx.db.run(run["id"]), ctx.cfg, day)
+    assert ok and fingerprint(after) == fingerprint(before)

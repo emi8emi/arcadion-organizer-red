@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 31
+REQUIRED_SCHEMA_VERSION = 32
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -360,7 +360,10 @@ class DB:
                                  (run_id, limit)).fetchall()
 
     def mark_exported(self, run_id, day, now):
+        """The day was exported; the event's name at its first export stays its name in that day's exports."""
         with self.conn:
+            self.conn.execute("UPDATE run_days SET export_name = COALESCE(export_name, "
+                              "(SELECT name FROM runs WHERE id = ?)) WHERE run_id = ? AND day = ?", (run_id, run_id, day))
             self.conn.execute("UPDATE run_days SET exported_utc = ? WHERE run_id = ? AND day = ?",
                               (iso(now), run_id, day))
 

@@ -60,6 +60,12 @@ def drop_units(pos, prog, n_checkpoints):
     return abs(pos[prog] - pos[max(prog - n_checkpoints, 0)])
 
 
+def _export_name(db, run, day):
+    """The event's name as the day was first exported (a rename since must not make its draft stale)."""
+    row = db.run_day(run["id"], day) if day else None
+    return (row["export_name"] if row is not None and row["export_name"] else None) or run["name"]
+
+
 def _player_sort_key(discord_id):
     return (len(discord_id), discord_id)
 
@@ -209,7 +215,7 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
     fight = db.fight(run["fight_id"])
     data = {
         "version": EXPORT_VERSION,
-        "run": {"name": run["name"], "timezone": cfg["timezone"]},
+        "run": {"name": _export_name(db, run, day), "timezone": cfg["timezone"]},
         "fight": {"name": fight["name"],
                   "checkpoints": export_checkpoints(cfg, fight, checkpoints)},
         "slots": slots,
