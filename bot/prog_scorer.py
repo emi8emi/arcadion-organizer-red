@@ -61,7 +61,7 @@ PLAYER_META_QUERY = """
 query ($code: String!) {
   reportData { report(code: $code) {
     startTime
-    fights { id name startTime endTime kill fightPercentage bossPercentage encounterID friendlyPlayers }
+    fights { id name startTime endTime kill fightPercentage bossPercentage encounterID difficulty friendlyPlayers }
     masterData { actors { id name type subType%s } abilities { gameID name } }
   } }
 }"""
@@ -139,9 +139,10 @@ def _flat(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
-def player_pulls(client, code, name, encounter, server=None):
+def player_pulls(client, code, name, encounter, server=None, difficulty=None):
     """-> (meta, [fights]): the pulls of `encounter` in this report that the player was in.
-    With `server` (name or slug), same-name players from other worlds are told apart when FFLogs reports a world."""
+    With `server` (name or slug), same-name players from other worlds are told apart when FFLogs reports a world.
+    With `difficulty` (the file's `fflogs.difficulty`), only pulls of it: normal mode shares the savage encounter id."""
     meta = None
     if server:
         try:
@@ -153,7 +154,8 @@ def player_pulls(client, code, name, encounter, server=None):
     ids = {a["id"] for a in meta["masterData"]["actors"]
            if a.get("type") == "Player" and a["name"].lower() == name.lower()
            and (not server or not a.get("server") or _flat(a["server"]) == _flat(server))}
-    fights = [f for f in meta["fights"] if f.get("encounterID") == encounter and ids & set(f.get("friendlyPlayers") or [])]
+    fights = [f for f in meta["fights"] if f.get("encounterID") == encounter and ids & set(f.get("friendlyPlayers") or [])
+              and (not difficulty or f.get("difficulty") == difficulty)]
     return meta, fights
 
 
@@ -220,7 +222,8 @@ def score_player(client, doc, state, name, encounter, reports=None, count=10, se
     check_state(state, doc, name, encounter)
     codes = reports or recent_reports(client, count, name, server, region, fflogs_id)
     for code in codes:
-        meta, fights = player_pulls(client, code, name, encounter, server)
+        meta, fights = player_pulls(client, code, name, encounter, server,
+                                    ((doc or {}).get("fflogs") or {}).get("difficulty"))
         # pulls stored by an older version lack 'reached'/'at' and are scored again
         new = [f for f in fights if "reached" not in state["pulls"].get(f"{code}#{f['id']}", {})]
         if progress:
