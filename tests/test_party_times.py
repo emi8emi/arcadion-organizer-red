@@ -1,4 +1,4 @@
-"""The real start and end of a party: 🎮 We started and 🏁 We actually finished (migration 0022)."""
+"""The real start and end of a party: 🎮 We started and 🏁 Ended now (migration 0022)."""
 from datetime import datetime, timedelta, timezone
 
 from bot import parties, party_views
@@ -46,7 +46,7 @@ def test_we_started_moves_the_automatic_end_past_the_slot(ctx, make_run, clock):
     assert p["ended_utc"] == iso(START + timedelta(minutes=110))
     assert p["scheduled_end_utc"] == iso(START + timedelta(minutes=90))    # when it would have ended naturally
     assert f"pfinish:{pid}" in buttons(thread)
-    assert "We actually finished" in thread.sent[-1]["content"]           # told in the thread, not just a button
+    assert "Ended now" in thread.sent[-1]["content"]           # told in the thread, not just a button
 
 
 def test_we_started_is_for_members_and_organizers_once_and_in_its_window(ctx, make_run, clock):
@@ -57,7 +57,7 @@ def test_we_started_is_for_members_and_organizers_once_and_in_its_window(ctx, ma
     assert "only" in start(ctx, pid, who=99).text.lower() and not ctx.db.party(pid)["started_utc"]
     start(ctx, pid, who=500)                                               # an organizer may press it
     assert ctx.db.party(pid)["started_utc"] == iso(START - timedelta(minutes=10))
-    assert "already" in start(ctx, pid, who=2).text
+    assert "Already recorded" in start(ctx, pid, who=2).text
     assert ctx.db.party(pid)["started_utc"] == iso(START - timedelta(minutes=10))
 
 
@@ -81,14 +81,14 @@ def test_we_actually_finished_records_the_real_end_once(ctx, make_run, clock):
                                                           (p["slot_id"],))}
     assert minutes == {130}                                                 # real start to real end
     assert f"pfinish:{pid}" not in buttons(thread)
-    assert "already" in finish(ctx, pid).text
+    assert "Already recorded" in finish(ctx, pid).text
     assert party_window(ctx, p) == (START - timedelta(minutes=30), START + timedelta(minutes=180))   # slot start: 🎮 was late
 
 
 def test_we_actually_finished_needs_an_automatic_end_within_the_hour(ctx, make_run, clock):
     run, pid, thread, chan = approved(ctx, make_run)
     clock["now"] = START + timedelta(minutes=30)
-    assert "automatically" in finish(ctx, pid).text and not ctx.db.party(pid)["finished_utc"]
+    assert "automatic end" in finish(ctx, pid).text and not ctx.db.party(pid)["finished_utc"]
     clock["now"] = START + timedelta(minutes=90)
     run_async(parties.auto_end_parties(ctx))
     clock["now"] = START + timedelta(minutes=151)                           # 61 minutes after the automatic end
@@ -101,7 +101,7 @@ def test_an_early_end_with_the_button_has_no_finish_button(ctx, make_run, clock)
     clock["now"] = START + timedelta(minutes=60)
     end_it(ctx, pid, 1)
     assert f"pfinish:{pid}" not in buttons(thread)
-    assert "automatically" in finish(ctx, pid).text
+    assert "automatic end" in finish(ctx, pid).text
 
 
 def test_undo_after_a_real_end_forgets_it(ctx, make_run, clock):
@@ -149,7 +149,7 @@ def test_an_automatic_end_cannot_be_undone_since_it_would_end_again(ctx, make_ru
     clock["now"] = START + timedelta(minutes=95)
     run_async(parties.auto_end_parties(ctx))
     org = press(ctx, pid, organizer(user_id=500))
-    assert "Undo it?" not in org.text and "🏁 We actually finished" in org.text
+    assert "Undo it?" not in org.text and "🏁 Ended now" in org.text
     assert not org.response.sent[0].get("view")
 
 

@@ -1,5 +1,6 @@
 """The announcement card: posted when an event opens, then kept true by editing it (never reposting, which would
-ping the role again). `render_card` builds it from the database; `refresh_card` edits the message only when the
+ping the role again). Two embeds: the dates card (title and one field per day), then the message card (the
+organizer's message, the sign-up line and the lyric footer), with the buttons under both. `render_card` builds it from the database; `refresh_card` edits the message only when the
 result changed. A refused edit is retried through bot/retries.py and always re-renders, so a retry never shows an
 old state. Its buttons (Sign up, My schedule) are bound to the event and survive restarts."""
 import hashlib
@@ -35,8 +36,10 @@ def _day_value(ctx, run, row):
     return "closed"
 
 
-def render_card(ctx, run):
-    """(content, embed, view or None). The content is only the role ping (pings inside an embed don't notify)."""
+def render_card(ctx, run, lyric=None):
+    """(content, [dates card, message card], view or None). The content is only the role ping (pings inside an
+    embed don't notify). The message card is left out when it would be empty (no message, no sign-up line, no
+    lyric)."""
     _, spec = channel_of(ctx, run)
     a = spec.get("announce") or {}
     ping = f"<@&{a['ping_role_id']}>" if a.get("ping_role_id") else None
@@ -45,11 +48,16 @@ def render_card(ctx, run):
     signups = any(day_accepts_signups(ctx, run, r) for r in rows)
     text = (a.get("message") + "\n\n") if a.get("message") else ""
     if signups:
-        text += "➜ Press **📅 Sign up** below (or use /availability). Each day closes at its time below."
-    card = discord.Embed(title=f"{run['name']} — {TITLES[phase]}"[:256], color=ANNOUNCE_COLOR,
-                         description=text[:4000] or None)
+        text += "➜ Press **📅 Sign up** below (or use /availability). Each day closes at its time above."
+    dates = discord.Embed(title=f"{run['name']} — {TITLES[phase]}"[:256], color=ANNOUNCE_COLOR)
     for r in rows[:25]:
-        card.add_field(name=f"📅 {day_label(r['day'])}", value=_day_value(ctx, run, r), inline=True)
+        dates.add_field(name=f"📅 {day_label(r['day'])}", value=_day_value(ctx, run, r), inline=True)
+    embeds = [dates]
+    if text or lyric:
+        message = discord.Embed(color=ANNOUNCE_COLOR, description=text.strip()[:4000] or None)
+        if lyric:
+            message.set_footer(text=lyric)
+        embeds.append(message)
     items = []
     if signups:
         items.append(AnnounceButton("signup", run["id"]))
@@ -60,13 +68,17 @@ def render_card(ctx, run):
         view = discord.ui.View(timeout=None)
         for item in items:
             view.add_item(item)
-    return ping, card, view
+    return ping, embeds, view
 
 
-def card_hash(content, embed, view):
+def card_hash(content, embeds, view):
     """What the card shows, without the lyric footer (that one is kept as it was posted)."""
-    shown = embed.to_dict()
-    shown.pop("footer", None)
+    shown = []
+    for e in embeds:
+        d = e.to_dict()
+        d.pop("footer", None)
+        if set(d) - {"type", "color", "flags"}:       # a message card holding only the lyric shows nothing else
+            shown.append(d)
     buttons = [c.custom_id for c in view.children] if view else []
     return hashlib.sha256(json.dumps([content, shown, buttons], sort_keys=True).encode()).hexdigest()
 
@@ -78,17 +90,18 @@ async def refresh_card(ctx, run):
     channel_id, _ = channel_of(ctx, run)
     if not channel_id:
         return False
-    content, embed, view = render_card(ctx, run)
-    h = card_hash(content, embed, view)
+    content, embeds, view = render_card(ctx, run)
+    h = card_hash(content, embeds, view)
     if h == run["card_hash"]:
         return False
     try:
         channel = await ctx.get_channel(int(channel_id))
         message = await channel.fetch_message(int(run["announce_message_id"]))
-        old = (getattr(message, "embeds", None) or [None])[0]
-        if old is not None and old.footer and old.footer.text:
-            embed.set_footer(text=old.footer.text)
-        await message.edit(content=content, embed=embed, view=view)
+        lyric = next((e.footer.text for e in getattr(message, "embeds", None) or []     # kept as it was posted
+                      if e.footer and e.footer.text), None)
+        if lyric:
+            content, embeds, view = render_card(ctx, run, lyric)
+        await message.edit(content=content, embeds=embeds, view=view)
     except discord.NotFound:
         ctx.db.set_announce_message(run["id"], None)          # deleted by hand: nothing to keep up to date
         return False

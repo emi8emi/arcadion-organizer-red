@@ -142,10 +142,9 @@ Parties approved before per-party threads existed keep their shared slot thread.
 * **🎮 We started** (any member, or an organizer; once): press when the lockout really starts, from 30 minutes before
   the slot until its end. The party then ends automatically the slot's length after that moment, even past the
   slot's scheduled end; ratings and thread cleanup follow that end. The thread is told when it will end.
-* **🏁 We actually finished** (any member, or an organizer; once): shows after an automatic end, and the thread is
-  told about it. Press when the party really finished, at most 1 hour after the automatic end (later presses are
-  refused). It records the real end, corrects the play time (real start to real end), and widens the FFLogs lookup to
-  the real start and end.
+* **🏁 Ended now** (any member or an organizer; once): shows after an automatic end, and the thread is told about
+  it. Press it when the party actually stops, within 1 hour of the automatic end. It fixes the play time (real start
+  to real end) and widens the FFLogs search to the real end.
 * **Stored times:** a party keeps its natural end (`scheduled_end_utc`, the slot's end), its automatic or button end
   (`ended_utc`, `ended_by`), its real start (`started_utc`) and its real end (`finished_utc`). The FFLogs lookup
   searches from the real start (else the slot's start) to the real end (else the end) ± `prog_window_margin_minutes`.

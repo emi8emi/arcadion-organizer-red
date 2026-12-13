@@ -164,8 +164,8 @@ def reopen_day(ctx, run, row, actor_id):
             f"{discord.utils.format_dt(parse_iso(row['planned_cutoff_utc']), 'F')} again.")
 
 
-CANCEL_NOTICE = ("This event was cancelled. You can still play this party if you want to, and you can still press "
-                 "Help if something comes up, but an organizer might not be around to help.")
+CANCEL_NOTICE = ("This event was cancelled. You can still play this party if you like, and Help still works, but "
+                 "an organizer may not be around.")
 
 
 def cancel_event(ctx, run, actor_id):

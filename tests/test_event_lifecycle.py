@@ -138,8 +138,7 @@ from bot.solver_io import import_draft                                         #
 from conftest import S2, S3, add_party_players, at, confirm, draft_for_day, organizer, run_async   # noqa: E402
 from test_retries import G, Server, forbidden                                  # noqa: E402,F401
 
-NOTICE = ("This event was cancelled. You can still play this party if you want to, and you can still press Help if "
-          "something comes up, but an organizer might not be around to help.")
+from bot.run_edit import CANCEL_NOTICE as NOTICE                             # noqa: E402
 
 
 def party_on(ctx, run, day, slot, first_id, thread=None):

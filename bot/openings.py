@@ -16,15 +16,11 @@ ANNOUNCE_COLOR = 0x8E6CEF
 
 
 async def announcement(ctx, run):
-    """The message posted when an event opens: (content, embed, view), as `announce_card.render_card` builds it,
-    plus a lyric footer when the server has a lyrics source (/settings set lyrics)."""
+    """The message posted when an event opens: (content, embeds, view), as `announce_card.render_card` builds it,
+    with a lyric footer on the message card when the server has a lyrics source (/settings set lyrics)."""
     from .announce_card import render_card
     from .lyrics import footer
-    content, card, view = render_card(ctx, run)
-    lyric = await footer(ctx, run["guild_id"])
-    if lyric:
-        card.set_footer(text=lyric)
-    return content, card, view
+    return render_card(ctx, run, await footer(ctx, run["guild_id"]))
 
 
 async def announce(ctx, run, rows):
@@ -61,11 +57,11 @@ async def post_announcement(ctx, run, rows, channel_id):
     guild = getattr(channel, "guild", None)
     if guild is not None and str(guild.id) != str(run["guild_id"]):
         raise OtherServer(channel_id)
-    content, card, view = await announcement(ctx, ctx.db.run(run["id"]))
-    message = await channel.send(content, embed=card, **({"view": view} if view else {}),
+    content, embeds, view = await announcement(ctx, ctx.db.run(run["id"]))
+    message = await channel.send(content, embeds=embeds, **({"view": view} if view else {}),
                                  allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False))
     ctx.db.set_announce_message(run["id"], message.id)
-    ctx.db.set_card_hash(run["id"], card_hash(content, card, view))
+    ctx.db.set_card_hash(run["id"], card_hash(content, embeds, view))
 
 
 @retries.runner("announce")

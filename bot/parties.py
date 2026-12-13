@@ -191,15 +191,15 @@ async def post_party_rating_prompt(ctx, party_id):
     from .views import RatePromptView
     party = ctx.db.party(party_id)
     thread = await thread_of(ctx, party) if party else None
-    if thread is None:
+    if thread is None or not ctx.db.claim_party_rating(party_id, ctx.now()):   # the minute loop got there first
         return False
     try:
         from .posting import RATE_PROMPT
         await thread.send(RATE_PROMPT.format(what="party"), view=RatePromptView([party]))
     except Exception:
         log.exception("could not post the rating prompt of party %s", party_id)
+        ctx.db.release_party_rating(party_id)             # the minute loop tries again
         return False
-    ctx.db.mark_party_rating_posted(party_id, ctx.now())
     return True
 
 
@@ -233,9 +233,8 @@ async def auto_end_parties(ctx):
     return [party_id for party_id, _ in ended]
 
 
-TIME_UP = ("⏰ The party's time is up, so I marked it as ended. Still in there? Press **🏁 We actually finished** "
-           "when you're done (within an hour), so we know how long you really played and can find the right logs "
-           "for your prog.")
+TIME_UP = ("⏰ Time's up, so I marked the party as ended. Still playing? Press **🏁 Ended now** when you stop "
+           "(within the hour) so your play time and logs match.")
 
 
 async def say_in_thread(ctx, party_id, text, mentions=None):

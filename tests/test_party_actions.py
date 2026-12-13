@@ -85,7 +85,7 @@ def test_approving_stores_the_solvers_parties_and_edits_do_not_touch_them(ctx, m
 def test_ended_is_refused_before_the_slot_starts(ctx, make_run, clock):
     run, pid, thread, chan = approved(ctx, make_run)
     it = press(ctx, pid, player(1))
-    assert "has not started yet" in it.text and not it.response.sent[0].get("view")
+    assert "Too early" in it.text and not it.response.sent[0].get("view")
 
 
 def test_a_party_ended_by_someone_else_meanwhile_is_not_ended_twice(ctx, make_run, clock, monkeypatch):
@@ -110,7 +110,7 @@ def test_a_member_confirms_and_the_party_is_done_with_play_time_and_a_rate_butto
     run, pid, thread, chan = approved(ctx, make_run)
     at(clock, "2026-11-02T22:40")                                      # 40 minutes into the slot
     it = press(ctx, pid, player(3))
-    assert "Mark it as ended?" in it.text and it.response.sent[0]["view"] is not None
+    assert "mark it as ended?" in it.text and it.response.sent[0]["view"] is not None
     assert ctx.db.party(pid)["status"] == "confirmed"                  # asking changes nothing
     done = end_it(ctx, pid, 3)
     assert "Marked as ended" in done.text
@@ -127,7 +127,7 @@ def test_cancelling_the_confirmation_changes_nothing_and_non_members_are_refused
     run, pid, thread, chan = approved(ctx, make_run)
     at(clock, "2026-11-02T22:40")
     stranger = press(ctx, pid, player(99))
-    assert "Only the players" in stranger.text
+    assert "Only this party's players" in stranger.text
     view = party_views.EndConfirmView(ctx, pid, "3", False)
     cancel = player(3)
     run_async(view.cancel.callback(cancel))
@@ -142,7 +142,7 @@ def test_organizer_override_and_undo(ctx, make_run, clock):
     run_async(party_views.confirm_end(ctx, organizer(user_id=500), pid, True))
     assert [c["kind"] for c in ctx.db.party_changes(pid)] == ["end_override"]
     member = press(ctx, pid, player(3))                                # a member only learns it ended
-    assert "already marked ended" in member.text and not member.response.sent[0].get("view")
+    assert "Already ended" in member.text and not member.response.sent[0].get("view")
     org = press(ctx, pid, organizer(user_id=500))
     assert "Undo it?" in org.text
     undo = organizer(user_id=500)
@@ -518,3 +518,43 @@ def test_import_refuses_a_party_of_another_server(ctx, make_run, clock):
     run_async(handlers.party_import(ctx, it, FakeAttachment(json.dumps(data).encode())))
     assert "not approved" in it.text or "not a party of this server" in it.text
     assert "8" in {m["discord_id"] for m in ctx.db.party_members(pid)}                 # nothing changed
+
+
+def rate_prompts(thread):
+    return [m for m in thread.sent if "share your feedback" in (m.get("content") or "")]
+
+
+def test_the_minute_loop_during_party_ended_posts_no_second_rate_prompt(ctx, make_run, clock):
+    """The loop runs while the button is still posting (it waits on Discord): one rate prompt, not two."""
+    from bot import posting
+    run, pid, thread, chan = approved(ctx, make_run)
+    at(clock, "2026-11-02T22:40")
+    real, ran = thread.send, []
+
+    async def send(content=None, **kw):
+        if "share your feedback" in (content or "") and not ran:
+            ran.append(1)
+            await posting.post_rating_prompts(ctx)               # the minute loop ticks mid-send
+        return await real(content, **kw)
+    thread.send = send
+    end_it(ctx, pid, 3)
+    run_async(posting.post_rating_prompts(ctx))
+    assert ran and len(rate_prompts(thread)) == 1
+
+
+def test_a_failed_rate_prompt_from_the_button_is_left_to_the_minute_loop(ctx, make_run, clock):
+    from bot import posting
+    run, pid, thread, chan = approved(ctx, make_run)
+    at(clock, "2026-11-02T22:40")
+    real = thread.send
+
+    async def broken(content=None, **kw):
+        if "share your feedback" in (content or ""):
+            raise RuntimeError("Discord hiccup")
+        return await real(content, **kw)
+    thread.send = broken
+    end_it(ctx, pid, 3)
+    assert rate_prompts(thread) == [] and ctx.db.party(pid)["rating_posted_utc"] is None
+    thread.send = real
+    run_async(posting.post_rating_prompts(ctx))
+    assert len(rate_prompts(thread)) == 1

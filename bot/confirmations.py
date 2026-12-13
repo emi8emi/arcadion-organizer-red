@@ -431,7 +431,7 @@ def confirmation_dm_text(db, run, slot, discord_id):
              f"When: {discord.utils.format_dt(start, 'F')} ({discord.utils.format_dt(start, 'R')})"]
     url = thread_url(run, thread_id)
     lines.append(f"Party thread: {url}" if url else
-                 "The party thread does not exist yet: it is created when the organizers approve the parties.")
+                 "Party thread: posted once the organizers approve the parties.")
     return "\n".join(lines)
 
 
