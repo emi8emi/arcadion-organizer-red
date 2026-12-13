@@ -191,15 +191,15 @@ async def post_party_rating_prompt(ctx, party_id):
     from .views import RatePromptView
     party = ctx.db.party(party_id)
     thread = await thread_of(ctx, party) if party else None
-    if thread is None:
+    if thread is None or not ctx.db.claim_party_rating(party_id, ctx.now()):   # the minute loop got there first
         return False
     try:
         from .posting import RATE_PROMPT
         await thread.send(RATE_PROMPT.format(what="party"), view=RatePromptView([party]))
     except Exception:
         log.exception("could not post the rating prompt of party %s", party_id)
+        ctx.db.release_party_rating(party_id)             # the minute loop tries again
         return False
-    ctx.db.mark_party_rating_posted(party_id, ctx.now())
     return True
 
 

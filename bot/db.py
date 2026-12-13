@@ -2093,6 +2093,17 @@ class DB:
             self.log_change(party, actor_id, "end_undo", now)
         return True
 
+    def claim_party_rating(self, party_id, now):
+        """Mark the rate prompt as posted before posting it: False when another path (button or minute loop)
+        already claimed it, so a party never gets two prompts. Release it if the post fails."""
+        with self.conn:
+            return self.conn.execute("UPDATE parties SET rating_posted_utc = ? WHERE id = ? AND rating_posted_utc "
+                                     "IS NULL", (iso(now), party_id)).rowcount == 1
+
+    def release_party_rating(self, party_id):
+        with self.conn:
+            self.conn.execute("UPDATE parties SET rating_posted_utc = NULL WHERE id = ?", (party_id,))
+
     def mark_party_rating_posted(self, party_id, now):
         with self.conn:
             self.conn.execute("UPDATE parties SET rating_posted_utc = ? WHERE id = ?", (iso(now), party_id))

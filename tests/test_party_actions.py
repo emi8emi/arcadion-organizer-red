@@ -518,3 +518,43 @@ def test_import_refuses_a_party_of_another_server(ctx, make_run, clock):
     run_async(handlers.party_import(ctx, it, FakeAttachment(json.dumps(data).encode())))
     assert "not approved" in it.text or "not a party of this server" in it.text
     assert "8" in {m["discord_id"] for m in ctx.db.party_members(pid)}                 # nothing changed
+
+
+def rate_prompts(thread):
+    return [m for m in thread.sent if "share your feedback" in (m.get("content") or "")]
+
+
+def test_the_minute_loop_during_party_ended_posts_no_second_rate_prompt(ctx, make_run, clock):
+    """The loop runs while the button is still posting (it waits on Discord): one rate prompt, not two."""
+    from bot import posting
+    run, pid, thread, chan = approved(ctx, make_run)
+    at(clock, "2026-11-02T22:40")
+    real, ran = thread.send, []
+
+    async def send(content=None, **kw):
+        if "share your feedback" in (content or "") and not ran:
+            ran.append(1)
+            await posting.post_rating_prompts(ctx)               # the minute loop ticks mid-send
+        return await real(content, **kw)
+    thread.send = send
+    end_it(ctx, pid, 3)
+    run_async(posting.post_rating_prompts(ctx))
+    assert ran and len(rate_prompts(thread)) == 1
+
+
+def test_a_failed_rate_prompt_from_the_button_is_left_to_the_minute_loop(ctx, make_run, clock):
+    from bot import posting
+    run, pid, thread, chan = approved(ctx, make_run)
+    at(clock, "2026-11-02T22:40")
+    real = thread.send
+
+    async def broken(content=None, **kw):
+        if "share your feedback" in (content or ""):
+            raise RuntimeError("Discord hiccup")
+        return await real(content, **kw)
+    thread.send = broken
+    end_it(ctx, pid, 3)
+    assert rate_prompts(thread) == [] and ctx.db.party(pid)["rating_posted_utc"] is None
+    thread.send = real
+    run_async(posting.post_rating_prompts(ctx))
+    assert len(rate_prompts(thread)) == 1

@@ -198,6 +198,9 @@ async def post_rating_prompts(ctx):
         groups.setdefault(ctx.db.party_thread_id(p), []).append(p)
     sent = 0
     for thread_id, parties in groups.items():
+        parties = [p for p in parties if ctx.db.claim_party_rating(p["id"], now)]   # the button may have posted
+        if not parties:
+            continue
         thread = await find_channel(ctx, thread_id)
         if thread is None:                                 # deleted, archived out of reach, or no access: stop trying
             log.warning("thread %s for %s is gone; no rating prompt (players can use /rate)",
@@ -214,7 +217,6 @@ async def post_rating_prompts(ctx):
                                                                         "party_ids": [p["id"] for p in parties]},
                         what=f"post the rate button of {parties[0]['slot_key'][:10]} {parties[0]['slot_key'][11:16]} ET "
                              "(I need Send Messages in Threads)"):
-                    continue                                   # anything else: next minute
-        for p in parties:
-            ctx.db.mark_party_rating_posted(p["id"], now)
+                    for p in parties:                          # anything else: next minute
+                        ctx.db.release_party_rating(p["id"])
     return sent
