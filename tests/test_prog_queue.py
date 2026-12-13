@@ -1,4 +1,5 @@
 """Automatic FFLogs lookups: new characters, and the members of a party that ended."""
+import logging
 from datetime import timedelta
 
 import pytest
@@ -1028,3 +1029,49 @@ def test_a_party_that_fails_to_finalize_does_not_stop_the_tick(ctx, make_run, cl
     clock["now"] = clock["now"] + timedelta(minutes=16)
     ctx.now = lambda: clock["now"]
     assert run_async(prog_queue.run_job(ctx, job)) is True                 # the tick goes on to the next job
+
+
+# ---------------------------------------------------------------- party-end search log
+
+def search_log(caplog):
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("party-end search")]
+
+
+def test_the_party_end_search_logs_what_it_found(ctx, make_run, clock, pulls, caplog):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(inside(ctx, pa), UP_TO(5))]
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    with caplog.at_level(logging.INFO, logger="raidbot"):
+        due(ctx, clock)
+    lines = search_log(caplog)
+    assert any(f"party {pa} " in s and "found report" in s and "Char 1" in s for s in lines), lines
+    assert any(f"party {pa} " in s and "reached checkpoint 5" in s and "8 of 8 members" in s for s in lines), lines
+
+
+def test_the_party_end_search_logs_waiting_and_giving_up(ctx, make_run, clock, pulls, caplog):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    with caplog.at_level(logging.INFO, logger="raidbot"):
+        for minutes in (16, 121, 721):
+            due(ctx, clock, minutes)
+    lines = search_log(caplog)
+    assert any("nothing in the slot window yet" in s and "again in 120 minutes" in s for s in lines), lines
+    assert any(f"party {pa} " in s and "no logs found" in s for s in lines), lines
+
+
+def test_the_party_end_search_logs_alts_skipped_for_the_budget(ctx, make_run, clock, pulls, caplog):
+    run, pa, pb = setup_party(ctx, make_run, clock)
+    ctx.fflogs = Budget(clock["now"], ctx, spent=3200)
+    for i in range(9, 17):
+        add_char(ctx, uid=i, name=f"Char {i}", fflogs_id=1000 + i)
+    add_alt(ctx, 3, "Alt Three", 3003)
+    end(ctx, pa)
+    end(ctx, pb)
+    prog_queue.enqueue_party_end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pb)
+    with caplog.at_level(logging.INFO, logger="raidbot"):
+        due(ctx, clock)
+    assert any(f"party {pa} " in s and "alt(s) skipped" in s for s in search_log(caplog)), search_log(caplog)

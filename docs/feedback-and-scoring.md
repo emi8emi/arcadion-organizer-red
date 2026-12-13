@@ -85,7 +85,10 @@ the database for pair-compatibility work later, but nobody is asked for them and
       back a scan of every linked character that often; a new prog point file queues `register`
       jobs for characters with nothing mapped on it. `prog_register_per_minute` (1) per minute. **Budget guard:**
       registrations and refreshes run only while this hour's points are under `prog_register_budget_share` (0.5) of
-      the limit, party-end lookups under `prog_party_budget_share` (0.9). Each scan logs its cost.
+      the limit, party-end lookups under `prog_party_budget_share` (0.9). Each scan logs its cost. Each party-end
+      lookup logs its steps as `party-end search of party <id> (<event> <slot>): …`: the report found and through
+      whose character, "nothing in the slot window yet" with the next try, alts skipped for the budget, giving up,
+      and the result (checkpoint reached, members with logs).
     * Reached prog never changes the selected prog: the selection stays the player's max and is only lowered by the
       demotion rule. The solver export carries the reached checkpoint as `players[].scores.verified_prog` (null if
       unknown); the solver ignores it for now, and it is not part of the draft fingerprint.

@@ -386,6 +386,17 @@ async def _try(ctx, char, doc, fight_id, start, end):
     return sorted({key.split("#")[0] for key in pulls})
 
 
+def _party_label(ctx, party):
+    """'party 12 (ULTRABLEH 2026-12-13T08:00)' for the log."""
+    run = ctx.db.run(party["run_id"])
+    return f"party {party['id']} ({run['name'] if run else '?'} {party['slot_key']})"
+
+
+def _point_label(doc, idx):
+    pt = next((p for p in doc.get("points") or [] if p["idx"] == idx), None)
+    return f"checkpoint {idx}" + (f" ({pt['phase']}: {pt['name']})" if pt else "")
+
+
 async def _search_party(ctx, job):
     party = ctx.db.party(job["party_id"])
     doc = _doc_of(ctx, job) if party is not None else None
@@ -402,6 +413,7 @@ async def _search_party(ctx, job):
         if codes:
             found_by = char
             break
+    label = _party_label(ctx, party)
     if not codes:
         alts = _alts(ctx, party["id"])
         if alts and await _alts_allowed(ctx, party["id"]):
@@ -410,8 +422,13 @@ async def _search_party(ctx, job):
                 if codes:
                     found_by = char
                     break
+        elif alts:
+            log.info("party-end search of %s: %d alt(s) skipped, the hourly FFLogs budget is needed for other "
+                     "waiting parties", label, len(alts))
     others = [c for c in ctx.db.party_member_characters(party["id"]).values() if c is not None]
     if codes:                                          # the report has everyone in it: no listing needed for them
+        log.info("party-end search of %s: found report %s through %s (window %s to %s UTC)", label, ", ".join(codes),
+                 found_by["name"], start.strftime("%m-%d %H:%M"), end.strftime("%m-%d %H:%M"))
         for char in others:
             if char["id"] != found_by["id"]:
                 await _score(ctx, char, doc, fight_id, codes)
@@ -421,9 +438,12 @@ async def _search_party(ctx, job):
         return
     waits = ctx.cfg.get("prog_party_retry_minutes", [120, 720])          # logs not uploaded (yet), or they are private
     if job["attempts"] < len(waits):
+        log.info("party-end search of %s: nothing in the slot window yet (%d character(s) tried); "
+                 "trying again in %d minutes", label, len(brought), waits[job["attempts"]])
         ctx.db.retry_prog_job(job["id"], ctx.now() + timedelta(minutes=waits[job["attempts"]]),
                               "no pulls in the slot yet")
         return
+    log.info("party-end search of %s: no logs found after %d tries; giving up", label, job["attempts"] + 1)
     for j in ctx.db.queued_prog_jobs_of_party(party["id"]):
         if j["report_code"] is None:
             ctx.db.finish_prog_job(j["id"], "no_logs", ctx.now())
@@ -458,6 +478,11 @@ def finalize_party(ctx, party_id):
     need = min(2, len(best))
     idx = max((i for i in set(best) if sum(1 for b in best if b >= i) >= need), default=None)
     ctx.db.set_party_fflogs(party_id, "checked" if best else "no_logs", idx, len(best), len(members), ctx.now())
+    if best:
+        log.info("party-end search of %s: reached %s, %d of %d members with logs in the window",
+                 _party_label(ctx, party), _point_label(doc, idx), len(best), len(members))
+    else:
+        log.info("party-end search of %s: no member has pulls in the window", _party_label(ctx, party))
     row = ctx.db.party_fflogs(party_id)
     if row["manual_check"] == "checking":              # a hand-given log was read: did it give the party a result?
         ctx.db.set_party_fflogs_manual_check(party_id, "ok" if best else "unconfirmed")
