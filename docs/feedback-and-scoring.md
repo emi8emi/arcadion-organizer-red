@@ -112,7 +112,7 @@ the database for pair-compatibility work later, but nobody is asked for them and
     `fightPercentage`), and shows how many reports had pulls, the top phase and whether the fight was cleared. Stores nothing.
   * **Party ended** (button, or the automatic end): one search for the party, `prog_party_delay_minutes` (15) later,
     reading only pulls inside the party's window: from the earlier of the slot's start and **🎮 We started** to the
-    real end (**🏁 We actually finished**, else the end), ± `prog_window_margin_minutes` (30). A margin stops at a party
+    real end (**🏁 Ended now**, else the end), ± `prog_window_margin_minutes` (30). A margin stops at a party
     with a player in common right before or after (its end, its 🎮 or slot start), so back-to-back parties don't take
     each other's pulls; the party's own time is never cut. A report counts when it ran into the window, so one log
     for the whole evening that started hours earlier is read.
@@ -130,7 +130,7 @@ the database for pair-compatibility work later, but nobody is asked for them and
       of the earlier ones as reached.
     The party's **furthest checkpoint** is the highest one at least two members reached in the window (one is enough
     when only one has logs); a member counts through any of their characters.
-  * **🏁 We actually finished** after the search: a waiting search gets the wider window and runs 15 minutes after the
+  * **🏁 Ended now** after the search: a waiting search gets the wider window and runs 15 minutes after the
     press (so the last pulls are uploaded); a finished one runs again. Pressed once per party.
   * **Organizers' channel** (no pings; posted by the FFLogs minute loop, once per stored result): how far the party got,
     how many members had logs, up to 5 report links and the party's thread, with **✅ Correct** / **❌ Wrong** (the latest

@@ -233,9 +233,8 @@ async def auto_end_parties(ctx):
     return [party_id for party_id, _ in ended]
 
 
-TIME_UP = ("⏰ The party's time is up, so I marked it as ended. Still in there? Press **🏁 We actually finished** "
-           "when you're done (within an hour), so we know how long you really played and can find the right logs "
-           "for your prog.")
+TIME_UP = ("⏰ Time's up, so I marked the party as ended. Still playing? Press **🏁 Ended now** when you stop "
+           "(within the hour) so your play time and logs match.")
 
 
 async def say_in_thread(ctx, party_id, text, mentions=None):

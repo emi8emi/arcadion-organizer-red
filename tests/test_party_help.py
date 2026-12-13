@@ -43,7 +43,7 @@ def test_pressing_again_clears_the_flag_and_outsiders_cannot_ask(ctx, make_run, 
     it = press(ctx, pid, organizer(user_id=500))
     assert ctx.db.party(pid)["help_requested_utc"] is None and "Marked as helped" in it.text
     stranger = press(ctx, pid, player(999))
-    assert "Only the players in this party" in stranger.text and not stranger.response.modals
+    assert "Only this party's players" in stranger.text and not stranger.response.modals
     assert ctx.db.party(pid)["help_requested_utc"] is None
 
 
@@ -111,8 +111,8 @@ def test_the_help_reply_only_says_the_organizers_were_told_when_they_were(ctx, m
     pid = parties[0]
     member = int(ctx.db.party_members(pid)[0]["discord_id"])
     it = submit_with(ctx, pid, player(member), "", private=False)          # no reminder channel, no organizer role
-    assert "organizers have been told" not in it.text.lower() and "thread" in it.text.lower()
+    assert "organizers are told" not in it.text.lower() and "thread" in it.text.lower()
     organizers_channel(ctx, run, chan)
     ctx.db.clear_party_help(pid)
     it = submit_with(ctx, pid, player(member), "", private=False)
-    assert "organizers have been told" in it.text.lower()
+    assert "organizers are told" in it.text.lower()

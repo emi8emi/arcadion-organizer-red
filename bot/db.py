@@ -2111,7 +2111,7 @@ class DB:
                                      (iso(now), party_id)).rowcount == 1
 
     def set_party_finished(self, party_id, now, minutes):
-        """'We actually finished': once, after an automatic end; the members' play time becomes `minutes`."""
+        """'Ended now': once, after an automatic end; the members' play time becomes `minutes`."""
         party = self.party(party_id)
         with self.conn:
             if self.conn.execute("UPDATE parties SET finished_utc = ? WHERE id = ? AND finished_utc IS NULL",

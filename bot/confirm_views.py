@@ -89,9 +89,8 @@ async def press_cancel(ctx, interaction, slot_id):
     slot, run, error = _check(ctx, interaction, slot_id)
     if error:
         return await _reply(interaction, error)
-    await _reply(interaction, "Why can't you make it? The default is that you are unavailable at this slot, which "
-                              "takes the slot out of your signup so the organizers can refill the party. Your reason is posted in the "
-                              "channel, so everyone sees it.",
+    await _reply(interaction, "Why can't you make it? By default this slot leaves your signup so the "
+                              "organizers can refill the party. Everyone in the channel sees your reason.",
                  view=DeclineView(ctx, slot_id, str(interaction.user.id)))
 
 
@@ -151,6 +150,6 @@ async def submit_decline(ctx, interaction, slot_id, code, text):
     me = str(interaction.user.id)
     effect = cf.apply_decline(ctx.db, run, slot, me, code, text, ctx.now())
     approved = any(p["status"] != "draft" for p, _ in cf.slot_parties(ctx.db, slot_id))
-    await _reply(interaction, f"Noted: {cf.cancel_label(code, text)}. {effect} Thank you for telling us.")
+    await _reply(interaction, f"Noted: {cf.cancel_label(code, text)}. {effect} Thanks for telling us.")
     await cf.refresh_prompts(ctx, slot_id)
     await cf.notify_decline(ctx, getattr(interaction, "channel", None), run, slot, me, code, text, approved)

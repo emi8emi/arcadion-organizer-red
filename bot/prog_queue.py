@@ -157,7 +157,7 @@ def party_window(ctx, party):
     """Where FFLogs is searched for a party's logs.
 
     From the earlier of the slot's start and "We started" (a late press must not lose the first pulls) to when it
-    really ended ("We actually finished", else its end), plus a margin on both sides. The margins stop at a
+    really ended ("Ended now", else its end), plus a margin on both sides. The margins stop at a
     neighbouring party with a player in common (its end before, its start after), so back-to-back parties don't take
     each other's pulls; the party's own time is never cut."""
     margin = timedelta(minutes=ctx.cfg.get("prog_window_margin_minutes", 30))
@@ -561,7 +561,7 @@ def notice_text(ctx, party_id):
     run = ctx.db.run(party["run_id"])
     what = (f"**{run['name']}** party {party['party_index'] + 1}, {day_label(party['slot_key'][:10])} "
             f"{party['slot_key'][11:16]} ET")
-    again = " (searched again after 🏁 We actually finished)" if party["finished_utc"] else ""
+    again = " (searched again after 🏁 Ended now)" if party["finished_utc"] else ""
     if row["status"] == "checked":
         points = {c["idx"]: c["name"] for c in ctx.db.checkpoints(run["fight_id"])}
         reached = points.get(row["reached_idx"], f"checkpoint {row['reached_idx']}")

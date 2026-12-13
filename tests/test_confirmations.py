@@ -370,7 +370,7 @@ def test_confirming_before_approval_dms_the_party_and_time_but_no_thread_yet(ctx
     (dm,) = it.user.dms
     role = next(m["role"] for _, ms in cf.slot_parties(ctx.db, slot_id(ctx, run)) for m in ms if m["discord_id"] == "3")
     assert "**Party 1** as " in dm and cf.role_label(role) in dm and "<t:" in dm
-    assert "does not exist yet" in dm and "discord.com/channels" not in dm
+    assert "once the organizers approve" in dm and "discord.com/channels" not in dm
     assert "couldn't DM" not in it.text
 
 
@@ -382,7 +382,7 @@ def test_confirming_after_approval_dms_the_thread_link(ctx, make_run):
     assert thread_id
     it = pressed(ctx, confirm_views.press_confirm, sid, 3)
     (dm,) = it.user.dms
-    assert f"https://discord.com/channels/{run['guild_id']}/{thread_id}" in dm and "does not exist yet" not in dm
+    assert f"https://discord.com/channels/{run['guild_id']}/{thread_id}" in dm and "once the organizers approve" not in dm
 
 
 def test_pressing_confirm_again_does_not_dm_again(ctx, make_run):

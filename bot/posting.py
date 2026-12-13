@@ -48,9 +48,9 @@ def party_message(run, slot, party, members, checkpoints, characters=None):
     if party["ended_utc"]:
         lines.extend([
             "---",
+            f"✅ Ended {discord.utils.format_dt(parse_iso(party['finished_utc']), 't')} (time ran out "
+            f"{discord.utils.format_dt(parse_iso(party['ended_utc']), 't')})" if party["finished_utc"] else
             f"✅ Ended {discord.utils.format_dt(parse_iso(party['ended_utc']), 't')}"
-            + (f" · 🏁 really finished {discord.utils.format_dt(parse_iso(party['finished_utc']), 't')}"
-               if party["finished_utc"] else "")
         ])
 
     return "\n".join(lines)
