@@ -59,7 +59,7 @@ def test_opening_posts_buttons_and_stores_the_hash(ctx, chan):
     run = opened(ctx)
     post = chan.sent[0]
     assert ids(post["view"]) == [f"ann:signup:{run['id']}", f"ann:sched:{run['id']}"]
-    assert "Sign up" in post["embed"].description and run["card_hash"]
+    assert "Sign up" in post["embeds"][1].description and run["card_hash"]
 
 
 def test_unchanged_card_is_not_edited(ctx, chan):
@@ -73,16 +73,16 @@ def test_card_follows_close_reopen_cancel(ctx, chan, clock):
     run_edit.close_event(ctx, run, 1)
     assert run_async(announce_card.refresh_card(ctx, ctx.db.run(run["id"])))
     card = last_card(chan, ctx.db.run(run["id"]))
-    assert card["embed"].title.endswith("— signups closed") and ids(card["view"]) == [f"ann:sched:{run['id']}"]
-    assert all(f.value == "closed" for f in card["embed"].fields)
+    assert card["embeds"][0].title.endswith("— signups closed") and ids(card["view"]) == [f"ann:sched:{run['id']}"]
+    assert all(f.value == "closed" for f in card["embeds"][0].fields)
     run_edit.reopen_event(ctx, ctx.db.run(run["id"]), 1)
     run_async(announce_card.refresh_card(ctx, ctx.db.run(run["id"])))
-    assert last_card(chan, ctx.db.run(run["id"]))["embed"].title.endswith("signups are open!")
+    assert last_card(chan, ctx.db.run(run["id"]))["embeds"][0].title.endswith("signups are open!")
     run_edit.cancel_event(ctx, ctx.db.run(run["id"]), 1)
     run_async(announce_card.refresh_card(ctx, ctx.db.run(run["id"])))
     card = last_card(chan, ctx.db.run(run["id"]))
-    assert card["embed"].title.endswith("— cancelled") and card["view"] is None
-    assert all(f.value == "cancelled" for f in card["embed"].fields)
+    assert card["embeds"][0].title.endswith("— cancelled") and card["view"] is None
+    assert all(f.value == "cancelled" for f in card["embeds"][0].fields)
 
 
 def test_refused_edit_is_retried_with_the_current_card(ctx, chan, clock):
@@ -97,7 +97,7 @@ def test_refused_edit_is_retried_with_the_current_card(ctx, chan, clock):
     assert [(r["kind"], r["key"]) for r in ctx.db.retries_of(str(run["guild_id"]))] == [("announce_edit", str(run["id"]))]
     msg.blocked = False
     assert run_async(retries.RUNNERS["announce_edit"](ctx, {"run_id": run["id"]})) is True
-    assert msg.edits[-1]["embed"].title.endswith("— cancelled")
+    assert msg.edits[-1]["embeds"][0].title.endswith("— cancelled")
 
 
 def test_deleted_announcement_clears_the_message_id(ctx, chan):
@@ -135,7 +135,7 @@ def test_parties_posted_after_approve(ctx, chan):
     who = add_party_players(ctx, run, [slot])
     import_draft(ctx.db, run, draft_for_day(ctx, run, "2026-11-02", slot, who), ctx.cfg, "2026-11-02")
     confirm(ctx, run, "2026-11-02")
-    _, embed, _ = announce_card.render_card(ctx, ctx.db.run(run["id"]))
+    _, (embed, *_), _ = announce_card.render_card(ctx, ctx.db.run(run["id"]))
     assert embed.fields[0].value == "parties posted"
 
 
@@ -144,7 +144,7 @@ def test_panel_actions_refresh_the_card(ctx, chan):
     run = opened(ctx)
     _, view, _ = panel(ctx)
     yes(click(None, view.toggle))                                   # close the event from the panel
-    assert last_card(chan, ctx.db.run(run["id"]))["embed"].title.endswith("— signups closed")
+    assert last_card(chan, ctx.db.run(run["id"]))["embeds"][0].title.endswith("— signups closed")
 
 
 def test_approve_refreshes_the_card(ctx, make_run, monkeypatch):
@@ -192,3 +192,40 @@ def test_the_minute_loop_does_not_load_events_long_over(ctx, make_run):
     since = datetime(2026, 11, 1, tzinfo=timezone.utc) - timedelta(days=1)
     assert [r["id"] for r in ctx.db.announced_runs(since)] == [live["id"]]
     assert {r["id"] for r in ctx.db.announced_runs()} == {old["id"], live["id"]}
+
+
+# ---------------------------------------------------------------- two cards: dates, then the message
+
+def lyric_card(text="♪ hold on"):
+    import discord
+    return discord.Embed(description="x").set_footer(text=text)
+
+
+def test_an_edit_keeps_the_lyric_on_the_message_card(ctx, chan):
+    run = opened(ctx)
+    msg = chan.messages[int(run["announce_message_id"])]
+    msg.embeds = [chan.sent[0]["embeds"][0], lyric_card()]
+    run_async(run_edit.close_event(ctx, run, organizer().user.id) and announce_card.refresh_card(ctx, ctx.db.run(run["id"])))
+    dates, card = msg.edits[-1]["embeds"]
+    assert dates.title.endswith("— signups closed") and dates.footer.text is None
+    assert card.footer.text == "♪ hold on"
+
+
+def test_a_card_posted_before_the_split_moves_its_lyric_to_the_message_card(ctx, chan):
+    run = opened(ctx)
+    msg = chan.messages[int(run["announce_message_id"])]
+    msg.embeds = [lyric_card("♪ old one")]                                # one embed: the old layout
+    ctx.db.set_card_hash(run["id"], None)
+    run_async(announce_card.refresh_card(ctx, ctx.db.run(run["id"])))
+    dates, card = msg.edits[-1]["embeds"]
+    assert dates.fields and dates.footer.text is None and card.footer.text == "♪ old one"
+
+
+def test_a_closed_event_without_message_or_lyric_has_only_the_dates_card(ctx, chan):
+    run = opened(ctx)
+    run_edit.close_event(ctx, run, organizer().user.id)
+    _, embeds, view = announce_card.render_card(ctx, ctx.db.run(run["id"]))
+    assert len(embeds) == 1 and embeds[0].fields
+    _, embeds, _ = announce_card.render_card(ctx, ctx.db.run(run["id"]), "♪ hold on")
+    assert len(embeds) == 2 and embeds[1].footer.text == "♪ hold on"
+    assert announce_card.card_hash(None, embeds, view) == announce_card.card_hash(None, embeds[:1], view)

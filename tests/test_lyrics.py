@@ -53,8 +53,8 @@ def test_the_announcement_has_a_lyric_footer(ctx, channels):
     set_lyrics(ctx, "https://open.spotify.com/playlist/abc")
     created(ctx, announce={"channel_id": "11"})
     run_async(handlers.run_open(ctx, organizer(), "uwu week 1"))
-    card = channels[11].sent[0]["embed"]
-    assert card.footer.text == "♪ we're running out of time\nso hold on"
+    dates, card = channels[11].sent[0]["embeds"]
+    assert dates.footer.text is None and card.footer.text == "♪ we're running out of time\nso hold on"
 
 
 def test_a_slow_lyric_is_skipped_not_waited_for(ctx, channels):
@@ -64,7 +64,7 @@ def test_a_slow_lyric_is_skipped_not_waited_for(ctx, channels):
     created(ctx, announce={"channel_id": "11"})
     it = organizer()
     run_async(handlers.run_open(ctx, it, "uwu week 1"))
-    assert "Announced" in it.text and channels[11].sent[0]["embed"].footer.text is None
+    assert "Announced" in it.text and channels[11].sent[0]["embeds"][-1].footer.text is None
 
 
 def test_without_luneby_settings_say_so(ctx):

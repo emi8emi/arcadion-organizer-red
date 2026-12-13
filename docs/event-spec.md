@@ -44,9 +44,10 @@ every problem at once.
   are refused.
 * Unknown fields are refused, so a typo does not silently do nothing.
 * `announce`: when the event opens (**Open event** in `/run edit`, or by itself at `open_at`) the bot posts the message in `channel_id`,
-  pinging `ping_role_id`, with each day's cutoff, once. It is a card (embed): the title, `message`, one field per
-  day with its cutoff, and a lyric footer when the server has a lyrics source (`/settings set lyrics`; luneby). The
-  role ping is the message text above the card, so it still notifies. An `open_at` that cannot happen (every day
+  pinging `ping_role_id`, with each day's cutoff, once. It is two cards (embeds) with the buttons under them: the
+  dates card (the title and one field per day with its cutoff), then the message card (`message`, the sign-up line,
+  and a lyric footer when the server has a lyrics source, `/settings set lyrics`; luneby). The message card is left
+  out when it would be empty. Cards posted before this layout switch to it at their next update. The role ping is the message text above the card, so it still notifies. An `open_at` that cannot happen (every day
   is past its cutoff) leaves a draft and tells the reminder channel. The bot needs View Channel and Send
   Messages there, and Mention Roles to ping.
 * **For the dashboard:** write this JSON, or call the same resolver (`bot/events.py` has no Discord dependency), and

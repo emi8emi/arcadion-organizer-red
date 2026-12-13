@@ -178,10 +178,11 @@ def test_opening_posts_the_announcement_with_the_role_ping_once(ctx, channels):
     assert "is open" in it.text and "Announced in <#11>" in it.text
     [post] = channels[11].sent
     assert post["content"] == "<@&456>"                                    # the ping stays outside the card
-    card = post["embed"]
-    assert card.title == "UWU week 1 — signups are open!" and "Bring snacks" in card.description
-    assert [f.name for f in card.fields] == ["📅 Mon 02 Nov", "📅 Wed 04 Nov"]
-    assert "closes <t:" in card.fields[0].value and ":R>" in card.fields[0].value
+    dates, card = post["embeds"]                                          # the dates card above the message card
+    assert dates.title == "UWU week 1 — signups are open!" and dates.description is None
+    assert [f.name for f in dates.fields] == ["📅 Mon 02 Nov", "📅 Wed 04 Nov"]
+    assert "closes <t:" in dates.fields[0].value and ":R>" in dates.fields[0].value
+    assert "Bring snacks" in card.description and not card.fields and not card.title
     assert "/availability" in card.description and card.footer.text is None   # no lyrics source set
     assert post["allowed_mentions"].roles is True and post["allowed_mentions"].everyone is False
     assert ctx.db.run(run["id"])["announce_message_id"] == "9001"
