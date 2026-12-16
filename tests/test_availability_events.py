@@ -231,9 +231,9 @@ def test_an_availability_day_is_open_until_its_last_slot(ctx):
 
 def test_availability_events_refuse_a_cutoff(ctx):
     _, errors = resolve(ctx, spec(cutoff={"time": "20:00", "days_before": 1}))
-    assert any("no cutoff" in e for e in errors)
+    assert any("no closing time" in e for e in errors)
     _, errors = resolve(ctx, spec(days=[{"date": "2026-11-02", "cutoff_at": "2026-11-01 18:00"}]))
-    assert any("no cutoff" in e for e in errors)
+    assert any("no closing time" in e for e in errors)
 
 
 def test_a_stored_availability_spec_with_a_cutoff_still_resolves(ctx):

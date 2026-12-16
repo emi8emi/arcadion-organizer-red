@@ -45,7 +45,7 @@ from .grid import GridConfig, day_cutoff, day_slots, local_to_utc, parse_hm
 SPEC_VERSION = 1
 MODES = ("roles", "availability")
 MAX_PARTY_SIZE = 100
-NO_CUTOFF = "Availability events have no cutoff: each slot stays open until it starts."
+NO_CUTOFF = "Availability events have no closing time: each slot stays open until it starts."
 MAX_SLOTS_PER_DAY = 25                 # a player's slot menu holds 25
 TOP_KEYS = {"version", "name", "content", "mode", "party_size", "first_start", "last_start", "slot_minutes", "cutoff", "cutoff_timezone",
             "days", "announce"}
@@ -54,6 +54,22 @@ CUTOFF_KEYS = {"time", "days_before"}
 ANNOUNCE_KEYS = {"channel_id", "ping_role_id", "message", "open_at"}
 MIN_SLOT_MINUTES, MAX_SLOT_MINUTES = 15, 480
 MAX_MESSAGE = 500
+FIELD_NAMES = {                        # spec key -> the /run create field an organizer fills in
+    "first_start": "First party starts at", "last_start": "Last party starts at",
+    "slot_minutes": "Party length in minutes", "cutoff_at": "Signups close at", "cutoff.time": "Closing time",
+    "cutoff.days_before": "How many days before", "cutoff_timezone": "Timezone", "announce.open_at": "Open signups at",
+    "announce.message": "Message on the post", "party_size": "Group size",
+}
+
+
+def field_name(key):
+    """An error's name for a spec key: the form field first, the key after, so the form and JSON specs both read it:
+    'First party starts at (first_start)'."""
+    return f"{FIELD_NAMES[key]} ({key})" if key in FIELD_NAMES else key
+
+
+def _day(day):
+    return day.strftime("%a %d %b")
 
 
 @dataclass
@@ -118,7 +134,7 @@ def _date(value, what, err):
             raise ValueError
         return date.fromisoformat(value.strip())
     except ValueError:
-        err(f"{what} must be a date like 2026-11-02.")
+        err(f"{what} must be a date as YYYY-MM-DD, like 2026-12-31.")
         return None
 
 
@@ -205,7 +221,7 @@ def resolve(spec, cfg, grid, db, now, stored=False):
     if (not isinstance(cutoff_tz, str) or cutoff_tz.strip() not in available_timezones()
             or not (stored or cutoff_tz.strip() == "UTC" or "/" in cutoff_tz)):
         # new specs: legacy names like EST are refused; `stored`: an event saved before that keeps its name
-        err(f"'{cutoff_tz}' is not a timezone name like America/Sao_Paulo.")
+        err(f"{field_name('cutoff_timezone')}: '{cutoff_tz}' is not a timezone name like America/Sao_Paulo.")
         cutoff_tz = cfg["timezone"]
     cutoff_tz = cutoff_tz.strip()
 
@@ -213,21 +229,21 @@ def resolve(spec, cfg, grid, db, now, stored=False):
     last_default = spec.get("last_start", grid.last_start)
     minutes_default = spec.get("slot_minutes", grid.slot_minutes)
     for value, what in ((first_default, "first_start"), (last_default, "last_start")):
-        _hm(value, what, err)
-    _minutes(minutes_default, "slot_minutes", err)
+        _hm(value, field_name(what), err)
+    _minutes(minutes_default, field_name("slot_minutes"), err)
 
     no_cutoff = mode == "availability"           # each slot stays open until it starts
     if no_cutoff and not stored and spec.get("cutoff") is not None:
         err(NO_CUTOFF)
     cutoff = {} if no_cutoff else (spec.get("cutoff") or {})
     if not isinstance(cutoff, dict):
-        err("cutoff must be an object like {\"time\": \"23:59\", \"days_before\": 1}.")
+        err("cutoff must be an object like {\"time\": \"23:59\", \"days_before\": 1} (the closing time).")
         cutoff = {}
     _unknown(cutoff, CUTOFF_KEYS, "cutoff", err)
-    cutoff_hm = _hm(cutoff.get("time", cfg["cutoff_time"]), "cutoff.time", err)
+    cutoff_hm = _hm(cutoff.get("time", cfg["cutoff_time"]), field_name("cutoff.time"), err)
     days_before = cutoff.get("days_before", cfg["cutoff_days_before"])
     if isinstance(days_before, bool) or not isinstance(days_before, int) or not 0 <= days_before <= 7:
-        err("cutoff.days_before must be a whole number from 0 (the day itself) to 7.")
+        err(f"{field_name('cutoff.days_before')} must be a whole number from 0 (the day itself) to 7.")
         days_before = None
 
     days, canonical_days, seen = [], [], set()
@@ -235,7 +251,7 @@ def resolve(spec, cfg, grid, db, now, stored=False):
         day = _date(item.get("date"), "A day's date", err)
         if day is None:
             continue
-        label = day.isoformat()
+        label = _day(day)
         if day in seen:
             err(f"{label} is listed twice.")
             continue
@@ -243,20 +259,21 @@ def resolve(spec, cfg, grid, db, now, stored=False):
         first = item.get("first_start", first_default)
         last = item.get("last_start", last_default)
         minutes = item.get("slot_minutes", minutes_default)
-        first_t, last_t = _hm(first, f"{label} first_start", err), _hm(last, f"{label} last_start", err)
-        minutes = _minutes(minutes, f"{label} slot_minutes", err)
+        first_t = _hm(first, f"{label}: {field_name('first_start')}", err)
+        last_t = _hm(last, f"{label}: {field_name('last_start')}", err)
+        minutes = _minutes(minutes, f"{label}: {field_name('slot_minutes')}", err)
         if None in (first_t, last_t, minutes):
             continue
         if last_t < first_t:
-            err(f"{label}: last_start is before first_start.")
+            err(f"{label}: the last party starts before the first one (last_start is before first_start).")
             continue
         slots = day_slots(day, GridConfig(grid.tz, minutes, first, last))
         if not slots:
-            err(f"{label} has no slots.")
+            err(f"{label} has no party times.")
             continue
         if len(slots) > MAX_SLOTS_PER_DAY and not stored:       # an older event keeps its layout
-            err(f"{label} has {len(slots)} slots, but a day can have at most {MAX_SLOTS_PER_DAY} (Discord's menu "
-                "limit). Use longer slots or a shorter window.")
+            err(f"{label} has {len(slots)} party times, but a day can have at most {MAX_SLOTS_PER_DAY} (Discord's "
+                "menu limit). Use longer parties or a shorter window.")
             continue
         if no_cutoff:
             if "cutoff_at" in item and not stored:
@@ -264,29 +281,29 @@ def resolve(spec, cfg, grid, db, now, stored=False):
                 continue
             item = {k: v for k, v in item.items() if k != "cutoff_at"}
             days.append(PlanDay(day, slots, slots[-1].start_utc, first, last, minutes))
-            canonical_days.append(dict(item, date=label))
+            canonical_days.append(dict(item, date=day.isoformat()))
             continue
         if "cutoff_at" in item:
             try:
                 closes = parse_local(item["cutoff_at"], cutoff_tz)
             except ValueError as e:
-                err(f"{label}: cutoff_at {e}." if "doesn't exist" in str(e) else
-                    f"{label}: cutoff_at must look like 2026-11-01 23:59.")
+                err(f"{label}: {field_name('cutoff_at')} {e}." if "doesn't exist" in str(e) else
+                    f"{label}: {field_name('cutoff_at')} must look like 2026-12-31 23:59 (YYYY-MM-DD HH:MM).")
                 continue
         elif cutoff_hm is not None and days_before is not None:
             try:
                 closes = day_cutoff(day, cutoff_hm, days_before, cutoff_tz)
             except ValueError as e:
-                err(f"{label}: the cutoff {e}; pick another time.")
+                err(f"{label}: the closing time {e}; pick another time.")
                 continue
         else:
             continue
         if closes >= slots[0].start_utc:
-            err(f"The cutoff for {label} must be before that day's first slot ({first}). "
-                "Use an earlier cutoff time, or more days before.")
+            err(f"The closing time for {label} must be before its first party ({first}). "
+                "Use an earlier closing time, or more days before.")
             continue
         days.append(PlanDay(day, slots, closes, first, last, minutes))
-        canonical_days.append(dict(item, date=label))
+        canonical_days.append(dict(item, date=day.isoformat()))
 
     announce = spec.get("announce") or {}
     open_at = None
@@ -297,21 +314,21 @@ def resolve(spec, cfg, grid, db, now, stored=False):
     for key in ("channel_id", "ping_role_id"):
         v = announce.get(key)
         if v is not None and not (isinstance(v, (str, int)) and str(v).isdigit()):
-            err(f"announce.{key} must be a Discord id.")
+            err(f"announce.{key} must be a Discord id (pick it from the menu).")
     message = announce.get("message")
     if message is not None and (not isinstance(message, str) or len(message) > MAX_MESSAGE):
-        err(f"announce.message must be text of at most {MAX_MESSAGE} characters.")
+        err(f"{field_name('announce.message')} must be text of at most {MAX_MESSAGE} characters.")
     if announce.get("open_at") is not None:
         try:
             open_at = parse_local(announce["open_at"], cutoff_tz)
         except ValueError as e:
-            err(f"announce.open_at {e}." if "doesn't exist" in str(e) else
-                "announce.open_at must look like 2026-11-01 12:00.")
+            err(f"{field_name('announce.open_at')} {e}." if "doesn't exist" in str(e) else
+                f"{field_name('announce.open_at')} must look like 2026-12-31 20:00 (YYYY-MM-DD HH:MM).")
         else:
             if open_at <= now:
-                err("announce.open_at is already in the past; leave it out to open the event yourself.")
+                err(f"{field_name('announce.open_at')} is already in the past; leave it empty to open the event yourself.")
             elif days and open_at >= min(d.cutoff_utc for d in days):
-                err("announce.open_at must be before the first day's cutoff.")
+                err(f"{field_name('announce.open_at')} must be before the first day's signups close.")
     if announce.get("open_at") is not None and not announce.get("channel_id"):
         pass                                           # opening by itself without a channel is allowed (no post)
 
@@ -335,25 +352,36 @@ def resolve(spec, cfg, grid, db, now, stored=False):
                 {k: v for k, v in announce.items() if v}), []
 
 
+def day_lines(plan):
+    """One plain line per day: 'Mon 02 Nov: 4 party times, 17:00–20:00, 90 min each · signups close Sun 01 Nov 20:00'
+    (availability events have no closing time)."""
+    tz = ZoneInfo(plan.cutoff_tz)
+    lines = []
+    for d in plan.days:
+        line = f"{_day(d.day)}: {len(d.slots)} party times, {d.first_start}–{d.last_start}, {d.slot_minutes} min each"
+        if plan.mode != "availability":
+            line += f" · signups close {d.cutoff_utc.astimezone(tz).strftime('%a %d %b %H:%M')}"
+        lines.append(line)
+    return lines
+
+
 def describe(plan):
-    """Plain-text summary of a plan, one line per day, for a preview or a confirmation."""
+    """Plain-text summary of a plan, for a preview or a confirmation."""
     tz = ZoneInfo(plan.cutoff_tz)
     kind = (f"availability only, groups of {plan.party_size}" if plan.mode == "availability"
             else plan.fight["name"])
-    lines = [f"**{plan.name}** · {kind} · {len(plan.days)} days, {len(plan.slots)} candidate slots"]
-    for d in plan.days:
-        closes = d.cutoff_utc.astimezone(tz).strftime("%a %d %b %H:%M")
-        lines.append(f"• {d.day.strftime('%a %d %b')}: {d.first_start}–{d.last_start}, {len(d.slots)} × "
-                     f"{d.slot_minutes} min · signups close {closes}")
-    lines.append(f"Cutoffs in {plan.cutoff_tz}.")
+    lines = [f"**{plan.name}** · {kind} · {len(plan.days)} days, {len(plan.slots)} party times"]
+    lines += [f"• {line}" for line in day_lines(plan)]
+    if plan.mode != "availability":
+        lines.append(f"Closing times are in {plan.cutoff_tz}.")
     a = plan.announce
     if a.get("channel_id"):
         extra = f", pinging <@&{a['ping_role_id']}>" if a.get("ping_role_id") else ""
-        lines.append(f"Announced in <#{a['channel_id']}>{extra} when it opens.")
+        lines.append(f"Posted in <#{a['channel_id']}>{extra} when it opens.")
     if plan.open_at_utc:
         lines.append("Opens by itself at " + plan.open_at_utc.astimezone(tz).strftime("%a %d %b %H:%M") + ".")
     else:
-        lines.append("Stays a draft until an organizer opens it with /run edit.")
+        lines.append("Stays hidden from players until an organizer opens it with /run edit.")
     return "\n".join(lines)
 
 

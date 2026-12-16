@@ -71,19 +71,19 @@ def test_every_problem_is_reported(ctx):
     _, errors = resolve(ctx, spec(name="", content="Nope", first_start="x", slot_minutes=3, colour="red",
                                   cutoff={"time": "99:99", "days_before": 12}))
     joined = " ".join(errors)
-    for part in ("name of 1 to 60", "know the content", "first_start must look like", "between 15 and 480",
-                 "Unknown field", "cutoff.time must look like", "days_before"):
+    for part in ("name of 1 to 60", "know the content", "(first_start) must look like", "between 15 and 480",
+                 "Unknown field", "(cutoff.time) must look like", "days_before"):
         assert part in joined, part
     assert resolve(ctx, "not an object")[1] == ["The event must be a JSON object."]
     assert "must be a date" in " ".join(resolve(ctx, spec(days=["Nov 2"]))[1])
     assert "Day 1 must be" in " ".join(resolve(ctx, spec(days=[5]))[1])
-    assert "cutoff_at must look like" in " ".join(resolve(ctx, spec(days=[{"date": "2026-11-02", "cutoff_at": "tomorrow"}]))[1])
+    assert "(cutoff_at) must look like" in " ".join(resolve(ctx, spec(days=[{"date": "2026-11-02", "cutoff_at": "tomorrow"}]))[1])
     assert "Unknown field(s) in day 1: when" in " ".join(resolve(ctx, spec(days=[{"date": "2026-11-02", "when": 1}]))[1])
 
 
 def test_a_cutoff_after_the_first_slot_is_refused(ctx):
     _, errors = resolve(ctx, spec(days=[{"date": "2026-11-02", "cutoff_at": "2026-11-02 12:00"}]))
-    assert "before that day's first slot" in errors[0]
+    assert "before its first party" in errors[0]
 
 
 def test_announce_and_open_at_rules(ctx):
@@ -93,8 +93,8 @@ def test_announce_and_open_at_rules(ctx):
     assert plan.announce == {"channel_id": "123", "ping_role_id": 456, "message": "Hi", "open_at": "2026-10-28 12:00"}
     bad = lambda **a: " ".join(resolve(ctx, spec(announce=a))[1])                              # noqa: E731
     assert "already in the past" in bad(open_at="2026-10-20 12:00")
-    assert "before the first day's cutoff" in bad(open_at="2026-11-05 12:00")
-    assert "open_at must look like" in bad(open_at="soon")
+    assert "before the first day's signups close" in bad(open_at="2026-11-05 12:00")
+    assert "(announce.open_at) must look like" in bad(open_at="soon")
     assert "Discord id" in bad(channel_id="general") and "Discord id" in bad(ping_role_id="@everyone")
     assert "at most 500" in bad(message="x" * 501)
     assert "Unknown field(s) in announce" in bad(colour="red")
@@ -103,7 +103,7 @@ def test_announce_and_open_at_rules(ctx):
 def test_describe_lists_every_day(ctx):
     plan, _ = resolve(ctx, spec(announce={"channel_id": "123", "ping_role_id": "456"}))
     text = events.describe(plan)
-    assert "UWU week 1" in text and "Mon 02 Nov" in text and "Wed 04 Nov" in text and "11 × 90 min" in text
+    assert "UWU week 1" in text and "Mon 02 Nov" in text and "Wed 04 Nov" in text and "11 party times, 08:00–23:00, 90 min each" in text
     assert "<#123>" in text and "<@&456>" in text and "/run edit" in text
     with_open, _ = resolve(ctx, spec(announce={"open_at": "2026-10-28 12:00"}))
     assert "Opens by itself" in events.describe(with_open)
@@ -315,7 +315,7 @@ def test_the_form_shows_problems_and_blocks_create(ctx):
         sub = organizer()
         await times.on_submit(sub)
         assert view.create_button.disabled and "Fix these" in sub.response.edits[-1]["content"]
-        assert "first_start must look like" in sub.response.edits[-1]["content"]
+        assert "(first_start) must look like" in sub.response.edits[-1]["content"]
         bad = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "Basics"))).response.modals[0]
         fill(bad, name="X", content=FIGHT, dates="next week")
         sub = organizer()
@@ -410,7 +410,7 @@ def test_a_refused_announcement_is_posted_once_the_permission_is_there(ctx, chan
 def test_a_day_with_more_slots_than_the_menu_holds_is_refused(ctx):
     _, errors = resolve(ctx, spec(days=[{"date": "2026-11-02", "first_start": "08:00", "last_start": "23:00",
                                          "slot_minutes": 30}]))
-    assert any("31 slots" in e and "25" in e for e in errors)
+    assert any("31 party times" in e and "25" in e for e in errors)
     plan, errors = resolve(ctx, spec(days=[{"date": "2026-11-02", "first_start": "08:00", "last_start": "20:00",
                                             "slot_minutes": 30}]))
     assert errors == [] and len(plan.days[0].slots) == 25
@@ -438,3 +438,30 @@ def test_the_announce_channel_and_role_can_be_removed_again(ctx):
     modal.message._value, modal.open_at._value = "", ""
     run_async(modal.on_submit(None))
     assert draft.channel_id is None and draft.role_id is None
+
+
+# ---------------------------------------------------------------- plain wording (organizer screens)
+
+def test_the_summary_says_party_times_not_candidate_slots(ctx):
+    plan, errors = resolve(ctx, spec(days=["2026-11-02"]))
+    text = events.describe(plan)
+    assert not errors and "candidate" not in text and "party times" in text and "Cutoff" not in text
+    first = events.day_lines(plan)[0]
+    assert first.startswith("Mon 02 Nov: ") and "signups close Sun 01 Nov 23:59" in first
+
+
+def test_event_check_errors_name_the_form_field_then_the_key(ctx):
+    _, errors = resolve(ctx, spec(days=["2026-11-02"], first_start="25:00", announce={"open_at": "soon"}))
+    assert any(e.startswith("First party starts at (first_start) must look like") for e in errors), errors
+    assert any("Open signups at (announce.open_at) must look like 2026-12-31 20:00" in e for e in errors), errors
+
+
+def test_a_closing_time_after_the_first_party_is_explained_plainly(ctx):
+    _, errors = resolve(ctx, spec(days=["2026-11-02"], cutoff={"time": "23:00", "days_before": 0}, first_start="17:00"))
+    assert any("closing time for Mon 02 Nov must be before its first party (17:00)" in e for e in errors), errors
+
+
+def test_a_json_spec_upload_still_names_the_spec_key(ctx):
+    it = organizer()
+    run_async(handlers.submit_event(ctx, it, spec(days=["2026-11-02"], first_start="25:00")))
+    assert "(first_start)" in it.text
