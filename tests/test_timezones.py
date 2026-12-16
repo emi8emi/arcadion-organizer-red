@@ -1,5 +1,5 @@
 """Per-user timezones: the player's own → the server's /settings timezone → New York (migration 0025)."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -53,30 +53,71 @@ def test_a_time_that_does_not_exist_is_refused():
 # ---------------------------------------------------------------- /availability
 
 from bot import handlers                                                  # noqa: E402
-from bot.views import AvailabilityView, slot_option_label                 # noqa: E402
+from bot.views import AvailabilityView, slot_option                       # noqa: E402
+from bot.services import tz_display                                       # noqa: E402
 from conftest import player, run_async                                    # noqa: E402
 
 
-def test_slot_labels_follow_the_players_clock_and_say_the_day_when_it_differs():
+def test_slot_options_read_et_with_the_players_own_time_underneath():
     late = datetime(2026, 3, 17, 0, 0, tzinfo=UTC)                        # Mon 16 Mar 20:00 EDT; London still on GMT
-    assert slot_option_label(late, "2026-03-16", "Europe/London") == "Tue 00:00 GMT"
+    assert slot_option(late, "2026-03-16", "Europe/London") == ("8:00 PM ET", "your time: Tue 12:00 AM")
     early = datetime(2026, 11, 2, 22, 0, tzinfo=UTC)                      # Mon 2 Nov 17:00 EST
-    assert slot_option_label(early, "2026-11-02", "Europe/London") == "22:00 GMT"
-    assert slot_option_label(early, "2026-11-02", "America/New_York") == "17:00 ET"
-    assert slot_option_label(early, "2026-11-02", "Australia/Sydney") == "Tue 09:00 AEDT"
+    assert slot_option(early, "2026-11-02", "Europe/London") == ("5:00 PM ET", "your time: 10:00 PM")
+    assert slot_option(early, "2026-11-02", "America/Los_Angeles") == ("5:00 PM ET", "your time: 2:00 PM")
+    assert slot_option(early, "2026-11-02", "Australia/Sydney") == ("5:00 PM ET", "your time: Tue 9:00 AM")
     july = datetime(2026, 7, 6, 21, 0, tzinfo=UTC)                        # Mon 6 Jul 17:00 EDT
-    assert slot_option_label(july, "2026-07-06", "Australia/Sydney") == "Tue 07:00 AEST"
+    assert slot_option(july, "2026-07-06", "Australia/Sydney") == ("5:00 PM ET", "your time: Tue 7:00 AM")
 
 
-def test_the_picker_shows_a_sydney_player_their_own_times_under_new_york_days(ctx, make_run):
+def test_an_eastern_player_gets_no_second_line():
+    early = datetime(2026, 11, 2, 22, 0, tzinfo=UTC)
+    assert slot_option(early, "2026-11-02", "America/New_York") == ("5:00 PM ET", None)
+
+
+def test_a_slot_past_midnight_in_new_york_names_its_weekday():
+    after = datetime(2026, 11, 3, 5, 30, tzinfo=UTC)                      # Tue 00:30 EST, on Monday's grid
+    assert slot_option(after, "2026-11-02", "America/New_York") == ("Tue 12:30 AM ET", None)
+
+
+def test_the_picker_shows_a_sydney_player_et_times_with_theirs_underneath(ctx, make_run):
     run = make_run()
     ctx.db.upsert_player(1, "P1", tz="Australia/Sydney")
     view = AvailabilityView(ctx, run, 1, "P1")
-    labels = [o.label for o in view.slot_select.options]
-    ny_weekday = datetime.fromisoformat(view.day).strftime("%a")
-    assert labels and all(lbl.endswith("AEDT") and lbl[:3] not in (ny_weekday, "") for lbl in labels)  # next day there
-    assert "New York day" in view.slot_select.placeholder and "Australia/Sydney" in view.slot_select.placeholder
-    assert any("AEDT" in (o.description or "") for o in view.day_select.options)
+    options = view.slot_select.options
+    assert options and all(o.label.endswith(" ET") for o in options)
+    next_day = (datetime.fromisoformat(view.day) + timedelta(days=1)).strftime("%a")
+    assert all(o.description.startswith(f"your time: {next_day} ") for o in options)      # the next day there
+    assert "ET" in view.slot_select.placeholder and "Eastern Australia (Sydney)" in view.slot_select.placeholder
+    assert any(" ET · yours " in (o.description or "") for o in view.day_select.options)
+
+
+def test_an_eastern_player_sees_et_only(ctx, make_run):
+    run = make_run()
+    view = AvailabilityView(ctx, run, 1, "P1")                            # no timezone anywhere: New York
+    assert all(o.description is None for o in view.slot_select.options)
+    assert all("yours" not in (o.description or "") for o in view.day_select.options)
+
+
+# ---------------------------------------------------------------- friendly timezone names
+
+def test_every_common_timezone_has_a_friendly_name():
+    from bot.panel import COMMON_TZ
+    assert all(tz_display(tz) != tz for tz in COMMON_TZ)
+    assert tz_display("America/Los_Angeles") == "Pacific (US)"
+    assert tz_display("America/Bogota") == "America/Bogota"               # typed, not in the list: as typed
+
+
+def test_the_timezone_picker_shows_friendly_names_with_the_zone_underneath(ctx):
+    from bot.panel import TimezoneView
+    view = TimezoneView(ctx, 1, 100)
+    la = next(o for o in view.select.options if o.value == "America/Los_Angeles")
+    assert la.label.startswith("Pacific (US) · now ") and la.description == "America/Los_Angeles"
+
+
+def test_the_timezone_text_names_the_zone_kindly(ctx):
+    from bot.panel import timezone_text
+    ctx.db.upsert_player(1, "P1", tz="Europe/London")
+    assert "**UK & Ireland**" in timezone_text(ctx, player(1))
 
 
 def test_availability_saves_a_real_timezone_and_refuses_a_fake_one(ctx, make_run):
@@ -86,14 +127,14 @@ def test_availability_saves_a_real_timezone_and_refuses_a_fake_one(ctx, make_run
     assert "not a timezone" in it.text and ctx.db.get_player("1") is None
     it = player(1)
     run_async(handlers.availability(ctx, it, "Europe/London"))
-    assert ctx.db.get_player("1")["tz"] == "Europe/London" and "Europe/London" in it.text
+    assert ctx.db.get_player("1")["tz"] == "Europe/London" and "UK & Ireland (Europe/London)" in it.text
 
 
 def test_a_timezone_is_saved_even_when_no_event_is_open(ctx):
     it = player(1)
     run_async(handlers.availability(ctx, it, "Europe/London"))
     assert ctx.db.get_player("1")["tz"] == "Europe/London"
-    assert "Europe/London" in it.text and "No run is open" in it.text
+    assert "UK & Ireland (Europe/London)" in it.text and "No run is open" in it.text
 
 
 def ask_first(ctx):
@@ -128,7 +169,7 @@ def test_keeping_the_default_counts_as_asked(ctx, make_run):
     it = player(1)
     run_async(handlers.availability(ctx, it))
     view = it.response.sent[0]["view"]
-    assert any(o.label.startswith("Keep America/New_York") for o in view.select.options)
+    assert any(o.label.startswith("Keep Eastern (US)") for o in view.select.options)
     pick(view, "-")
     assert ctx.db.get_player("1")["tz"] is None and ctx.db.get_player("1")["tz_asked_utc"]
     again = player(1)
@@ -161,7 +202,7 @@ def test_changing_timezone_lists_open_ticks_and_keeps_them(ctx, make_run, clock)
     view = TimezoneView(ctx, 1, 100, owner=owner)
     it = pick(view, "Europe/London")
     text = it.response.edits[-1]["content"].split("\n")[0]                    # the line above the redrawn signup
-    assert "Still the times you meant?" in text and "shown as: Tue 22:00." in text and "Mon" not in text
+    assert "Still the times you meant?" in text and "your time: Tue 10:00 PM." in text and "Mon" not in text
     assert isinstance(it.response.edits[-1]["view"], AvailabilityView)
     assert ctx.db.ticked_keys(run["id"], 1) == ["2026-11-02T17:00", "2026-11-03T17:00"]
 

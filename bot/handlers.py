@@ -22,7 +22,7 @@ from .config import ROOT, role_label
 from .db import DraftConflict, DuplicateRun, parse_iso
 from .grid import parse_date, parse_local_datetime
 from .services import (notice_above, day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
-                       profile_text, server_setting, signup_open, tick_lines, user_tz, valid_timezone,
+                       profile_text, server_setting, signup_open, tick_lines, tz_named, user_tz, valid_timezone,
                        validate_limits)
 from .snapshots import ensure_snapshot, freeze_closed_days
 from .solver_io import DraftError, build_signups, fingerprint, import_draft, is_note
@@ -357,14 +357,15 @@ async def availability(ctx, interaction, timezone=None, run_id=None):
                 logging.getLogger("raidbot").exception("queueing an FFLogs recheck at signup failed")
         if timezone:
             tz = user_tz(ctx, it.user.id, it.guild_id)
-            await it.followup.send(f"🕒 Saved: slot times show in {tz} now.", ephemeral=True)
+            await it.followup.send(f"🕒 Saved: your timezone is {tz_named(tz)}. Slots show in ET with your time "
+                                   "under each.", ephemeral=True)
     if run_id is not None:                                   # from an event's own announcement: no picker
         run = ctx.db.run(run_id)
         return await (proceed(interaction, run) if run else say(interaction, "This event is gone."))
     if timezone and not signup_runs(ctx, interaction.guild_id):     # nothing to sign up for: still keep the clock
         ctx.db.upsert_player(interaction.user.id, interaction.user.display_name, tz=timezone, now=ctx.now())
         ctx.db.mark_tz_asked(interaction.user.id, ctx.now())
-        return await say(interaction, f"🕒 Saved: slot times show in {timezone} now. "
+        return await say(interaction, f"🕒 Saved: your timezone is {tz_named(timezone)}. "
                                       "No run is open for signups right now.")
     await choose_run(ctx, interaction, proceed)
 

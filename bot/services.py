@@ -337,6 +337,55 @@ def status_label(status):
     return {"draft": "not open yet"}.get(status, status)
 
 
+TZ_NAMES = {                                       # what people call the zones of the timezone picker
+    "Pacific/Honolulu": "Hawaii (US)", "America/Anchorage": "Alaska (US)", "America/Los_Angeles": "Pacific (US)",
+    "America/Denver": "Mountain (US)", "America/Chicago": "Central (US)", "America/New_York": "Eastern (US)",
+    "America/Halifax": "Atlantic (Canada)", "America/Sao_Paulo": "Brazil (Brasília)",
+    "Europe/London": "UK & Ireland", "Europe/Paris": "Central Europe", "Europe/Helsinki": "Eastern Europe",
+    "Europe/Moscow": "Moscow", "Asia/Dubai": "Gulf (Dubai)", "Asia/Kolkata": "India",
+    "Asia/Bangkok": "Indochina (Bangkok)", "Asia/Singapore": "Singapore, Malaysia, Philippines",
+    "Asia/Tokyo": "Japan & Korea", "Australia/Perth": "Western Australia", "Australia/Brisbane": "Queensland",
+    "Australia/Adelaide": "Central Australia (Adelaide)", "Australia/Sydney": "Eastern Australia (Sydney)",
+    "Pacific/Auckland": "New Zealand",
+}
+
+
+def tz_display(tz_name):
+    """A timezone as players say it ('Pacific (US)'); a zone the picker doesn't list stays as typed."""
+    return TZ_NAMES.get(tz_name, tz_name)
+
+
+def tz_named(tz_name):
+    """For confirmations: the friendly name with the real one, 'UK & Ireland (Europe/London)'."""
+    name = tz_display(tz_name)
+    return name if name == tz_name else f"{name} ({tz_name})"
+
+
+def clock12(when):
+    """'8:00 PM', '12:30 AM'."""
+    return when.strftime("%I:%M %p").lstrip("0")
+
+
+def local_clock(when, tz_name, ny_day):
+    """`when` on the clock of `tz_name`, 12-hour, with the weekday when that's another day than the New York day."""
+    local = when.astimezone(ZoneInfo(tz_name))
+    day = local.strftime("%a ") if local.date().isoformat() != ny_day else ""
+    return f"{day}{clock12(local)}"
+
+
+SHARED_TZ = "America/New_York"
+
+
+def slot_option(start, ny_day, tz_name):
+    """A slot in the signup dropdown: (label, second line). Everyone reads the same New York time, 'ET', so players
+    can name a slot to each other; the grey line under it is the player's own time ('your time: Tue 1:00 AM'), left
+    out for players on New York time."""
+    label = f"{local_clock(start, SHARED_TZ, ny_day)} ET"
+    if tz_name == SHARED_TZ:
+        return label, None
+    return label, f"your time: {local_clock(start, tz_name, ny_day)}"
+
+
 def slot_ts(start_utc, style="t"):
     """A slot's start as a Discord timestamp: each viewer sees it in their own timezone (message text only)."""
     start = parse_iso(start_utc) if isinstance(start_utc, str) else start_utc
