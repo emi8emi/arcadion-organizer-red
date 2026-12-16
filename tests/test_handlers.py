@@ -240,7 +240,7 @@ def test_menu_saves_every_click(ctx, make_run):
         view.day_select._values = ["2026-11-02"]
         await view.day_select.callback(player(5))
         assert view.day == "2026-11-02"
-        assert [o.label for o in view.slot_select.options][6] == "17:00 ET"
+        assert [o.label for o in view.slot_select.options][6] == "5:00 PM ET"
         assert all(o.value.startswith("2026-11-02") for o in view.slot_select.options)
 
         it2 = player(5)

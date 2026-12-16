@@ -197,11 +197,11 @@ def tz_menu(ctx, it=None):
 
 def test_the_timezone_button_shows_the_current_one_and_common_choices(ctx):
     it, view = tz_menu(ctx)
-    assert "America/New_York" in it.text and "server's default" in it.text      # nothing set: the fallback
+    assert "Eastern (US)" in it.text and "server's default" in it.text          # nothing set: the fallback
     values = [o.value for o in view.select.options]
     assert "Europe/London" in values and "Australia/Sydney" in values and values[-2:] == ["-", "other"]
     london = next(o for o in view.select.options if o.value == "Europe/London")
-    assert "now 12:00" in london.label                                          # NOW is 12:00 UTC (GMT in Oct)
+    assert london.label == "UK & Ireland · now 12:00 PM"                        # NOW is 12:00 UTC (GMT in Oct)
 
 
 def test_picking_a_timezone_saves_it_and_the_default_clears_it(ctx):
