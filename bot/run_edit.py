@@ -13,7 +13,7 @@ import discord
 from . import event_form, events, handlers, openings, retries
 from .db import DuplicateRun, parse_iso
 from .grid import parse_local_datetime
-from .services import joined, cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, day_label, day_state, tz_label, user_tz, valid_timezone
+from .services import joined, cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, status_label, day_label, day_state, tz_label, user_tz, valid_timezone
 from .snapshots import ensure_snapshot
 from .views import RunPickerView
 
@@ -404,8 +404,7 @@ def delete_event(ctx, run):
 def render(ctx, run, selected, notice=""):
     kind = (f"availability only, groups of {run['party_size']}" if run["mode"] == "availability"
             else (ctx.db.fight(run["fight_id"]) or {"name": "?"})["name"])
-    status = {"draft": "not open yet"}.get(run["status"], run["status"])
-    lines = [f"**{run['name']}** · {status} · {kind}"]
+    lines = [f"**{run['name']}** · {status_label(run['status'])} · {kind}"]
     if run["open_at_utc"]:
         lines.append(f"Opens by itself {discord.utils.format_dt(parse_iso(run['open_at_utc']), 'F')}.")
     if run["announce_message_id"]:
@@ -652,8 +651,8 @@ class DaysModal(discord.ui.Modal):
             min_values=0, max_values=len(rows), required=False,
             options=[discord.SelectOption(label=day_label(r["day"]), value=r["day"]) for r in rows])
         self.add_item(discord.ui.Label(text="Add days", component=self.add,
-                                       description="YYYY-MM-DD dates or ranges, comma-separated. They get the first "
-                                                   "day's times and closing time."))
+                                       description="YYYY-MM-DD dates or ranges, comma-separated. First day's party "
+                                                   "times, usual closing time."))
         self.add_item(discord.ui.Label(text="Remove days", component=self.remove,
                                        description="Not possible for a day that was exported or has parties."))
 

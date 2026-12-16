@@ -14,7 +14,7 @@ from . import dashboard, handlers, helper_panel, run_edit, slot_editor, support
 from .config import ROLES, ROLE_SHORT, role_label
 from .db import split_roles
 from .heatmap import estimate_parties
-from .services import (checkpoint_label, checkpoint_name, clip_message, day_label, day_state, day_summary_lines,
+from .services import (checkpoint_label, status_label, checkpoint_name, clip_message, day_label, day_state, day_summary_lines,
                        fflogs_mark, parse_iso, role_icons, slot_time_label, slot_ts, split_for_embeds, user_tz)
 
 log = logging.getLogger("raidbot")
@@ -110,7 +110,7 @@ def fflogs_queue_lines(ctx, run):
 
 
 def overview_text(ctx, run, day, rows, slot_id=None):
-    lines = [f"**{run['name']}** ({run['status']}) · {day_label(day)}"]
+    lines = [f"**{run['name']}** ({status_label(run['status'])}) · {day_label(day)}"]
     lines += day_summary_lines(ctx, run, day)
     lines.append("➡ " + next_step(ctx, run, day, rows))
     cps_need = ctx.cfg["party"]

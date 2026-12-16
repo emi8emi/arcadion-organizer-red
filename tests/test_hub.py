@@ -218,3 +218,11 @@ def test_the_role_filter_narrows_the_list_and_starts_at_page_one(ctx, make_run, 
     pick._values = ["all"]
     run_async(pick.callback(organizer(user_id=500)))
     assert "<@1> " in signups(view)
+
+
+def test_the_hub_and_status_say_not_open_yet_for_an_event_not_open(ctx, make_run):
+    from bot import heatmap
+    run = make_run(status="draft")
+    text = hub.overview_text(ctx, ctx.db.run(run["id"]), "2026-11-02", hub.slot_rows(ctx, run, "2026-11-02"))
+    assert "(not open yet)" in text and "(draft)" not in text
+    assert "(not open yet)" in heatmap.render(ctx.db, ctx.db.run(run["id"]), ctx.cfg)[0]

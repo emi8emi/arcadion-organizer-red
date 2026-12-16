@@ -110,6 +110,7 @@ class EventFormView(discord.ui.View):
         self.ctx, self.user_id = ctx, user_id
         self.draft, self.notice = EventDraft(), ""
         self.start_tz = ""                         # the timezone the form started with (the organizer's own)
+        self.visited = set()                       # steps submitted, even with every default kept
         self.days_select = discord.ui.Select(placeholder="Days of the event (untick the ones you skip)", min_values=1,
                                              row=0, options=[discord.SelectOption(label="-", value="none")])
         self.days_select.callback = self.days_chosen
@@ -148,24 +149,29 @@ class EventFormView(discord.ui.View):
             out.append(("basics", False, "the name, the type, the fight and the dates"))
         times = bool(d.first_start or d.last_start or d.slot_minutes
                      or any(set(o) - {"cutoff_at"} for o in d.overrides.values()))
+        default = "" if times else " (default)"
         summary = (f"parties start from {d.first_start or g.day_start} to {d.last_start or g.last_start}, "
                    f"{d.slot_minutes or g.slot_minutes} minutes each")
         changed = sum(bool(set(o) - {"cutoff_at"}) for o in d.overrides.values())
-        out.append(("times", times, summary + (f"; {changed} day(s) changed" if changed else "")))
+        out.append(("times", times or "times" in self.visited,
+                    summary + (f"; {changed} day(s) changed" if changed else "") + default))
         if d.mode != "availability":
             tz = d.cutoff_timezone or c["timezone"]
             close = bool(d.cutoff_time or d.days_before or (d.cutoff_timezone and d.cutoff_timezone != self.start_tz)
                          or any("cutoff_at" in o for o in d.overrides.values()))
             before = d.days_before or str(c["cutoff_days_before"])
             before = {"0": "on the day itself", "1": "the day before each day"}.get(before, f"{before} days before each day")
-            out.append(("close", close, f"{d.cutoff_time or c['cutoff_time']} {before}, "
-                                        f"{'New York' if tz == 'America/New_York' else tz} time"))
+            out.append(("close", close or "close" in self.visited,
+                        f"{d.cutoff_time or c['cutoff_time']} {before}, "
+                        f"{'New York' if tz == 'America/New_York' else tz} time" + ("" if close else " (default)")))
         if d.channel_id or d.role_id or d.message or d.open_at:
             bits = [f"posted in <#{d.channel_id}>" if d.channel_id else "no sign-up post"]
             if d.role_id:
                 bits.append(f"pinging <@&{d.role_id}>")
             bits.append(f"opens by itself at {d.open_at}" if d.open_at else "you open it with /run edit")
             out.append(("open", True, ", ".join(bits)))
+        elif "open" in self.visited:
+            out.append(("open", True, "no sign-up post, you open it with /run edit"))
         else:
             out.append(("open", False, "not set. The event stays hidden from players until you open it with /run edit."))
         return out
@@ -203,8 +209,7 @@ class EventFormView(discord.ui.View):
         lines = ["**New event**", "Fill in the steps in order. Each one has defaults you can keep.",
                  "Nothing is saved until you press **Create event**.", ""]
         for n, (key, done, summary) in enumerate(self.steps(), 1):
-            tail = " (default)" if not done and key in ("times", "close") else ""
-            lines.append(f"{n} {'✅' if done else '⬜'} {STEPS[key]}: {summary}{tail}")
+            lines.append(f"{n} {'✅' if done else '⬜'} {STEPS[key]}: {summary}")
         if self.notice:
             lines += ["", self.notice]
         if self.errors:
@@ -321,6 +326,7 @@ class TimesModal(discord.ui.Modal):
 
     async def on_submit(self, interaction):
         d = self.owner.draft
+        self.owner.visited.add("times")
         d.first_start, d.last_start, d.slot_minutes = (self.first.value.strip(), self.last.value.strip(),
                                                        self.minutes.value.strip())
         self.owner.notice = ""
@@ -342,6 +348,7 @@ class CutoffModal(discord.ui.Modal):
 
     async def on_submit(self, interaction):
         d = self.owner.draft
+        self.owner.visited.add("close")
         d.cutoff_time, d.days_before, d.cutoff_timezone = (self.time.value.strip(), self.before.value.strip(),
                                                            self.tz.value.strip())
         self.owner.notice = ""
@@ -408,6 +415,7 @@ class AnnounceModal(discord.ui.Modal):
 
     async def on_submit(self, interaction):
         d = self.owner.draft
+        self.owner.visited.add("open")
         d.channel_id = str(self.channel.values[0].id) if self.channel.values else None
         d.role_id = str(self.role.values[0].id) if self.role.values else None
         d.message, d.open_at = self.message.value.strip(), self.open_at.value.strip()

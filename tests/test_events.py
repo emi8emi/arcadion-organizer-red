@@ -431,7 +431,7 @@ def test_the_announce_channel_and_role_can_be_removed_again(ctx):
 
     async def redraw(it):
         pass
-    owner = SimpleNamespace(draft=draft, ctx=ctx, notice="", redraw=redraw)
+    owner = SimpleNamespace(draft=draft, ctx=ctx, notice="", redraw=redraw, visited=set())
     modal = event_form.AnnounceModal(owner)
     assert [o.id for o in modal.channel.default_values] == [11] and [o.id for o in modal.role.default_values] == [22]
     modal.channel._values, modal.role._values = [], []
@@ -589,3 +589,27 @@ def test_a_long_event_with_problems_still_fits_one_message(ctx):
         return await submit(view, "2 Times", first="25:00", last="", minutes="")
     text = run_async(scenario())
     assert "Fix these" in text and len(text) <= 1990 and len(view.render()) <= 1990
+
+
+def test_keeping_a_steps_defaults_ticks_it_and_moves_on(ctx):
+    view, _ = open_form(ctx)
+
+    async def scenario():
+        await submit(view, "1 Basics", name="X", content=FIGHT, dates="2026-11-02")
+        text = await submit(view, "2 Times", first="", last="", minutes="")              # kept the defaults
+        assert "2 ✅ Times: parties start from 08:00 to 23:00, 90 minutes each (default)" in text
+        assert button(view, "3 Signups close").style == discord.ButtonStyle.primary
+        await submit(view, "3 Signups close", time="", before="", tz="")
+        modal = (await press(view, button(view, "4 When & where it opens"))).response.modals[0]
+        it = organizer()
+        await modal.on_submit(it)                                                       # nothing: open by hand
+        text = it.response.edits[-1]["content"]
+        assert "4 ✅ When & where it opens: no sign-up post, you open it with /run edit" in text
+        assert {button(view, b).style for b in step_labels(view)} == {discord.ButtonStyle.secondary}
+    run_async(scenario())
+
+
+def test_a_new_event_is_never_called_a_draft(ctx):
+    it = organizer()
+    run_async(handlers.submit_event(ctx, it, spec(days=["2026-11-02"])))
+    assert "as a draft" not in it.text and "not open yet" in it.text

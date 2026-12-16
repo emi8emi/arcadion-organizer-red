@@ -544,3 +544,10 @@ def test_edit_examples_use_dates_that_cant_be_misread(ctx, make_run):
     it = organizer()
     run_async(modal.on_submit(it))
     assert "as YYYY-MM-DD HH:MM, like 2026-12-31 20:00" in text_of(it)
+
+
+def test_the_change_days_hint_says_what_new_days_get(ctx, make_run):
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    hint = {label.text: label.description for label in run_edit.DaysModal(view).children}["Add days"]
+    assert "usual closing time" in hint and "first day's party times" in hint.lower()
