@@ -358,7 +358,7 @@ def day_lines(plan):
     tz = ZoneInfo(plan.cutoff_tz)
     lines = []
     for d in plan.days:
-        line = f"{_day(d.day)}: {len(d.slots)} party times, {d.first_start}–{d.last_start}, {d.slot_minutes} min each"
+        line = f"{_day(d.day)}: {len(d.slots)} party time{'' if len(d.slots) == 1 else 's'}, {d.first_start}–{d.last_start}, {d.slot_minutes} min each"
         if plan.mode != "availability":
             line += f" · signups close {d.cutoff_utc.astimezone(tz).strftime('%a %d %b %H:%M')}"
         lines.append(line)

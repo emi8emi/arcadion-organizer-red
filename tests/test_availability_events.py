@@ -307,12 +307,12 @@ def test_started_slots_leave_the_menu_but_keep_their_ticks(ctx, clock):
 def test_the_form_has_no_cutoff_step_for_availability(ctx):
     view = event_form.EventFormView(ctx, 1)
     labels = lambda: [getattr(c, "label", None) for c in view.children]       # noqa: E731
-    assert "Cutoff" in labels()
+    assert "3 Signups close" in labels()
     view.draft.mode = "availability"
     view.draft.cutoff_time = "20:00"                                          # typed while it was a raid event
     view.draft.overrides = {"2026-11-02": {"cutoff_at": "2026-11-01 18:00"}}
     view.sync()
-    assert "Cutoff" not in labels()
+    assert "3 Signups close" not in labels() and "3 When & where it opens" in labels()
     spec = view.draft.to_spec()
     assert "cutoff" not in spec and all(not isinstance(d, dict) or "cutoff_at" not in d for d in spec["days"])
     assert "cutoff_at" not in event_form.DayModal(view, "2026-11-02").items

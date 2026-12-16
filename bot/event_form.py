@@ -98,78 +98,120 @@ def _input(label, value="", placeholder=None, required=False, max_length=40, par
                                 style=discord.TextStyle.paragraph if paragraph else discord.TextStyle.short)
 
 
+STEPS = {"basics": "Basics", "times": "Times", "close": "Signups close", "open": "When & where it opens"}
+
+
 class EventFormView(discord.ui.View):
+    """/run create: one private message with a numbered checklist (Basics, Times, Signups close, When & where it
+    opens). Each step has defaults; the next step not set yet has the blue button. Nothing is saved until Create."""
+
     def __init__(self, ctx, user_id):
         super().__init__(timeout=1800)
         self.ctx, self.user_id = ctx, user_id
         self.draft, self.notice = EventDraft(), ""
-        self.days_select = discord.ui.Select(placeholder="Days of the event", min_values=1, row=0,
-                                             options=[discord.SelectOption(label="Set the dates first", value="none")],
-                                             disabled=True)
+        self.start_tz = ""                         # the timezone the form started with (the organizer's own)
+        self.days_select = discord.ui.Select(placeholder="Days of the event (untick the ones you skip)", min_values=1,
+                                             row=0, options=[discord.SelectOption(label="-", value="none")])
         self.days_select.callback = self.days_chosen
-        self.day_edit = discord.ui.Select(placeholder="Change one day (its times or cutoff)", min_values=1, row=1,
-                                          options=[discord.SelectOption(label="Pick days first", value="none")],
-                                          disabled=True)
+        self.day_edit = discord.ui.Select(placeholder="Change one day (its times or closing time)", min_values=1, row=1,
+                                          options=[discord.SelectOption(label="-", value="none")])
         self.day_edit.callback = self.day_picked
-        self.add_item(self.days_select)
-        self.add_item(self.day_edit)
-        self.form_buttons = [FormButton(label, modal, row=2) for label, modal in (
-            ("Basics", BasicsModal), ("Times", TimesModal), ("Cutoff", CutoffModal), ("Announce", AnnounceModal))]
-        for button in self.form_buttons:
-            self.add_item(button)
+        self.step_buttons = {key: FormButton(modal) for key, modal in (
+            ("basics", BasicsModal), ("times", TimesModal), ("close", CutoffModal), ("open", AnnounceModal))}
         self.create_button = discord.ui.Button(label="Create event", style=discord.ButtonStyle.success, row=3,
                                                disabled=True)
         self.create_button.callback = self.create
         self.cancel_button = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary, row=3)
         self.cancel_button.callback = self.cancel
-        self.add_item(self.create_button)
-        self.add_item(self.cancel_button)
         self.plan, self.errors = None, []
         self.sync()
+
+    @property
+    def form_buttons(self):
+        return [b for b in self.step_buttons.values() if b in self.children]
 
     def _day_label(self, iso):
         return parse_date(iso).strftime("%a %d %b")
 
+    def steps(self):
+        """[(key, done, summary)] in order: the steps of this kind of event, whether the organizer set each one, and
+        what it holds now."""
+        d, g, c = self.draft, self.ctx.grid, self.ctx.cfg
+        out = []
+        if d.ready():
+            kind = d.content if d.mode == "roles" else f"availability only, groups of {d.party_size or 8}"
+            when = (d.first.strftime("%a %d %b") if d.first == d.last
+                    else f"{d.first:%a %d %b} – {d.last:%a %d %b}")
+            n = len(d.days)
+            out.append(("basics", True, f"{d.name} · {kind} · {when} ({n} day{'s' if n != 1 else ''})"))
+        else:
+            out.append(("basics", False, "the name, the type, the fight and the dates"))
+        times = bool(d.first_start or d.last_start or d.slot_minutes
+                     or any(set(o) - {"cutoff_at"} for o in d.overrides.values()))
+        summary = (f"parties start from {d.first_start or g.day_start} to {d.last_start or g.last_start}, "
+                   f"{d.slot_minutes or g.slot_minutes} minutes each")
+        changed = sum(bool(set(o) - {"cutoff_at"}) for o in d.overrides.values())
+        out.append(("times", times, summary + (f"; {changed} day(s) changed" if changed else "")))
+        if d.mode != "availability":
+            tz = d.cutoff_timezone or c["timezone"]
+            close = bool(d.cutoff_time or d.days_before or (d.cutoff_timezone and d.cutoff_timezone != self.start_tz)
+                         or any("cutoff_at" in o for o in d.overrides.values()))
+            before = d.days_before or str(c["cutoff_days_before"])
+            before = {"0": "on the day itself", "1": "the day before each day"}.get(before, f"{before} days before each day")
+            out.append(("close", close, f"{d.cutoff_time or c['cutoff_time']} {before}, "
+                                        f"{'New York' if tz == 'America/New_York' else tz} time"))
+        if d.channel_id or d.role_id or d.message or d.open_at:
+            bits = [f"posted in <#{d.channel_id}>" if d.channel_id else "no sign-up post"]
+            if d.role_id:
+                bits.append(f"pinging <@&{d.role_id}>")
+            bits.append(f"opens by itself at {d.open_at}" if d.open_at else "you open it with /run edit")
+            out.append(("open", True, ", ".join(bits)))
+        else:
+            out.append(("open", False, "not set. The event stays hidden from players until you open it with /run edit."))
+        return out
+
     def sync(self):
         d = self.draft
-        cutoff = self.form_buttons[2]
-        if d.mode == "availability" and cutoff in self.children:    # no cutoff: each slot stays open until it starts
-            self.remove_item(cutoff)
-        elif d.mode != "availability" and cutoff not in self.children:
-            self.clear_items()
-            for item in (self.days_select, self.day_edit, *self.form_buttons, self.create_button, self.cancel_button):
-                self.add_item(item)
-        in_range = d.range_days()
-        if in_range:
-            self.days_select.disabled = False
+        steps = self.steps()
+        self.clear_items()
+        if d.first is not None:                       # the day menus only once there are dates
+            in_range = d.range_days()
             self.days_select.max_values = min(len(in_range), MAX_DAY_OPTIONS)
             self.days_select.options = [discord.SelectOption(label=self._day_label(day), value=day,
                                                              default=day in d.days)
                                         for day in in_range[:MAX_DAY_OPTIONS]]
-        if d.days:
-            self.day_edit.disabled = False
-            self.day_edit.options = [discord.SelectOption(label=self._day_label(day) + (" ✎" if d.overrides.get(day) else ""),
-                                                          value=day) for day in d.days[:MAX_DAY_OPTIONS]]
-        else:
-            self.day_edit.disabled = True
+            self.add_item(self.days_select)
+            if d.days:
+                self.day_edit.options = [
+                    discord.SelectOption(label=self._day_label(day) + (" ✎" if d.overrides.get(day) else ""), value=day)
+                    for day in d.days[:MAX_DAY_OPTIONS]]
+                self.add_item(self.day_edit)
+        following = next((key for key, done, _ in steps if not done), None)
+        for n, (key, done, _) in enumerate(steps, 1):
+            button = self.step_buttons[key]
+            button.label = f"{n} {STEPS[key]}"
+            button.style = discord.ButtonStyle.primary if key == following else discord.ButtonStyle.secondary
+            self.add_item(button)
+        self.add_item(self.create_button)
+        self.add_item(self.cancel_button)
         self.plan, self.errors = (None, [])
         if d.ready():
             self.plan, self.errors = events.resolve(d.to_spec(), self.ctx.cfg, self.ctx.grid, self.ctx.db, self.ctx.now())
         self.create_button.disabled = self.plan is None
 
     def render(self):
-        d = self.draft
-        head = "**New event**"
-        if not d.ready():
-            body = ("Press **Basics** to set the name, the type, the fight and the dates. Then tick the days, and change times, "
-                    "the signup cutoff or the announcement if the defaults are not right. Nothing is saved until you "
-                    "press **Create event**.")
-        elif self.errors:
-            body = "⚠ Fix these before creating it:\n" + "\n".join(f"• {e}" for e in self.errors[:8])
-        else:
-            body = events.describe(self.plan)
-        text = "\n".join(x for x in (head, self.notice, body) if x)
-        return text[:1990]
+        lines = ["**New event**", "Fill in the steps in order. Each one has defaults you can keep.",
+                 "Nothing is saved until you press **Create event**.", ""]
+        for n, (key, done, summary) in enumerate(self.steps(), 1):
+            tail = " (default)" if not done and key in ("times", "close") else ""
+            lines.append(f"{n} {'✅' if done else '⬜'} {STEPS[key]}: {summary}{tail}")
+        if self.notice:
+            lines += ["", self.notice]
+        if self.errors:
+            lines += ["", "⚠ Fix these before creating it:"] + [f"• {e}" for e in self.errors[:8]]
+        elif self.plan is not None:
+            lines += [""] + events.day_lines(self.plan)
+        return "\n".join(lines)[:1990]
 
     async def interaction_check(self, interaction):
         return interaction.user.id == self.user_id
@@ -200,9 +242,10 @@ class EventFormView(discord.ui.View):
 
 
 class FormButton(discord.ui.Button):
-    def __init__(self, label, modal, row):
-        super().__init__(label=label, style=discord.ButtonStyle.primary if label == "Basics" else discord.ButtonStyle.secondary,
-                         row=row)
+    """A step of the checklist: opens its form. The view numbers it and colours the next step blue."""
+
+    def __init__(self, modal):
+        super().__init__(label=modal.__name__, style=discord.ButtonStyle.secondary, row=2)
         self.modal = modal
 
     async def callback(self, interaction):
@@ -222,7 +265,7 @@ class BasicsModal(discord.ui.Modal):
                      for f in fights] or [discord.SelectOption(label="No fights known", value="none")])
         shown = "" if d.first is None else (d.first.isoformat() if d.first == d.last
                                             else f"{d.first.isoformat()} to {d.last.isoformat()}")
-        self.dates = _input("Dates", shown, "2026-11-02 to 2026-11-08", required=True, max_length=60)
+        self.dates = _input("Dates", shown, "2026-12-28 to 2026-12-31", required=True, max_length=60)
         self.kind = discord.ui.Select(
             min_values=1, max_values=1,
             options=[discord.SelectOption(label="Raid parties with roles", value="roles", default=d.mode == "roles",
@@ -236,7 +279,7 @@ class BasicsModal(discord.ui.Modal):
         self.add_item(discord.ui.Label(text="Fight", component=self.content,
                                        description="Raid parties only; leave empty for availability only."))
         self.add_item(discord.ui.Label(text="Dates", component=self.dates,
-                                       description="One day, or first to last day. You can untick days afterwards."))
+                                       description="As YYYY-MM-DD: one day, or first to last day. You can untick days after."))
         self.add_item(discord.ui.Label(text="Group size", component=self.size,
                                        description="Availability only: the group size you look for. Empty = 8."))
 
@@ -249,7 +292,7 @@ class BasicsModal(discord.ui.Modal):
         try:
             first, last = parse_range(self.dates.value)
         except ValueError as e:
-            v.notice = f"⚠ Dates: {e or 'use 2026-11-02 to 2026-11-08.'} The dates were not changed."
+            v.notice = f"⚠ Dates: {e or 'use YYYY-MM-DD, like 2026-12-28 to 2026-12-31.'} The dates were not changed."
             return await v.redraw(interaction)
         limit = min(v.ctx.cfg["max_run_days"], MAX_DAY_OPTIONS)
         if (last - first).days + 1 > limit:
@@ -265,15 +308,16 @@ class BasicsModal(discord.ui.Modal):
 
 class TimesModal(discord.ui.Modal):
     def __init__(self, view):
-        super().__init__(title="Slot times for every day")
+        super().__init__(title="Party times for every day")
         self.owner = view
         d, g = view.draft, view.ctx.grid
-        self.first = _input("First slot starts at", d.first_start, f"{g.day_start}", max_length=5)
-        self.last = _input("Last slot starts at or before", d.last_start, f"{g.last_start}", max_length=5)
-        self.minutes = _input("Slot length in minutes", d.slot_minutes, f"{g.slot_minutes}", max_length=3)
-        for text, item in (("First start", self.first), ("Last start", self.last), ("Slot length", self.minutes)):
-            self.add_item(discord.ui.Label(text=text, component=item,
-                                           description="Leave empty for the default." if text == "First start" else None))
+        self.first = _input("First party starts at", d.first_start, f"{g.day_start}", max_length=5)
+        self.last = _input("Last party starts at", d.last_start, f"{g.last_start}", max_length=5)
+        self.minutes = _input("Party length in minutes", d.slot_minutes, f"{g.slot_minutes}", max_length=3)
+        for text, item, hint in (("First party starts at", self.first, "Like 17:00. Empty = the default shown."),
+                                 ("Last party starts at", self.last, "The last party starts at this time or earlier."),
+                                 ("Party length in minutes", self.minutes, "Empty = the default shown.")):
+            self.add_item(discord.ui.Label(text=text, component=item, description=hint))
 
     async def on_submit(self, interaction):
         d = self.owner.draft
@@ -288,13 +332,13 @@ class CutoffModal(discord.ui.Modal):
         super().__init__(title="When signups close")
         self.owner = view
         d, c = view.draft, view.ctx.cfg
-        self.time = _input("Cutoff time", d.cutoff_time, c["cutoff_time"], max_length=5)
-        self.before = _input("Days before each day", d.days_before, str(c["cutoff_days_before"]), max_length=1)
+        self.time = _input("Closing time", d.cutoff_time, c["cutoff_time"], max_length=5)
+        self.before = _input("How many days before", d.days_before, str(c["cutoff_days_before"]), max_length=1)
         self.tz = _input("Timezone", d.cutoff_timezone, c["timezone"], max_length=40)
-        self.add_item(discord.ui.Label(text="Cutoff time", component=self.time, description="Like 23:59. Empty = default."))
-        self.add_item(discord.ui.Label(text="Days before", component=self.before,
+        self.add_item(discord.ui.Label(text="Closing time", component=self.time, description="Like 23:59. Empty = the default shown."))
+        self.add_item(discord.ui.Label(text="How many days before", component=self.before,
                                        description="1 = the evening before, 0 = the day itself."))
-        self.add_item(discord.ui.Label(text="Timezone of the cutoff", component=self.tz))
+        self.add_item(discord.ui.Label(text="Timezone", component=self.tz, description="The closing time and the opening time are read in it."))
 
     async def on_submit(self, interaction):
         d = self.owner.draft
@@ -305,7 +349,7 @@ class CutoffModal(discord.ui.Modal):
 
 
 class DayModal(discord.ui.Modal):
-    """One day that differs from the rest: its own slot window, slot length or exact cutoff."""
+    """One day that differs from the rest: its own party times, party length or exact closing time."""
 
     def __init__(self, view, day):
         super().__init__(title=f"Change {view._day_label(day)}")
@@ -313,18 +357,19 @@ class DayModal(discord.ui.Modal):
         cur = view.draft.overrides.get(day, {})
         d, g = view.draft, view.ctx.grid
         self.items = {
-            "first_start": _input("First slot starts at", cur.get("first_start", ""), d.first_start or g.day_start, max_length=5),
-            "last_start": _input("Last slot starts at or before", cur.get("last_start", ""), d.last_start or g.last_start, max_length=5),
-            "slot_minutes": _input("Slot length in minutes", str(cur.get("slot_minutes", "")), d.slot_minutes or str(g.slot_minutes), max_length=3),
+            "first_start": _input("First party starts at", cur.get("first_start", ""), d.first_start or g.day_start, max_length=5),
+            "last_start": _input("Last party starts at", cur.get("last_start", ""), d.last_start or g.last_start, max_length=5),
+            "slot_minutes": _input("Party length in minutes", str(cur.get("slot_minutes", "")), d.slot_minutes or str(g.slot_minutes), max_length=3),
         }
-        if d.mode != "availability":                  # availability events have no cutoff
-            self.items["cutoff_at"] = _input("Signups close at", cur.get("cutoff_at", ""), "2026-11-03 18:00",
+        if d.mode != "availability":                  # availability events have no closing time
+            self.items["cutoff_at"] = _input("Signups close at", cur.get("cutoff_at", ""), "2026-12-30 18:00",
                                              max_length=16)
-        labels = {"first_start": "First start", "last_start": "Last start", "slot_minutes": "Slot length",
-                  "cutoff_at": "Cutoff (date and time)"}
+        labels = {"first_start": "First party starts at", "last_start": "Last party starts at",
+                  "slot_minutes": "Party length in minutes", "cutoff_at": "Signups close at"}
+        hints = {"first_start": "Empty = same as the other days.",
+                 "cutoff_at": "As YYYY-MM-DD HH:MM. Empty = same as the other days."}
         for key, item in self.items.items():
-            self.add_item(discord.ui.Label(text=labels[key], component=item,
-                                           description="Empty = same as the other days." if key == "first_start" else None))
+            self.add_item(discord.ui.Label(text=labels[key], component=item, description=hints.get(key)))
 
     async def on_submit(self, interaction):
         v = self.owner
@@ -341,7 +386,7 @@ class DayModal(discord.ui.Modal):
 
 class AnnounceModal(discord.ui.Modal):
     def __init__(self, view):
-        super().__init__(title="Announcement and opening")
+        super().__init__(title="When and where signups open")
         self.owner = view
         d = view.draft
         self.channel = discord.ui.ChannelSelect(          # starts on the current choice: emptying it removes it
@@ -350,16 +395,16 @@ class AnnounceModal(discord.ui.Modal):
         self.role = discord.ui.RoleSelect(min_values=0, max_values=1, required=False,
                                           default_values=[discord.Object(id=int(d.role_id), type=discord.Role)]
                                           if d.role_id else [])
-        self.message = _input("Message", d.message, "Anything players should know", max_length=events.MAX_MESSAGE,
+        self.message = _input("Message on the post", d.message, "Anything players should know", max_length=events.MAX_MESSAGE,
                               paragraph=True)
-        self.open_at = _input("Open signups at", d.open_at, "2026-11-01 12:00", max_length=16)
-        self.add_item(discord.ui.Label(text="Channel to announce in", component=self.channel,
-                                       description="Leave empty for no announcement."))
+        self.open_at = _input("Open signups at", d.open_at, "2026-12-28 20:00", max_length=16)
+        self.add_item(discord.ui.Label(text="Channel for the sign-up post", component=self.channel,
+                                       description="The bot posts the event there when it opens. Empty = no post."))
         self.add_item(discord.ui.Label(text="Role to ping", component=self.role, description="Leave empty for no ping."))
-        self.add_item(discord.ui.Label(text="Message", component=self.message))
+        self.add_item(discord.ui.Label(text="Message on the post", component=self.message))
         self.add_item(discord.ui.Label(text="Open signups at", component=self.open_at,
-                                       description=f"Date and time in {d.cutoff_timezone or view.ctx.cfg['timezone']}. "
-                                                   "Empty = you open it with /run edit."[:100]))
+                                       description=(f"As YYYY-MM-DD HH:MM, {d.cutoff_timezone or view.ctx.cfg['timezone']} "
+                                                    "time. Empty = you open it with /run edit.")[:100]))
 
     async def on_submit(self, interaction):
         d = self.owner.draft
@@ -374,6 +419,7 @@ async def start(ctx, interaction):
     view = EventFormView(ctx, interaction.user.id)
     from .services import user_tz
     mine = user_tz(ctx, interaction.user.id, interaction.guild_id)
-    if mine != ctx.cfg["timezone"]:                    # typed times (cutoffs, open_at) are read in the organizer's own
-        view.draft.cutoff_timezone = mine
+    if mine != ctx.cfg["timezone"]:                    # typed times (closing, opening) are read in the organizer's own
+        view.draft.cutoff_timezone = view.start_tz = mine
+        view.sync()
     await interaction.response.send_message(view.render(), view=view, ephemeral=True)

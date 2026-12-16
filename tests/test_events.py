@@ -253,10 +253,10 @@ async def press(view, item, user=None):
 
 def test_the_form_builds_the_event_step_by_step(ctx, channels):
     view, text = open_form(ctx)
-    assert "Press **Basics**" in text and view.create_button.disabled and view.days_select.disabled
+    assert "1 ⬜ Basics" in text and view.create_button.disabled and view.days_select not in view.children
 
     async def scenario():
-        basics = await press(view, next(c for c in view.children if getattr(c, "label", "") == "Basics"))
+        basics = await press(view, next(c for c in view.children if getattr(c, "label", "") == "1 Basics"))
         modal = basics.response.modals[0]
         fill(modal, name="  UWU week 1 ", content=FIGHT, dates="2026-11-02 to 2026-11-05")
         sub = organizer()
@@ -267,10 +267,10 @@ def test_the_form_builds_the_event_step_by_step(ctx, channels):
         await press(view, view.days_select)
         assert view.draft.days == ["2026-11-02", "2026-11-04"]
 
-        times = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "Times"))).response.modals[0]
+        times = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "2 Times"))).response.modals[0]
         fill(times, first="17:00", last="20:00", minutes="")
         await times.on_submit(organizer())
-        cutoff = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "Cutoff"))).response.modals[0]
+        cutoff = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "3 Signups close"))).response.modals[0]
         fill(cutoff, time="20:00", before="2", tz="America/Sao_Paulo")
         await cutoff.on_submit(organizer())
 
@@ -280,12 +280,12 @@ def test_the_form_builds_the_event_step_by_step(ctx, channels):
         await day.on_submit(organizer())
         assert "✎" in [o.label for o in view.day_edit.options][1]
 
-        ann = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "Announce"))).response.modals[0]
+        ann = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "4 When & where it opens"))).response.modals[0]
         ann.channel._values = [SimpleNamespace(id=11)]
         ann.role._values = [SimpleNamespace(id=456)]
         ann.message._value, ann.open_at._value = "Let's go", "2026-10-28 12:00"
         await ann.on_submit(organizer())
-        assert "<#11>" in view.render() and "<@&456>" in view.render() and "Opens by itself" in view.render()
+        assert "posted in <#11>, pinging <@&456>, opens by itself at 2026-10-28 12:00" in view.render()
 
         done = organizer()
         await press(view, view.create_button, done)
@@ -306,22 +306,22 @@ def test_the_form_shows_problems_and_blocks_create(ctx):
     view, _ = open_form(ctx)
 
     async def scenario():
-        modal = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "Basics"))).response.modals[0]
+        modal = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "1 Basics"))).response.modals[0]
         fill(modal, name="X", content=FIGHT, dates="2026-11-02")
         await modal.on_submit(organizer())
         assert not view.create_button.disabled
-        times = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "Times"))).response.modals[0]
+        times = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "2 Times"))).response.modals[0]
         fill(times, first="25:00", last="", minutes="")
         sub = organizer()
         await times.on_submit(sub)
         assert view.create_button.disabled and "Fix these" in sub.response.edits[-1]["content"]
         assert "(first_start) must look like" in sub.response.edits[-1]["content"]
-        bad = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "Basics"))).response.modals[0]
+        bad = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "1 Basics"))).response.modals[0]
         fill(bad, name="X", content=FIGHT, dates="next week")
         sub = organizer()
         await bad.on_submit(sub)
         assert "Dates:" in sub.response.edits[-1]["content"] and view.draft.days == ["2026-11-02"]   # unchanged
-        far = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "Basics"))).response.modals[0]
+        far = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "1 Basics"))).response.modals[0]
         fill(far, name="X", content=FIGHT, dates="2026-11-02 to 2026-12-30")
         sub = organizer()
         await far.on_submit(sub)
@@ -347,12 +347,12 @@ def test_form_widgets_respect_discords_limits(ctx):
     assert {c.row for c in view.children} <= {0, 1, 2, 3}
 
     async def scenario():
-        for label in ("Basics", "Times", "Cutoff", "Announce"):
+        for label in ("1 Basics", "2 Times", "3 Signups close", "4 When & where it opens"):
             m = (await press(view, next(c for c in view.children if getattr(c, "label", "") == label))).response.modals[0]
             assert len(m.title) <= 45 and 1 <= len(m.children) <= 5
             for child in m.children:
                 assert len(child.text) <= 45 and len(child.description or "") <= 100
-        basics = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "Basics"))).response.modals[0]
+        basics = (await press(view, next(c for c in view.children if getattr(c, "label", "") == "1 Basics"))).response.modals[0]
         assert len(basics.content.options) <= 25
     run_async(scenario())
 
@@ -374,7 +374,7 @@ def test_no_text_box_inside_a_label_has_a_label_of_its_own(ctx):
 
     async def scenario():
         modals = []
-        for label in ("Basics", "Times", "Cutoff", "Announce"):
+        for label in ("1 Basics", "2 Times", "3 Signups close", "4 When & where it opens"):
             modals.append((await press(view, next(c for c in view.children if getattr(c, "label", "") == label))).response.modals[0])
         from datetime import date
         view.draft.days, view.draft.first, view.draft.last = ["2026-11-02"], date(2026, 11, 2), date(2026, 11, 2)
@@ -465,3 +465,127 @@ def test_a_json_spec_upload_still_names_the_spec_key(ctx):
     it = organizer()
     run_async(handlers.submit_event(ctx, it, spec(days=["2026-11-02"], first_start="25:00")))
     assert "(first_start)" in it.text
+
+
+# ---------------------------------------------------------------- the checklist form
+
+def button(view, label):
+    return next(c for c in view.children if getattr(c, "label", None) == label)
+
+
+def step_labels(view):
+    return [c.label for c in view.children if isinstance(c, discord.ui.Button)][:-2]      # without Create and Cancel
+
+
+async def submit(view, label, **values):
+    modal = (await press(view, button(view, label))).response.modals[0]
+    fill(modal, **values)
+    it = organizer()
+    await modal.on_submit(it)
+    return it.response.edits[-1]["content"]
+
+
+def test_the_form_starts_as_a_checklist_with_only_basics_highlighted(ctx):
+    view, text = open_form(ctx)
+    assert "1 ⬜ Basics" in text and "Nothing is saved until you press **Create event**" in text
+    assert "4 ⬜ When & where it opens: not set" in text and "stays hidden from players" in text
+    assert step_labels(view) == ["1 Basics", "2 Times", "3 Signups close", "4 When & where it opens"]
+    assert button(view, "1 Basics").style == discord.ButtonStyle.primary
+    assert {button(view, b).style for b in step_labels(view)[1:]} == {discord.ButtonStyle.secondary}
+    assert view.days_select not in view.children and view.day_edit not in view.children
+
+
+def test_the_checklist_ticks_each_step_and_moves_the_highlight(ctx):
+    view, _ = open_form(ctx)
+
+    async def scenario():
+        text = await submit(view, "1 Basics", name="UWU week 1", content=FIGHT, dates="2026-11-02 to 2026-11-05")
+        assert f"1 ✅ Basics: UWU week 1 · {FIGHT} · Mon 02 Nov – Thu 05 Nov (4 days)" in text
+        assert "2 ⬜ Times: parties start from 08:00 to 23:00, 90 minutes each (default)" in text
+        assert "3 ⬜ Signups close: 23:59 the day before each day, New York time (default)" in text
+        assert view.days_select in view.children and view.day_edit in view.children
+        assert button(view, "2 Times").style == discord.ButtonStyle.primary
+        assert button(view, "1 Basics").style == discord.ButtonStyle.secondary
+        text = await submit(view, "2 Times", first="17:00", last="20:00", minutes="")
+        assert "2 ✅ Times: parties start from 17:00 to 20:00, 90 minutes each" in text
+        assert button(view, "3 Signups close").style == discord.ButtonStyle.primary
+        assert view.days_select in view.children                                       # menus stay
+        assert "Mon 02 Nov: 3 party times, 17:00–20:00, 90 min each · signups close Sun 01 Nov 23:59" in text
+    run_async(scenario())
+
+
+def test_step_4_says_when_and_where_once_it_is_set(ctx, channels):
+    view, _ = open_form(ctx)
+
+    async def scenario():
+        await submit(view, "1 Basics", name="X", content=FIGHT, dates="2026-11-02")
+        modal = (await press(view, button(view, "4 When & where it opens"))).response.modals[0]
+        assert modal.title == "When and where signups open"
+        modal.channel._values = [SimpleNamespace(id=11)]
+        modal.open_at._value = "2026-10-28 12:00"
+        it = organizer()
+        await modal.on_submit(it)
+        return it.response.edits[-1]["content"]
+    text = run_async(scenario())
+    assert "4 ✅ When & where it opens: posted in <#11>, opens by itself at 2026-10-28 12:00" in text
+    assert "stays hidden" not in text
+
+
+def test_an_availability_event_has_three_steps_and_switching_back_restores_four(ctx):
+    view, _ = open_form(ctx)
+
+    async def scenario():
+        await submit(view, "1 Basics", name="X", content="", kind="availability", dates="2026-11-02")
+        assert step_labels(view) == ["1 Basics", "2 Times", "3 When & where it opens"]
+        assert "Signups close" not in view.render() and button(view, "2 Times").style == discord.ButtonStyle.primary
+        await submit(view, "1 Basics", name="X", content=FIGHT, kind="roles", dates="2026-11-02")
+        assert step_labels(view) == ["1 Basics", "2 Times", "3 Signups close", "4 When & where it opens"]
+        assert view.days_select in view.children
+    run_async(scenario())
+
+
+def test_a_step_filled_with_its_default_counts_as_set(ctx):
+    view, _ = open_form(ctx)
+    g = ctx.grid
+
+    async def scenario():
+        await submit(view, "1 Basics", name="X", content=FIGHT, dates="2026-11-02")
+        return await submit(view, "2 Times", first=g.day_start, last=g.last_start, minutes=str(g.slot_minutes))
+    text = run_async(scenario())
+    assert "2 ✅ Times" in text and "Fix these" not in text and not view.create_button.disabled
+
+
+def test_the_organizers_own_timezone_does_not_tick_signups_close(ctx):
+    from bot import event_form
+    ctx.db.upsert_player(500, "Org", tz="Europe/Berlin")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    assert "3 ⬜ Signups close: 23:59 the day before each day, Europe/Berlin time (default)" in it.response.sent[0]["content"]
+
+
+def test_form_examples_use_dates_that_cant_be_misread(ctx):
+    import re
+    view, _ = open_form(ctx)
+    view.draft.days = ["2026-11-02"]
+    modals = [event_form.BasicsModal(view), event_form.TimesModal(view), event_form.CutoffModal(view),
+              event_form.DayModal(view, "2026-11-02"), event_form.AnnounceModal(view)]
+    for m in modals:
+        for label in m.children:
+            texts = [label.description or "", getattr(label.component, "placeholder", None) or ""]
+            for text in texts:
+                for day in re.findall(r"\b\d{4}-\d\d-(\d\d)\b", text):
+                    assert int(day) > 12, (m.title, text)
+    described = {label.text: label.description or "" for label in event_form.BasicsModal(view).children}
+    assert "YYYY-MM-DD" in described["Dates"]
+    described = {label.text: label.description or "" for label in event_form.AnnounceModal(view).children}
+    assert "YYYY-MM-DD HH:MM" in described["Open signups at"]
+
+
+def test_a_long_event_with_problems_still_fits_one_message(ctx):
+    view, _ = open_form(ctx)
+
+    async def scenario():
+        await submit(view, "1 Basics", name="X" * 60, content=FIGHT, dates="2026-11-02 to 2026-11-15")
+        return await submit(view, "2 Times", first="25:00", last="", minutes="")
+    text = run_async(scenario())
+    assert "Fix these" in text and len(text) <= 1990 and len(view.render()) <= 1990
