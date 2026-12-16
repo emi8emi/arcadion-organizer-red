@@ -193,8 +193,8 @@ def test_run_extend_after_an_export_forgets_the_export(ctx, make_run, clock):
 def test_run_extend_rejects_bad_times(ctx, make_run, clock):
     run = make_run(per_day=True)
     at(clock, "2026-11-01T04:30")
-    cases = [("2026-11-01", "abc", "looks like"),
-             ("2026-11-01", "2026-11-01 09:00", "before Sun 01 Nov's first slot"),    # first slot is 08:00
+    cases = [("2026-11-01", "abc", "as YYYY-MM-DD HH:MM"),
+             ("2026-11-01", "2026-11-01 09:00", "before Sun 01 Nov's first party"),   # first party is 08:00
              ("2026-11-01", "2026-10-31 20:00", "already passed"),
              ("2026-12-25", "2026-11-01 07:00", "not a day of"),
              ("nope", "2026-11-01 07:00", "Days look like")]

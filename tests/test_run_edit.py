@@ -35,7 +35,7 @@ def test_the_commands_are_edit_only(ctx):
 def test_the_panel_shows_the_event_and_its_days(ctx, make_run):
     run = make_run("Event A", status="draft")
     _, view, content = panel(ctx)
-    assert "**Event A** · draft" in content and content.count("•") + content.count("▶") == len(ctx.db.run_days(run["id"]))
+    assert "**Event A** · not open yet" in content and content.count("•") + content.count("▶") == len(ctx.db.run_days(run["id"]))
     assert view.toggle.label == "Open event" and view.close_day_button.disabled
 
 
@@ -76,7 +76,7 @@ def test_change_a_cutoff_and_reject_a_bad_one(ctx, make_run):
     modal.cutoff._value = "soon"
     it = organizer()
     run_async(modal.on_submit(it))
-    assert "looks like" in text_of(it) and ctx.db.run_day(run["id"], day)["cutoff_utc"] == before
+    assert "as YYYY-MM-DD HH:MM" in text_of(it) and ctx.db.run_day(run["id"], day)["cutoff_utc"] == before
 
 
 def test_moving_a_cutoff_reopens_a_closed_event(ctx, make_run):
@@ -516,3 +516,31 @@ def test_a_day_with_approved_parties_keeps_its_cutoff(ctx, make_run, clock):
     text = run_edit.move_cutoff(ctx, ctx.db.run(run["id"]), row, "2026-11-02 06:00")
     assert "approved parties" in text
     assert next(r for r in ctx.db.run_days(run["id"]) if r["day"] == D2)["cutoff_utc"] == before
+
+
+# ---------------------------------------------------------------- plain wording
+
+def test_the_edit_panel_speaks_of_closing_times(ctx, make_run):
+    run = make_run("Event A")
+    ctx.db.set_run_status(run["id"], "draft")
+    _, view, text = panel(ctx)
+    labels = [getattr(c, "label", None) for c in view.children]
+    assert "Change closing time" in labels and "Change cutoff" not in labels
+    assert "· not open yet ·" in text and "· draft ·" not in text
+    assert run_edit.CutoffModal(view).title.startswith("Closing time of ")
+
+
+def test_edit_examples_use_dates_that_cant_be_misread(ctx, make_run):
+    import re
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    for modal in (run_edit.CutoffModal(view), run_edit.DaysModal(view)):
+        for label in modal.children:
+            for text in (label.description or "", getattr(label.component, "placeholder", None) or ""):
+                for day in re.findall(r"\b\d{4}-\d\d-(\d\d)\b", text):
+                    assert int(day) > 12, (modal.title, text)
+    modal = run_edit.CutoffModal(view)
+    modal.cutoff._value = "soon"
+    it = organizer()
+    run_async(modal.on_submit(it))
+    assert "as YYYY-MM-DD HH:MM, like 2026-12-31 20:00" in text_of(it)
