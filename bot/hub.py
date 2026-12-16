@@ -68,7 +68,7 @@ def next_step(ctx, run, day, rows):
     if draft:
         return "A draft is waiting: review it, then /draft approve (it posts the parties)."
     if state == "open":
-        return "Signups are open. Check the slots that are short, then wait for the cutoff."
+        return "Signups are open. Check the slots that are short, then wait for signups to close."
     if state == "closed":
         return "Signups are closed. /draft export for the solver, or build parties by hand with Edit parties."
     return "Exported. /draft import the solver's draft, or build parties by hand with Edit parties."

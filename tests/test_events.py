@@ -223,7 +223,7 @@ def test_a_scheduled_opening_that_cannot_happen_tells_the_reminder_channel_once(
     assert run_async(openings.open_scheduled(ctx)) == 0
     assert ctx.db.run(run["id"])["status"] == "draft" and ctx.db.run(run["id"])["open_at_utc"] is None
     [note] = channels[22].sent
-    assert "could not open **UWU week 1**" in note["content"] and "past its cutoff" in note["content"]
+    assert "could not open **UWU week 1**" in note["content"] and "has already closed" in note["content"]
     assert run_async(openings.open_scheduled(ctx)) == 0 and len(channels[22].sent) == 1    # not retried
 
 

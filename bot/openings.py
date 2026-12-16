@@ -88,8 +88,8 @@ async def open_run(ctx, guild_id, run, actor_id=None):
     now = ctx.now()
     still_open = [r for r in rows if now < cutoff_of(r)]
     if not still_open:
-        return False, ("Every day of this run is already past its cutoff, so nobody could sign up. "
-                       "Move a day's cutoff in /run edit first.")
+        return False, ("Every day of this run has already closed, so nobody could sign up. "
+                       "Change a day's closing time in /run edit first.")
     ctx.db.set_run_status(run["id"], "open")
     ctx.db.log_run(run["id"], actor_id, "open", ctx.now())
     ctx.db.clear_open_at(run["id"])
@@ -97,7 +97,7 @@ async def open_run(ctx, guild_id, run, actor_id=None):
     text = (f"**{run['name']}** is open. Players sign up with /availability; "
             f"{len(still_open)} of {len(rows)} days take signups"
             + (f" ({closed} already closed)" if closed else "")
-            + f", the next cutoff is {day_label(still_open[0]['day'])}, "
+            + f", the next day closes {day_label(still_open[0]['day'])}, "
               f"{discord.utils.format_dt(cutoff_of(still_open[0]), 'F')}.")
     return True, text + await announce(ctx, run, rows)
 

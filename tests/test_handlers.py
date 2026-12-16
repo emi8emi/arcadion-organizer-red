@@ -165,7 +165,7 @@ def test_open_and_close_lifecycle(ctx, make_run):
 def test_open_refuses_after_the_deadline(ctx, make_run, clock):
     make_run(status="draft")
     clock["now"] = NOW + timedelta(days=10)
-    assert "past its cutoff" in do(ctx, handlers.run_open, organizer()).text
+    assert "has already closed" in do(ctx, handlers.run_open, organizer()).text
 
 
 def test_unknown_run_name(ctx):

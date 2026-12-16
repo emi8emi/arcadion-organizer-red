@@ -51,7 +51,7 @@ class RunGroup(app_commands.Group):
     async def spec(self, interaction: discord.Interaction, name: Optional[str] = None):
         await handlers.run_spec(self.ctx, interaction, name)
 
-    @app_commands.command(name="edit", description="Open or close an event, close a day, move a cutoff, rename it")
+    @app_commands.command(name="edit", description="Open or close an event or a day, change closing times, rename it")
     @app_commands.describe(name="Run name (default: the newest run, or a picker when several are live)")
     async def edit(self, interaction: discord.Interaction, name: Optional[str] = None):
         await run_edit.start(self.ctx, interaction, name)
@@ -62,7 +62,7 @@ class RunGroup(app_commands.Group):
         await hub.start(self.ctx, interaction, name)
 
     @app_commands.command(name="status", description="Live signup heatmap: ticks per slot, split by role")
-    @app_commands.describe(name="Run name (default: the newest run)", day="Optional: only this day, like 2026-11-02")
+    @app_commands.describe(name="Run name (default: the newest run)", day="Optional: only this day, as YYYY-MM-DD, like 2026-12-31")
     async def status(self, interaction: discord.Interaction, name: Optional[str] = None,
                      day: Optional[str] = None):
         await handlers.run_status(self.ctx, interaction, name, day)
@@ -75,7 +75,7 @@ class DraftGroup(app_commands.Group):
 
     @app_commands.command(name="export", description="Export one day's signups as solver input (JSON file)")
     @app_commands.describe(name="Run name (default: the newest run)",
-                           day="The day, like 2026-11-02 (default: the earliest closed day not exported yet)",
+                           day="The day as YYYY-MM-DD, like 2026-12-31 (default: the earliest closed day not exported yet)",
                            force="Export a day whose signups are still open (the draft goes stale if anything changes)")
     async def export(self, interaction: discord.Interaction, name: Optional[str] = None,
                      day: Optional[str] = None, force: bool = False):
@@ -83,7 +83,7 @@ class DraftGroup(app_commands.Group):
 
     @app_commands.command(name="import", description="Import a solver draft for one day (refused if signups changed)")
     @app_commands.describe(draft_file="The draft.json the solver wrote", name="Run name (default: the newest run)",
-                           day="The day, like 2026-11-02 (default: found from the draft's fingerprint)")
+                           day="The day as YYYY-MM-DD, like 2026-12-31 (default: found from the draft's fingerprint)")
     async def import_(self, interaction: discord.Interaction, draft_file: discord.Attachment,
                       name: Optional[str] = None, day: Optional[str] = None):
         await handlers.draft_import(self.ctx, interaction, draft_file, name, day)
@@ -91,13 +91,13 @@ class DraftGroup(app_commands.Group):
 
     @app_commands.command(name="approve", description="Confirm one day's draft and post the parties in the parties channel")
     @app_commands.describe(name="Run name (default: the newest run)",
-                           day="The day, like 2026-11-02 (default: the earliest day with a draft)")
+                           day="The day as YYYY-MM-DD, like 2026-12-31 (default: the earliest day with a draft)")
     async def approve(self, interaction: discord.Interaction, name: Optional[str] = None, day: Optional[str] = None):
         await handlers.draft_approve(self.ctx, interaction, name, day)
 
     @app_commands.command(name="confirm", description="Ask the draft's players to confirm (one message per slot, pings them)")
     @app_commands.describe(name="Run name (default: the newest run)",
-                           day="The day, like 2026-11-02 (default: the earliest day with a draft)")
+                           day="The day as YYYY-MM-DD, like 2026-12-31 (default: the earliest day with a draft)")
     async def confirm(self, interaction: discord.Interaction, name: Optional[str] = None, day: Optional[str] = None):
         await handlers.draft_confirm(self.ctx, interaction, name, day)
 
@@ -113,7 +113,7 @@ class PartyGroup(app_commands.Group):
         await handlers.party_import(self.ctx, interaction, party_file)
 
     @app_commands.command(name="dashboard", description="Which parties and threads need attention (confirmations, threads)")
-    @app_commands.describe(name="Run name (default: the newest run)", day="The day, like 2026-11-02 (default: first day needing attention)")
+    @app_commands.describe(name="Run name (default: the newest run)", day="The day as YYYY-MM-DD, like 2026-12-31 (default: first day needing attention)")
     async def dashboard(self, interaction: discord.Interaction, name: Optional[str] = None, day: Optional[str] = None):
         await handlers.party_dashboard(self.ctx, interaction, name, day)
 
@@ -162,13 +162,13 @@ class DebugGroup(app_commands.Group):
 
     @app_commands.command(name="complete", description="Testing: mark approved slots as ended so voting can start")
     @app_commands.describe(name="Run name (default: the newest run)",
-                           day="Optional: only this day, like 2026-11-02 (default: every day of the run)")
+                           day="Optional: only this day, as YYYY-MM-DD, like 2026-12-31 (default: every day of the run)")
     async def complete(self, interaction: discord.Interaction, name: Optional[str] = None,
                        day: Optional[str] = None):
         await handlers.debug_complete(self.ctx, interaction, name, day)
 
     @app_commands.command(name="parties", description="Testing: approved parties on a day with this member in each")
-    @app_commands.describe(member="The real player put in every party", day="Day, like 2026-11-02",
+    @app_commands.describe(member="The real player put in every party", day="Day as YYYY-MM-DD, like 2026-12-31",
                            count="How many parties (one per slot, from `time` on)", role="Their seat (default: their first role)",
                            time="First slot, like 20:00 (default: the day's first slot)", name="Run name (default: the newest run)",
                            target="Target checkpoint number (default 0)")
@@ -180,12 +180,12 @@ class DebugGroup(app_commands.Group):
                                      name, target)
 
     @app_commands.command(name="clear_day", description="Testing: delete every party of a day with its threads")
-    @app_commands.describe(day="Day, like 2026-11-02", name="Run name (default: the newest run)")
+    @app_commands.describe(day="Day as YYYY-MM-DD, like 2026-12-31", name="Run name (default: the newest run)")
     async def clear_day(self, interaction: discord.Interaction, day: str, name: Optional[str] = None):
         await handlers.debug_clear_day(self.ctx, interaction, day, name)
 
     @app_commands.command(name="cleanup", description="Testing: delete ended parties' threads now (no waiting days)")
-    @app_commands.describe(day="Optional: only this day, like 2026-11-02", name="Run name (default: the newest run)")
+    @app_commands.describe(day="Optional: only this day, as YYYY-MM-DD, like 2026-12-31", name="Run name (default: the newest run)")
     async def cleanup(self, interaction: discord.Interaction, day: Optional[str] = None, name: Optional[str] = None):
         await handlers.debug_cleanup(self.ctx, interaction, day, name)
 

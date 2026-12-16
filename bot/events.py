@@ -237,7 +237,7 @@ def resolve(spec, cfg, grid, db, now, stored=False):
         err(NO_CUTOFF)
     cutoff = {} if no_cutoff else (spec.get("cutoff") or {})
     if not isinstance(cutoff, dict):
-        err("cutoff must be an object like {\"time\": \"23:59\", \"days_before\": 1} (the closing time).")
+        err("The closing time (cutoff) must be an object like {\"time\": \"23:59\", \"days_before\": 1}.")
         cutoff = {}
     _unknown(cutoff, CUTOFF_KEYS, "cutoff", err)
     cutoff_hm = _hm(cutoff.get("time", cfg["cutoff_time"]), field_name("cutoff.time"), err)

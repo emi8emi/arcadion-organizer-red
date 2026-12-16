@@ -233,10 +233,10 @@ def test_open_reports_closed_days_and_refuses_when_none_is_left(ctx, make_run, c
     run = make_run(per_day=True, status="draft")
     at(clock, "2026-11-01T12:00")
     it = do(ctx, handlers.run_open, organizer())
-    assert "2 of 3 days take signups (1 already closed)" in it.text and "next cutoff is Mon 02 Nov" in it.text
+    assert "2 of 3 days take signups (1 already closed)" in it.text and "next day closes Mon 02 Nov" in it.text
     ctx.db.set_run_status(run["id"], "draft")
     at(clock, "2026-11-05T12:00")
-    assert "past its cutoff" in do(ctx, handlers.run_open, organizer()).text
+    assert "has already closed" in do(ctx, handlers.run_open, organizer()).text
 
 
 def test_opening_a_run_leaves_the_other_open_runs_alone(ctx, make_run, clock):
