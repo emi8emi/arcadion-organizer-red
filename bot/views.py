@@ -10,7 +10,8 @@ from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, su
                     time_reason, run_cleanup_days)
 from .snapshots import freeze_closed_days
 from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
-                       profile_text, signup_open, snapshot_note, tick_lines, slot_time_label, tz_label, user_tz,
+                       profile_text, signup_open, snapshot_note, tick_lines, slot_option, local_clock, tz_display,
+                       user_tz, SHARED_TZ,
                        validate_limits)
 
 
@@ -19,9 +20,6 @@ NO_ROLES_WARNING = ("⚠ **No roles selected yet.** Press **Roles** and pick eve
 
 
 log = logging.getLogger("raidbot")
-
-
-slot_option_label = slot_time_label                       # the picker's name for it
 
 
 class AvailabilityView(discord.ui.View):
@@ -85,15 +83,18 @@ class AvailabilityView(discord.ui.View):
             for d in self.days[:25]]
         tz_name = self._tz()
         day_slots = self.menu_slots()
-        self.slot_select.options = [
-            discord.SelectOption(label=slot_option_label(parse_iso(s["start_utc"]), self.day, tz_name),
-                                 value=s["slot_key"], default=(s["slot_key"] in ticked)) for s in day_slots]
+        self.slot_select.options = []
+        for s in day_slots:
+            label, under = slot_option(parse_iso(s["start_utc"]), self.day, tz_name)
+            self.slot_select.options.append(discord.SelectOption(label=label, description=under, value=s["slot_key"],
+                                                                 default=(s["slot_key"] in ticked)))
         if not self.slot_select.options:                     # every slot of the day has started: Discord refuses
             self.slot_select.options = [discord.SelectOption(label="Every slot of this day has started", value="-")]
         self.slot_select.max_values = max(1, len(day_slots))
         day_open = day_accepts_signups(self.ctx, run, rows[self.day])
         self.slot_select.disabled = not day_open                  # a closed day keeps its ticks, read-only
-        self.slot_select.placeholder = (f"Slots: {day_label(self.day)} (New York day), times in {tz_name}"[:150]
+        yours = "" if tz_name == SHARED_TZ else f", your time ({tz_display(tz_name)}) under each"
+        self.slot_select.placeholder = (f"Slots: {day_label(self.day)}, in ET{yours}"[:150]
                                         if day_open
                                         else f"{day_label(self.day)} (locked)")
         if not self.simple:
@@ -138,16 +139,14 @@ class AvailabilityView(discord.ui.View):
         state = day_state(self.ctx, run, day_row)
         if state == "open":
             cut = cutoff_of(day_row)
-            local = cut.astimezone(self._zone()).strftime("%a %H:%M ") + tz_label(self._tz(), cut)
-            return f"{n_ticked} ticked · closes {local}"[:100]
+            text = f"{n_ticked} ticked · closes {local_clock(cut, SHARED_TZ, '')} ET"
+            if self._tz() != SHARED_TZ:
+                text += f" · yours {local_clock(cut, self._tz(), '')}"
+            return text[:100]
         return f"{n_ticked} ticked · {state}"
 
     def _tz(self):
         return user_tz(self.ctx, self.user_id, self.run["guild_id"])
-
-    def _zone(self):
-        from zoneinfo import ZoneInfo
-        return ZoneInfo(self._tz())
 
     def render(self, limit=1990):
         run = self.run
