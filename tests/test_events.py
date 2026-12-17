@@ -743,3 +743,63 @@ def test_back_from_the_picker_changes_nothing(ctx):
     back = organizer(user_id=500)
     run_async(back_button.callback(back))
     assert back.response.edits[0]["view"] is view and ctx.db.get_player("500") is None
+
+
+def _modal_hints(modal):
+    return {label.text: label.description or "" for label in modal.children}
+
+
+def test_the_party_times_hint_gives_the_organizers_own_time(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    view.draft.first = datetime(2026, 11, 2).date()
+    hint = _modal_hints(event_form.TimesModal(view))["First party starts at (ET)"]
+    assert "20:00 is 8:00 PM ET, 5:00 PM for you" in hint and len(hint) <= 100
+
+
+def test_the_party_times_hint_says_when_its_another_day_for_the_organizer(ctx):
+    ctx.db.upsert_player(500, "Org", tz="Asia/Tokyo")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    view.draft.first = datetime(2026, 11, 2).date()
+    hint = _modal_hints(event_form.TimesModal(view))["First party starts at (ET)"]
+    assert "20:00 is 8:00 PM ET, 10:00 AM the next day for you" in hint and len(hint) <= 100
+
+
+def test_the_party_times_hint_stays_et_only_for_an_et_organizer(ctx):
+    view, _ = open_form(ctx)
+    hint = _modal_hints(event_form.TimesModal(view))["First party starts at (ET)"]
+    assert "20:00 is 8:00 PM ET." in hint and "for you" not in hint
+
+
+def test_the_closing_timezone_box_says_what_empty_means(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    modal = event_form.CutoffModal(view)
+    hint = _modal_hints(modal)["Timezone"]
+    assert hint == "Starts on yours, Pacific (US). Empty = ET. 🕒 Your timezone changes the default."
+    assert modal.tz.default == "America/Los_Angeles"
+
+
+def test_the_closing_timezone_box_for_an_et_organizer(ctx):
+    view, _ = open_form(ctx)
+    hint = _modal_hints(event_form.CutoffModal(view))["Timezone"]
+    assert hint == "Empty = ET, your timezone. 🕒 Your timezone changes the default."
+
+
+def test_one_days_modal_names_the_clock_of_each_time(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    hints = _modal_hints(event_form.DayModal(view, "2026-11-02"))
+    assert "First party starts at (ET)" in hints and "Last party starts at (ET)" in hints
+    assert hints["Signups close at"] == "YYYY-MM-DD HH:MM, Pacific (US) time. Empty = same as the other days."
+    view.draft.cutoff_timezone = ""
+    hints = _modal_hints(event_form.DayModal(view, "2026-11-02"))
+    assert hints["Signups close at"] == "YYYY-MM-DD HH:MM, ET. Empty = same as the other days."

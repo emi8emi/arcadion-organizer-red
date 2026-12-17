@@ -612,3 +612,11 @@ def test_the_panel_changes_the_organizers_timezone_in_place(ctx, make_run):
     run_async(picker.chosen(back))
     assert back.response.edits[0]["view"] is view and "Saved: your timezone is" in back.response.edits[0]["content"]
     assert all(" · yours " in o.description for o in view.day_select.options)
+
+
+def test_the_closing_time_form_points_at_the_timezone_button(ctx, make_run):
+    ctx.db.upsert_player(1, "Org", tz="America/Los_Angeles")
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    described = {label.text: label.description or "" for label in run_edit.CutoffModal(view).children}
+    assert described["Timezone"] == "Empty = your timezone, Pacific (US). 🕒 Your timezone changes it."

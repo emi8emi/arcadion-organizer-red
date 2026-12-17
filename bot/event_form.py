@@ -8,12 +8,13 @@ as they exist and Create stays disabled until there are none.
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import discord
 
 from . import events, handlers
 from .grid import parse_date
-from .services import SHARED_TZ, clock12, et_plain, tz_display
+from .services import SHARED_TZ, clock12, et_plain, same_as_et, tz_display
 
 MAX_DAY_OPTIONS = 25
 DAY_FIELDS = ("first_start", "last_start", "slot_minutes", "cutoff_at")
@@ -346,6 +347,24 @@ class BasicsModal(discord.ui.Modal):
         await v.redraw(interaction)
 
 
+def _clock_name(tz_name):
+    """'ET' or 'Pacific (US) time': the clock a typed time is read on."""
+    return "ET" if tz_name == SHARED_TZ else f"{tz_display(tz_name)} time"
+
+
+def _yours_at_8pm(view):
+    """', 5:00 PM for you' (', 10:00 AM the next day for you'): 20:00 ET on the organizer's clock, on the event's
+    first day so DST is right; empty for an organizer on ET."""
+    day = view.draft.first or view.ctx.now().astimezone(ZoneInfo(SHARED_TZ)).date()
+    at = datetime(day.year, day.month, day.day, 20, tzinfo=ZoneInfo(SHARED_TZ))
+    if same_as_et(at, view.my_tz):
+        return ""
+    local = at.astimezone(ZoneInfo(view.my_tz))
+    shift = (local.date() - day).days
+    when = {1: " the next day", -1: " the day before"}.get(shift, "")
+    return f", {clock12(local)}{when} for you"
+
+
 class TimesModal(discord.ui.Modal):
     def __init__(self, view):
         super().__init__(title="Party times for every day")
@@ -355,7 +374,7 @@ class TimesModal(discord.ui.Modal):
         self.last = _input("Last party starts at (ET)", d.last_start, f"{g.last_start}", max_length=5)
         self.minutes = _input("Party length in minutes", d.slot_minutes, f"{g.slot_minutes}", max_length=3)
         for text, item, hint in (("First party starts at (ET)", self.first,
-                                  "New York time, 24-hour: 20:00 is 8:00 PM ET. Empty = the default shown."),
+                                  f"24-hour ET: 20:00 is 8:00 PM ET{_yours_at_8pm(view)}. Empty = the default shown."),
                                  ("Last party starts at (ET)", self.last, "The last party starts at this time or earlier."),
                                  ("Party length in minutes", self.minutes, "Empty = the default shown.")):
             self.add_item(discord.ui.Label(text=text, component=item, description=hint))
@@ -380,7 +399,11 @@ class CutoffModal(discord.ui.Modal):
         self.add_item(discord.ui.Label(text="Closing time", component=self.time, description="Like 23:59, on the clock of the timezone below. Empty = the default shown."))
         self.add_item(discord.ui.Label(text="How many days before", component=self.before,
                                        description="1 = the evening before, 0 = the day itself."))
-        self.add_item(discord.ui.Label(text="Timezone", component=self.tz, description="The closing time and the opening time are read in it."))
+        mine = view.my_tz
+        hint = ("Empty = ET, your timezone." if same_as_et(view.ctx.now(), mine)
+                else f"Starts on yours, {tz_display(mine)}. Empty = ET.")
+        self.add_item(discord.ui.Label(text="Timezone", component=self.tz,
+                                       description=f"{hint} 🕒 Your timezone changes the default."[:100]))
 
     async def on_submit(self, interaction):
         d = self.owner.draft
@@ -407,10 +430,11 @@ class DayModal(discord.ui.Modal):
         if d.mode != "availability":                  # availability events have no closing time
             self.items["cutoff_at"] = _input("Signups close at", cur.get("cutoff_at", ""), "2026-12-30 18:00",
                                              max_length=16)
-        labels = {"first_start": "First party starts at", "last_start": "Last party starts at",
+        labels = {"first_start": "First party starts at (ET)", "last_start": "Last party starts at (ET)",
                   "slot_minutes": "Party length in minutes", "cutoff_at": "Signups close at"}
         hints = {"first_start": "Empty = same as the other days.",
-                 "cutoff_at": "As YYYY-MM-DD HH:MM. Empty = same as the other days."}
+                 "cutoff_at": f"YYYY-MM-DD HH:MM, {_clock_name(d.cutoff_timezone or view.ctx.cfg['timezone'])}. "
+                              "Empty = same as the other days."[:100]}
         for key, item in self.items.items():
             self.add_item(discord.ui.Label(text=labels[key], component=item, description=hints.get(key)))
 

@@ -13,7 +13,7 @@ import discord
 from . import event_form, events, handlers, openings, retries
 from .db import DuplicateRun, parse_iso
 from .grid import parse_local_datetime
-from .services import joined, cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, status_label, day_label, day_state, et_dated, et_msg, et_plain, tz_named, user_tz, valid_timezone
+from .services import joined, cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, status_label, day_label, day_state, et_dated, et_msg, et_plain, tz_display, user_tz, valid_timezone
 from .snapshots import ensure_snapshot
 from .views import RunPickerView
 
@@ -623,7 +623,8 @@ class CutoffModal(discord.ui.Modal):
                                        description="YYYY-MM-DD HH:MM in the timezone below. A later time also reopens a "
                                                    "closed day."))
         self.add_item(discord.ui.Label(text="Timezone", component=self.tz,
-                                       description=f"Empty = your timezone, {tz_named(self.my_tz)}."[:100]))
+                                       description=f"Empty = your timezone, {tz_display(self.my_tz)}. 🕒 Your timezone "
+                                                   "changes it."[:100]))
 
     async def on_submit(self, interaction):
         v = self.owner
