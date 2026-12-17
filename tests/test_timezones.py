@@ -412,7 +412,21 @@ def test_offsets_read_in_hours_and_half_hours():
     assert et_offset(EVENING, "Asia/Tokyo") == "your time is ET +14h"
     assert et_offset(EVENING, "America/Los_Angeles") == "your time is ET −3h"
     assert et_offset(EVENING, "Asia/Kolkata") == "your time is ET +10h30"
-    assert et_offset(EVENING, "America/Toronto") == "your time is the same as ET"
+    assert et_offset(EVENING, "America/Toronto") is None                 # Eastern under another name
+
+
+def test_a_reader_on_eastern_time_by_another_name_gets_et_only():
+    assert et_plain(EVENING, "America/Toronto") == "8:00 PM ET"
+
+
+def test_an_offset_that_changes_during_the_event_says_from_when():
+    from bot.services import offset_summary
+    oct26 = datetime(2026, 10, 26, 21, 0, tzinfo=timezone.utc)            # 5 PM EDT; London is already on GMT
+    nov02 = datetime(2026, 11, 2, 22, 0, tzinfo=timezone.utc)             # 5 PM EST
+    points = [("Mon 26 Oct", oct26), ("Mon 02 Nov", nov02)]
+    assert offset_summary(points, "Europe/London") == "your time is ET +4h, and ET +5h from Mon 02 Nov"
+    assert offset_summary(points[1:], "Europe/London") == "your time is ET +5h"
+    assert offset_summary(points, "America/New_York") is None
 
 
 def test_slot_keys_read_twelve_hour_et():

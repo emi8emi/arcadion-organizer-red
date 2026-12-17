@@ -584,3 +584,17 @@ def test_a_moved_closing_time_is_confirmed_in_et(ctx, make_run):
     it = organizer()
     run_async(modal.on_submit(it))
     assert "now close Mon 26 Oct, 6:00 PM ET (your time: <t:" in text_of(it)
+
+
+def test_a_long_event_keeps_the_panels_notice(ctx, make_run):
+    from datetime import date
+    run = make_run("Event A", start=date(2026, 11, 2), end=date(2026, 11, 15))
+    text = run_edit.render(ctx, run, "2026-11-02", notice="x" * 900 + " NOTICE-END")
+    assert len(text) <= 1990 and "NOTICE-END" in text and "Sun 15 Nov" in text
+
+
+def test_the_closing_time_label_says_the_timezone_below_counts(ctx, make_run):
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    labels = [label.text for label in run_edit.CutoffModal(view).children]
+    assert labels[0] == "Signups close at" and "on your clock" not in " ".join(labels)

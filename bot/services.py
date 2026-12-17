@@ -409,7 +409,13 @@ def et_plain(when, tz_name, dated=False):
     reader's day is another one; ET alone for a reader on New York time."""
     ny_day = when.astimezone(ZoneInfo(SHARED_TZ)).date().isoformat()
     text = et_dated(when) if dated else et_clock(when)
-    return text if tz_name == SHARED_TZ else f"{text} · yours {local_clock(when, tz_name, ny_day)}"
+    return text if same_as_et(when, tz_name) else f"{text} · yours {local_clock(when, tz_name, ny_day)}"
+
+
+def same_as_et(when, tz_name):
+    """Whether `tz_name`'s clock reads like New York's at `when` (America/Toronto, US/Eastern, ...)."""
+    return tz_name == SHARED_TZ or (when.astimezone(ZoneInfo(tz_name)).utcoffset()
+                                    == when.astimezone(ZoneInfo(SHARED_TZ)).utcoffset())
 
 
 def key_clock(slot_key):
@@ -418,15 +424,28 @@ def key_clock(slot_key):
 
 
 def et_offset(when, tz_name):
-    """'your time is ET +5h' (or −3h, +10h30, 'the same as ET') at `when`, for tables of ET times; None in New York."""
-    if tz_name == SHARED_TZ:
+    """'your time is ET +5h' (or −3h, +10h30) at `when`, for tables of ET times; None for a clock that reads like ET."""
+    if same_as_et(when, tz_name):
         return None
     diff = when.astimezone(ZoneInfo(tz_name)).utcoffset() - when.astimezone(ZoneInfo(SHARED_TZ)).utcoffset()
     minutes = int(diff.total_seconds() // 60)
-    if minutes == 0:
-        return "your time is the same as ET"
     h, m = divmod(abs(minutes), 60)
     return f"your time is ET {'+' if minutes > 0 else '−'}{h}h{f'{m:02d}' if m else ''}"
+
+
+def offset_summary(points, tz_name):
+    """How the reader's clock differs from ET over an event, from [(day label, a time that day)] in order: 'your time is
+    ET +5h', or 'your time is ET +4h, and ET +5h from Mon 02 Nov' when a daylight saving change moves it. None when
+    it reads like ET throughout."""
+    segments = []
+    for label, when in points:
+        text = et_offset(when, tz_name) or "your time is ET"
+        if not segments or segments[-1][1] != text:
+            segments.append((label, text))
+    if not segments or segments == [(segments[0][0], "your time is ET")]:
+        return None
+    first, *rest = segments
+    return first[1] + "".join(f", and {text[len('your time is '):]} from {label}" for label, text in rest)
 
 
 def offset_line(rows, tz):

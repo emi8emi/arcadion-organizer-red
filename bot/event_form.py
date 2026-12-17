@@ -13,7 +13,7 @@ import discord
 
 from . import events, handlers
 from .grid import parse_date
-from .services import SHARED_TZ, clock12, et_offset, et_plain, tz_display
+from .services import SHARED_TZ, clock12, et_plain, tz_display
 
 MAX_DAY_OPTIONS = 25
 DAY_FIELDS = ("first_start", "last_start", "slot_minutes", "cutoff_at")
@@ -228,11 +228,7 @@ class EventFormView(discord.ui.View):
         if self.errors:
             lines += ["", "⚠ Fix these before creating it:"] + [f"• {e}" for e in self.errors[:8]]
         elif self.plan is not None:
-            full = lines + [""] + events.day_lines(self.plan, self.my_tz)
-            if len("\n".join(full)) <= 1990:
-                return "\n".join(full)
-            offset = et_offset(self.plan.slots[0].start_utc, self.my_tz)       # too long: one line for your clock
-            lines += [""] + events.day_lines(self.plan, yours=False) + ([f"({offset[0].upper()}{offset[1:]}.)"] if offset else [])
+            lines += [""] + events.fitted_day_lines(self.plan, self.my_tz, 1990 - len("\n".join(lines)) - 2)
         return "\n".join(lines)[:1990]
 
     async def interaction_check(self, interaction):

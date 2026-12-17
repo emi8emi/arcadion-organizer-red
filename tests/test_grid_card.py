@@ -300,3 +300,9 @@ def test_a_refused_edit_waits_for_its_retry_instead_of_trying_every_minute(ctx, 
     for _ in range(3):
         run_async(grid_card.refresh_live_grids(ctx))
     assert len(fetched) == 1 and ctx.db.retries_of(100)[0]["attempts"] == 1
+
+
+def test_the_offset_line_follows_a_daylight_saving_change(ctx):
+    run = make(ctx, name="DST", days={"from": "2026-10-26", "to": "2026-11-03"}, first_start="17:00", last_start="17:00")
+    embed = grid_card.render(ctx, run, "Europe/London")
+    assert "your time is ET +4h, and ET +5h from Sun 01 Nov" in embed.description

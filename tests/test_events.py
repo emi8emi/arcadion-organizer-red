@@ -678,3 +678,12 @@ def test_a_fourteen_day_preview_in_another_timezone_still_shows_every_day(ctx):
     view.sync()
     text = view.render()
     assert len(text) <= 1990 and "Sun 15 Nov:" in text and "(Your time is ET +14h.)" in text
+
+
+def test_the_created_message_fits_a_long_event_for_a_reader_far_from_et(ctx):
+    ctx.db.upsert_player(500, "Org", tz="Pacific/Auckland")
+    it = organizer(user_id=500)
+    assert run_async(handlers.submit_event(ctx, it, spec(days={"from": "2026-11-02", "to": "2026-11-15"})))
+    text = it.response.sent[-1]["content"]
+    assert len(text) <= 1990 and "Sun 15 Nov:" in text and "(Your time is ET +18h.)" in text
+    assert "Use /run edit to open it" in text and "No reminder channel" in text

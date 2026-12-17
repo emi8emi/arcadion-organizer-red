@@ -21,7 +21,7 @@ from . import heatmap
 from .config import ROOT, role_label
 from .db import DraftConflict, DuplicateRun, parse_iso
 from .grid import parse_date, parse_local_datetime
-from .services import (et_msg, notice_above, day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
+from .services import (et_clock, et_msg, offset_summary, notice_above, day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
                        profile_text, server_setting, signup_open, tick_lines, tz_named, user_tz, valid_timezone,
                        validate_limits)
 from .snapshots import ensure_snapshot, freeze_closed_days
@@ -149,7 +149,7 @@ async def submit_event(ctx, interaction, spec):
         await say(interaction, f"A run called '{plan.name}' already exists here.")
         return False
     lines = ["Created the event. It is not open yet.",
-             events.describe(plan, user_tz(ctx, interaction.user.id, interaction.guild_id))]
+             events.describe(plan, user_tz(ctx, interaction.user.id, interaction.guild_id), budget=1600)]
     if plan.open_at_utc is None:
         lines.append("Use /run edit to open it for signups.")
     reminder = server_setting(ctx, interaction.guild_id, "reminder_channel_id")
@@ -431,7 +431,8 @@ def _day_word(ctx, run, row):
 
 def schedule_card(ctx, run, uid):
     """One event in /myschedule: its phase, the player's profile and warnings, then one field per day they ticked
-    or play (their party first, then their ticked slots). Times are Discord timestamps (each viewer's own time)."""
+    or play (their party first, then their ticked slots). Party times read ET with each viewer's own time; ticked
+    slots read ET, and the description says once how the player's clock differs."""
     from .openings import ANNOUNCE_COLOR
     keys = ctx.db.ticked_keys(run["id"], uid)
     start = {s["slot_key"]: parse_iso(s["start_utc"]) for s in ctx.db.run_slots(run["id"])}
@@ -443,6 +444,11 @@ def schedule_card(ctx, run, uid):
     lines += double_booking_lines(ctx.db.double_bookings(run["id"], uid, ctx.now()))
     if not keys and not mine:
         lines.append("You haven't ticked any slots in this event.")
+    days_shown = sorted({k[:10] for k in keys if k in start} | {p["slot_key"][:10] for p in mine})
+    offset = offset_summary([(day_label(d), min(v for k, v in start.items() if k[:10] == d)) for d in days_shown
+                             if any(k[:10] == d for k in start)], user_tz(ctx, uid, run["guild_id"]))
+    if offset:
+        lines.append(f"Times are ET; {offset}.")
     card = discord.Embed(title=f"{run['name']} · {PHASE_WORDS[event_phase(ctx, run)]}"[:256],
                          description="\n".join(lines)[:4000], color=ANNOUNCE_COLOR)
     for row in ctx.db.run_days(run["id"]):
@@ -458,7 +464,7 @@ def schedule_card(ctx, run, uid):
             value.append(f"✅ {et_msg(parse_iso(p['start_utc']), dated=False)} as {role_label(p['role'])}"
                          + (f" ({ch.label(char)})" if char else "") + (f" · <#{thread}>" if thread else ""))
         if ticked:
-            value.append(_cut("ticked " + ", ".join(et_msg(start[k], dated=False) for k in ticked),
+            value.append(_cut("ticked " + ", ".join(et_clock(start[k]) for k in ticked),
                               1024 - sum(len(v) + 1 for v in value)))
         if len(card.fields) < 25:
             card.add_field(name=f"📅 {day_label(day)} · {_day_word(ctx, run, row)}", value="\n".join(value)[:1024],

@@ -354,14 +354,14 @@ def resolve(spec, cfg, grid, db, now, stored=False):
 
 def _range(slots, tz_name, ny_day):
     """'8:00 AM–11:00 PM ET · yours 5:00 AM–8:00 PM' (ET only for a New York reader)."""
-    from .services import SHARED_TZ, clock12, local_clock
+    from .services import SHARED_TZ, clock12, local_clock, same_as_et
     first, last = slots[0].start_utc, slots[-1].start_utc
     ny = ZoneInfo(SHARED_TZ)
     if first == last:
         text = f"{clock12(first.astimezone(ny))} ET"
-        return text if tz_name == SHARED_TZ else f"{text} · yours {local_clock(first, tz_name, ny_day)}"
+        return text if same_as_et(first, tz_name) else f"{text} · yours {local_clock(first, tz_name, ny_day)}"
     text = f"{clock12(first.astimezone(ny))}–{clock12(last.astimezone(ny))} ET"
-    if tz_name != SHARED_TZ:
+    if not (same_as_et(first, tz_name) and same_as_et(last, tz_name)):
         text += f" · yours {local_clock(first, tz_name, ny_day)}–{local_clock(last, tz_name, ny_day)}"
     return text
 
@@ -384,13 +384,26 @@ def day_lines(plan, tz_name="America/New_York", yours=True):
     return lines
 
 
-def describe(plan, tz_name="America/New_York"):
-    """Plain-text summary of a plan, for a preview or a confirmation; times in ET, then `tz_name`'s clock."""
+def fitted_day_lines(plan, tz_name, budget):
+    """`day_lines` with the reader's clock on each line, or, when that would pass `budget` characters, ET-only lines
+    and one line saying how the reader's clock differs."""
+    from .services import offset_summary
+    full = day_lines(plan, tz_name)
+    if len("\n".join(full)) <= budget:
+        return full
+    offset = offset_summary([(_day(d.day), d.slots[0].start_utc) for d in plan.days], tz_name)
+    return day_lines(plan, yours=False) + ([f"({offset[0].upper()}{offset[1:]}.)"] if offset else [])
+
+
+def describe(plan, tz_name="America/New_York", budget=1990):
+    """Plain-text summary of a plan, for a preview or a confirmation; times in ET, then `tz_name`'s clock (one line
+    for it instead when the day lines would make it longer than `budget`)."""
     from .services import et_plain
     kind = (f"availability only, groups of {plan.party_size}" if plan.mode == "availability"
             else plan.fight["name"])
     lines = [f"**{plan.name}** · {kind} · {len(plan.days)} days, {len(plan.slots)} party times"]
-    lines += [f"• {line}" for line in day_lines(plan, tz_name)]
+    tail = 400                                                     # the lines after the days, at most
+    lines += [line if line.startswith("(") else f"• {line}" for line in fitted_day_lines(plan, tz_name, budget - len(lines[0]) - tail - 2 * len(plan.days))]
     a = plan.announce
     if a.get("channel_id"):
         extra = f", pinging <@&{a['ping_role_id']}>" if a.get("ping_role_id") else ""

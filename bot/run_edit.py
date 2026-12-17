@@ -13,7 +13,7 @@ import discord
 from . import event_form, events, handlers, openings, retries
 from .db import DuplicateRun, parse_iso
 from .grid import parse_local_datetime
-from .services import joined, cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, status_label, day_label, day_state, et_msg, et_plain, tz_display, tz_named, user_tz, valid_timezone
+from .services import joined, cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, status_label, day_label, day_state, et_dated, et_msg, et_plain, tz_named, user_tz, valid_timezone
 from .snapshots import ensure_snapshot
 from .views import RunPickerView
 
@@ -409,17 +409,20 @@ def render(ctx, run, selected, notice=""):
         lines.append(f"Opens by itself {et_msg(parse_iso(run['open_at_utc']))}.")
     if run["announce_message_id"]:
         lines.append("Announced.")
-    for row in ctx.db.run_days(run["id"]):
-        mark = "▶ " if row["day"] == selected else "• "
-        lines.append(f"{mark}{day_label(row['day'])}: {_day_state(ctx, run, row)}")
-    if notice:
-        lines += ["", notice]
-    return "\n".join(lines)[:1990]
+    rows = ctx.db.run_days(run["id"])
+    tail = ["", notice] if notice else []
+    for tagged in (True, False):                     # a long event drops the your-time tags before the notice is cut
+        days = [f"{'▶ ' if row['day'] == selected else '• '}{day_label(row['day'])}: {_day_state(ctx, run, row, tagged)}"
+                for row in rows]
+        text = "\n".join(lines + days + tail)
+        if len(text) <= 1990:
+            return text
+    return text[:1990]
 
 
-def _day_state(ctx, run, row):
+def _day_state(ctx, run, row, tagged=True):
     state = day_state(ctx, run, row)
-    cutoff = et_msg(cutoff_of(row))
+    cutoff = et_msg(cutoff_of(row)) if tagged else et_dated(cutoff_of(row))
     return {"open": f"open, closes {cutoff}", "draft": f"not open yet, would close {cutoff}",
             "closed": f"closed {cutoff}", "exported": f"exported (closed {cutoff})"}[state]
 
@@ -609,9 +612,9 @@ class CutoffModal(discord.ui.Modal):
         current = cutoff_of(view.row()).astimezone(ZoneInfo(self.my_tz)).strftime("%Y-%m-%d %H:%M")
         self.cutoff = event_form._input("New closing time", current, "2026-12-31 20:00", required=True, max_length=16)
         self.tz = event_form._input("Timezone", "", self.my_tz, max_length=40)
-        self.add_item(discord.ui.Label(text="Signups close at, on your clock", component=self.cutoff,
-                                       description=(f"As YYYY-MM-DD HH:MM in {tz_display(self.my_tz)} time. A later time "
-                                                    "also reopens a closed day.")[:100]))
+        self.add_item(discord.ui.Label(text="Signups close at", component=self.cutoff,
+                                       description="YYYY-MM-DD HH:MM in the timezone below. A later time also reopens a "
+                                                   "closed day."))
         self.add_item(discord.ui.Label(text="Timezone", component=self.tz,
                                        description=f"Empty = your timezone, {tz_named(self.my_tz)}."[:100]))
 

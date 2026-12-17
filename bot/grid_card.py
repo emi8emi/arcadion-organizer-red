@@ -12,7 +12,7 @@ import discord
 
 from . import retries
 from .db import parse_iso
-from .services import SHARED_TZ, cancel_undoable, day_label, et_offset, joined, event_phase, key_clock
+from .services import SHARED_TZ, cancel_undoable, day_label, joined, offset_summary, event_phase, key_clock
 
 MAX_LENGTH = 5800                 # Discord allows 6000 characters per embed; keep room for the "+N more days" field
 log = logging.getLogger("raidbot")
@@ -28,10 +28,12 @@ def square(n, size):
     return "🟥" if n else "⬛"
 
 
-def times_line(ctx, run, tz_name):
-    """'Times in ET', with how the reader's clock differs ('your time is ET +5h') unless they are on New York time."""
-    first = next(iter(ctx.db.run_slots(run["id"])), None)
-    offset = et_offset(parse_iso(first["start_utc"]), tz_name) if first else None
+def times_line(ctx, run, tz_name, day=None):
+    """'Times in ET', with how the reader's clock differs ('your time is ET +5h', per day when daylight saving moves
+    it) unless it reads like ET; with `day`, for that day only."""
+    points = [(day_label(d), parse_iso(slots[0]["start_utc"])) for d, slots in _days(ctx, run).items()
+              if slots and (day is None or d == day)]
+    offset = offset_summary(points, tz_name)
     return "Times in ET" + (f" ({offset})" if offset else "")
 
 
@@ -108,7 +110,8 @@ def card_hash(embed):
 def who_text(ctx, run, day, tz_name):
     """Who is free in each slot of `day` (slots nobody ticked are left out)."""
     who, _ = _counts(ctx, run)
-    lines = [f"**{day_label(day)}**, who is free ({times_line(ctx, run, tz_name)[0].lower()}{times_line(ctx, run, tz_name)[1:]}):"]
+    times = times_line(ctx, run, tz_name, day)
+    lines = [f"**{day_label(day)}**, who is free ({times[0].lower()}{times[1:]}):"]
     for s in _days(ctx, run).get(day, []):
         names = sorted(who.get(s["slot_key"], []), key=str.lower)
         if names:

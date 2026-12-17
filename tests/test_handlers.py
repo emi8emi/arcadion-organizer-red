@@ -411,7 +411,7 @@ def test_myschedule_shows_ticks_and_only_confirmed_parties(ctx, make_run):
     run = make_run()
     ids = fill_one_party(ctx, run, SLOT)
     it = do(ctx, handlers.myschedule, player(1))
-    assert "ticked 5:00 PM ET (your time: <t:" in shown(it) and "Roles: Main tank" in shown(it)
+    assert "ticked 5:00 PM ET" in shown(it) and "Roles: Main tank" in shown(it)
     assert "✅" not in shown(it)
 
     import_draft(ctx.db, run, draft_for(ctx, run, [str(i) for i in ids]), ctx.cfg)
