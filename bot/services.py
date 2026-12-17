@@ -386,6 +386,49 @@ def slot_option(start, ny_day, tz_name):
     return label, f"your time: {local_clock(start, tz_name, ny_day)}"
 
 
+# Times people coordinate on read ET first ('8:00 PM ET'), then the reader's own time.
+
+def et_clock(when):
+    """'8:00 PM ET'."""
+    return f"{clock12(when.astimezone(ZoneInfo(SHARED_TZ)))} ET"
+
+
+def et_dated(when):
+    """'Mon 28 Dec, 8:00 PM ET'."""
+    return f"{when.astimezone(ZoneInfo(SHARED_TZ)):%a %d %b}, {et_clock(when)}"
+
+
+def et_msg(when, dated=True):
+    """For message text: ET, then a Discord tag that shows each reader their own clock (works in shared posts)."""
+    return (f"{et_dated(when) if dated else et_clock(when)} "
+            f"(your time: <t:{int(when.timestamp())}:{'f' if dated else 't'}>)")
+
+
+def et_plain(when, tz_name, dated=False):
+    """For dropdowns and labels, where Discord tags don't render: 'ET · yours <own clock>', the weekday added when the
+    reader's day is another one; ET alone for a reader on New York time."""
+    ny_day = when.astimezone(ZoneInfo(SHARED_TZ)).date().isoformat()
+    text = et_dated(when) if dated else et_clock(when)
+    return text if tz_name == SHARED_TZ else f"{text} · yours {local_clock(when, tz_name, ny_day)}"
+
+
+def key_clock(slot_key):
+    """A slot key's New York time as '8:00 PM ET' (shared labels: thread names, log lines)."""
+    return f"{clock12(datetime.strptime(slot_key[11:16], '%H:%M'))} ET"
+
+
+def et_offset(when, tz_name):
+    """'your time is ET +5h' (or −3h, +10h30, 'the same as ET') at `when`, for tables of ET times; None in New York."""
+    if tz_name == SHARED_TZ:
+        return None
+    diff = when.astimezone(ZoneInfo(tz_name)).utcoffset() - when.astimezone(ZoneInfo(SHARED_TZ)).utcoffset()
+    minutes = int(diff.total_seconds() // 60)
+    if minutes == 0:
+        return "your time is the same as ET"
+    h, m = divmod(abs(minutes), 60)
+    return f"your time is ET {'+' if minutes > 0 else '−'}{h}h{f'{m:02d}' if m else ''}"
+
+
 def slot_ts(start_utc, style="t"):
     """A slot's start as a Discord timestamp: each viewer sees it in their own timezone (message text only)."""
     start = parse_iso(start_utc) if isinstance(start_utc, str) else start_utc

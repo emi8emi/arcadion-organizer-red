@@ -377,3 +377,44 @@ def test_notice_above_keeps_the_body_whole():
     body = "B" * 1900
     out = notice_above("N" * 500, body)
     assert len(out) <= 2000 and out.endswith(body) and out.startswith("N")
+
+
+# ---------------------------------------------------------------- ET first, then the reader's own time
+
+from bot.services import et_clock, et_dated, et_msg, et_offset, et_plain, key_clock    # noqa: E402
+
+EVENING = datetime(2026, 12, 29, 1, 0, tzinfo=timezone.utc)          # Mon 28 Dec 8:00 PM in New York
+
+
+def test_et_clock_is_new_york_twelve_hour():
+    assert et_clock(EVENING) == "8:00 PM ET"
+    assert et_dated(EVENING) == "Mon 28 Dec, 8:00 PM ET"
+
+
+def test_message_text_adds_a_discord_tag_for_each_readers_clock():
+    ts = int(EVENING.timestamp())
+    assert et_msg(EVENING) == f"Mon 28 Dec, 8:00 PM ET (your time: <t:{ts}:f>)"
+    assert et_msg(EVENING, dated=False) == f"8:00 PM ET (your time: <t:{ts}:t>)"
+
+
+def test_plain_text_names_the_readers_weekday_when_it_differs():
+    assert et_plain(EVENING, "Asia/Tokyo") == "8:00 PM ET · yours Tue 10:00 AM"
+    assert et_plain(EVENING, "America/Los_Angeles") == "8:00 PM ET · yours 5:00 PM"
+    assert et_plain(EVENING, "America/Los_Angeles", dated=True) == "Mon 28 Dec, 8:00 PM ET · yours 5:00 PM"
+
+
+def test_a_new_york_reader_gets_et_only():
+    assert et_plain(EVENING, "America/New_York") == "8:00 PM ET"
+    assert et_offset(EVENING, "America/New_York") is None
+
+
+def test_offsets_read_in_hours_and_half_hours():
+    assert et_offset(EVENING, "Asia/Tokyo") == "your time is ET +14h"
+    assert et_offset(EVENING, "America/Los_Angeles") == "your time is ET −3h"
+    assert et_offset(EVENING, "Asia/Kolkata") == "your time is ET +10h30"
+    assert et_offset(EVENING, "America/Toronto") == "your time is the same as ET"
+
+
+def test_slot_keys_read_twelve_hour_et():
+    assert key_clock("2026-12-28T20:00") == "8:00 PM ET"
+    assert key_clock("2026-12-28T00:30") == "12:30 AM ET"
