@@ -7,7 +7,7 @@ from datetime import timedelta
 import discord
 
 from .db import parse_iso
-from .services import day_label, slot_ts
+from .services import day_label, et_msg, key_clock
 from .votes import HOLDBACK_REASONS
 
 log = logging.getLogger("raidbot")
@@ -31,7 +31,8 @@ def report_rows(ctx, target=None):
 def report_line(ctx, r, number=None):
     me = r["reporter_id"] == r["target_id"]
     lead = f"**{number}.** " if number else "• "
-    when = slot_ts(r["start_utc"]) if "start_utc" in r.keys() and r["start_utc"] else r["slot_key"][11:16]
+    when = (et_msg(parse_iso(r["start_utc"]), dated=False) if "start_utc" in r.keys() and r["start_utc"]
+            else key_clock(r["slot_key"]))
     where = f"{day_label(r['slot_key'][:10])} {when}" + (
         f" party {r['party_index'] + 1}" if r["party_index"] is not None else " (party deleted)")
     text = (f"{lead}{_name(ctx, r['target_id'])} · {HOLDBACK_REASONS[r['reason']][0]}"

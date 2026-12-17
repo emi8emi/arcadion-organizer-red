@@ -7,7 +7,7 @@ import logging
 import discord
 
 from . import events, retries
-from .services import joined, cutoff_of, day_label, find_channel, open_days, server_setting
+from .services import et_msg, joined, cutoff_of, day_label, find_channel, open_days, server_setting
 
 log = logging.getLogger("raidbot")
 
@@ -98,7 +98,7 @@ async def open_run(ctx, guild_id, run, actor_id=None):
             f"{len(still_open)} of {len(rows)} days take signups"
             + (f" ({closed} already closed)" if closed else "")
             + f", the next day closes {day_label(still_open[0]['day'])}, "
-              f"{discord.utils.format_dt(cutoff_of(still_open[0]), 'F')}.")
+              f"{et_msg(cutoff_of(still_open[0]))}.")
     return True, text + await announce(ctx, run, rows)
 
 

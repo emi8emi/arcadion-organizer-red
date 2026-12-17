@@ -164,20 +164,20 @@ def signup_open(ctx, run, day=None):
     if row is None:
         return False, "That day is not part of this run."
     if not day_accepts_signups(ctx, run, row):
-        return False, f"Signups for {day_label(day)} closed {discord.utils.format_dt(cutoff_of(row), 'F')}."
+        return False, f"Signups for {day_label(day)} closed {et_msg(cutoff_of(row))}."
     return True, ""
 
 
 def day_summary_lines(ctx, run, only_day=None):
-    """One line per day: its state and cutoff (Discord timestamps show in each viewer's local time)."""
+    """One line per day: its state and closing time (ET, then each viewer's own time)."""
     lines = []
     for row in ctx.db.run_days(run["id"]):
         if only_day and row["day"] != only_day:
             continue
         state = day_state(ctx, run, row)
-        cutoff = discord.utils.format_dt(cutoff_of(row), "R")
+        cutoff = et_msg(cutoff_of(row))
         when = {"open": f"open, closes {cutoff}", "draft": f"not open yet, would close {cutoff}",
-                "closed": f"closed {cutoff}, not exported yet", "exported": f"exported (cutoff {cutoff})"}[state]
+                "closed": f"closed {cutoff}, not exported yet", "exported": f"exported (closed {cutoff})"}[state]
         lines.append(f"{day_label(row['day'])}: {when}")
     return lines
 
@@ -298,9 +298,9 @@ def profile_text(ctx, run, discord_id):
 
 
 def tick_lines(ctx, run, keys, limit=30):
-    """Ticked slots as Discord timestamps (each viewer sees their own local time)."""
+    """Ticked slots, ET then each viewer's own time."""
     start = {s["slot_key"]: parse_iso(s["start_utc"]) for s in ctx.db.run_slots(run["id"])}
-    lines = [f"• {discord.utils.format_dt(start[k], 'F')}" for k in keys if k in start]
+    lines = [f"• {et_msg(start[k])}" for k in keys if k in start]
     if len(lines) > limit:
         extra = len(lines) - limit
         lines = lines[:limit] + [f"… and {extra} more"]
@@ -384,6 +384,75 @@ def slot_option(start, ny_day, tz_name):
     if tz_name == SHARED_TZ:
         return label, None
     return label, f"your time: {local_clock(start, tz_name, ny_day)}"
+
+
+# Times people coordinate on read ET first ('8:00 PM ET'), then the reader's own time.
+
+def et_clock(when):
+    """'8:00 PM ET'."""
+    return f"{clock12(when.astimezone(ZoneInfo(SHARED_TZ)))} ET"
+
+
+def et_dated(when):
+    """'Mon 28 Dec, 8:00 PM ET'."""
+    return f"{when.astimezone(ZoneInfo(SHARED_TZ)):%a %d %b}, {et_clock(when)}"
+
+
+def et_msg(when, dated=True):
+    """For message text: ET, then a Discord tag that shows each reader their own clock (works in shared posts)."""
+    return (f"{et_dated(when) if dated else et_clock(when)} "
+            f"(your time: <t:{int(when.timestamp())}:{'f' if dated else 't'}>)")
+
+
+def et_plain(when, tz_name, dated=False):
+    """For dropdowns and labels, where Discord tags don't render: 'ET · yours <own clock>', the weekday added when the
+    reader's day is another one; ET alone for a reader on New York time."""
+    ny_day = when.astimezone(ZoneInfo(SHARED_TZ)).date().isoformat()
+    text = et_dated(when) if dated else et_clock(when)
+    return text if same_as_et(when, tz_name) else f"{text} · yours {local_clock(when, tz_name, ny_day)}"
+
+
+def same_as_et(when, tz_name):
+    """Whether `tz_name`'s clock reads like New York's at `when` (America/Toronto, US/Eastern, ...)."""
+    return tz_name == SHARED_TZ or (when.astimezone(ZoneInfo(tz_name)).utcoffset()
+                                    == when.astimezone(ZoneInfo(SHARED_TZ)).utcoffset())
+
+
+def key_clock(slot_key):
+    """A slot key's New York time as '8:00 PM ET' (shared labels: thread names, log lines)."""
+    return f"{clock12(datetime.strptime(slot_key[11:16], '%H:%M'))} ET"
+
+
+def et_offset(when, tz_name):
+    """'your time is ET +5h' (or −3h, +10h30) at `when`, for tables of ET times; None for a clock that reads like ET."""
+    if same_as_et(when, tz_name):
+        return None
+    diff = when.astimezone(ZoneInfo(tz_name)).utcoffset() - when.astimezone(ZoneInfo(SHARED_TZ)).utcoffset()
+    minutes = int(diff.total_seconds() // 60)
+    h, m = divmod(abs(minutes), 60)
+    return f"your time is ET {'+' if minutes > 0 else '−'}{h}h{f'{m:02d}' if m else ''}"
+
+
+def offset_summary(points, tz_name):
+    """How the reader's clock differs from ET over an event, from [(day label, a time that day)] in order: 'your time is
+    ET +5h', or 'your time is ET +4h, and ET +5h from Mon 02 Nov' when a daylight saving change moves it. None when
+    it reads like ET throughout."""
+    segments = []
+    for label, when in points:
+        text = et_offset(when, tz_name) or "your time is ET"
+        if not segments or segments[-1][1] != text:
+            segments.append((label, text))
+    if not segments or segments == [(segments[0][0], "your time is ET")]:
+        return None
+    first, *rest = segments
+    return first[1] + "".join(f", and {text[len('your time is '):]} from {label}" for label, text in rest)
+
+
+def offset_line(rows, tz):
+    """'Times below are ET; your time is ET +5h.' for a reader off New York time, else nothing."""
+    first = next((r["slot"] for r in rows), None)
+    text = et_offset(parse_iso(first["start_utc"]), tz) if first and tz else None
+    return [f"Times below are ET; {text}."] if text else []
 
 
 def slot_ts(start_utc, style="t"):

@@ -177,7 +177,7 @@ def test_run_status_shows_the_heatmap(ctx, make_run):
     run = make_run()
     fill_one_party(ctx, run, SLOT)
     it = do(ctx, handlers.run_status, organizer())
-    assert "8 players have ticked slots" in it.text and "17:00   1  1  1  1  2  1  1    8  ✓ ~1" in it.text
+    assert "8 players have ticked slots" in it.text and " 5:00 PM   1  1  1  1  2  1  1    8  ✓ ~1" in it.text
     assert it.response.sent[0]["ephemeral"] is True
     assert "Days look like" in do(ctx, handlers.run_status, organizer(), None, "bad").text
 
@@ -248,7 +248,7 @@ def test_menu_saves_every_click(ctx, make_run):
         await view.slot_select.callback(it2)
         assert ctx.db.ticked_keys(run["id"], 5) == [SLOT, "2026-11-02T18:30"]
         shown = it2.response.edits[-1]["content"]
-        assert shown.count("• <t:") == 2        # one bullet per ticked slot, as Discord timestamps
+        assert shown.count(" ET (your time: <t:") == 2        # one bullet per ticked slot: ET, then each reader's own
         assert "⚠" not in shown
         assert [o.default for o in view.slot_select.options].count(True) == 2
 
@@ -411,7 +411,7 @@ def test_myschedule_shows_ticks_and_only_confirmed_parties(ctx, make_run):
     run = make_run()
     ids = fill_one_party(ctx, run, SLOT)
     it = do(ctx, handlers.myschedule, player(1))
-    assert "ticked <t:" in shown(it) and "Roles: Main tank" in shown(it)
+    assert "ticked 5:00 PM ET" in shown(it) and "Roles: Main tank" in shown(it)
     assert "✅" not in shown(it)
 
     import_draft(ctx.db, run, draft_for(ctx, run, [str(i) for i in ids]), ctx.cfg)

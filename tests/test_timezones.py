@@ -316,26 +316,26 @@ def slot_row(start="2026-11-02T22:00:00+00:00", key="2026-11-02T17:00"):
     return {"slot": {"slot_key": key, "start_utc": start, "id": 1}, "ticks": [1, 2], "approved": 0, "draft": 0}
 
 
-def test_hub_slot_labels_use_the_organizers_clock_and_text_uses_timestamps():
+def test_hub_slot_labels_read_et_then_the_organizers_clock():
     from bot import hub
     row = slot_row()
-    assert hub.row_label(row, "Europe/London").startswith("22:00 GMT · 2 ticked")
-    assert hub.row_label(row, "America/New_York").startswith("17:00 ET · ")
-    assert hub.row_label(row).startswith("<t:1793656800:t> · ")                 # in message text: each viewer's time
+    assert hub.row_label(row, "Europe/London").startswith("5:00 PM ET · yours 10:00 PM · 2 ticked")
+    assert hub.row_label(row, "America/New_York").startswith("5:00 PM ET · 2 ticked")
+    assert hub.row_label(row).startswith("5:00 PM ET · 2 ticked")             # in message text: the header gives the offset
 
 
 def test_dashboard_party_labels_use_the_organizers_clock():
     from bot import dashboard
     row = {"party": {"party_index": 0}, "slot": slot_row()["slot"]}
-    assert dashboard.row_label(row, "Australia/Sydney") == "Tue 09:00 AEDT · Party 1"
-    assert dashboard.row_label(row) == "<t:1793656800:t> · Party 1"
+    assert dashboard.row_label(row, "Australia/Sydney") == "5:00 PM ET · yours Tue 9:00 AM · Party 1"
+    assert dashboard.row_label(row) == "5:00 PM ET · Party 1"
 
 
-def test_holdback_reports_show_the_slot_as_a_timestamp(ctx):
+def test_holdback_reports_show_the_slot_in_et_and_each_readers_time(ctx):
     from bot import holdbacks
     r = {"reporter_id": "1", "target_id": "2", "slot_key": "2026-11-02T17:00", "start_utc": "2026-11-02T22:00:00+00:00",
          "party_index": 0, "reason": next(iter(holdbacks.HOLDBACK_REASONS)), "note": None, "dismissed_utc": None}
-    assert "Mon 02 Nov <t:1793656800:t> party 1" in holdbacks.report_line(ctx, r)
+    assert "Mon 02 Nov 5:00 PM ET (your time: <t:1793656800:t>) party 1" in holdbacks.report_line(ctx, r)
 
 
 # ---------------------------------------------------------------- review fixes: skipped hours and old specs
@@ -377,3 +377,58 @@ def test_notice_above_keeps_the_body_whole():
     body = "B" * 1900
     out = notice_above("N" * 500, body)
     assert len(out) <= 2000 and out.endswith(body) and out.startswith("N")
+
+
+# ---------------------------------------------------------------- ET first, then the reader's own time
+
+from bot.services import et_clock, et_dated, et_msg, et_offset, et_plain, key_clock    # noqa: E402
+
+EVENING = datetime(2026, 12, 29, 1, 0, tzinfo=timezone.utc)          # Mon 28 Dec 8:00 PM in New York
+
+
+def test_et_clock_is_new_york_twelve_hour():
+    assert et_clock(EVENING) == "8:00 PM ET"
+    assert et_dated(EVENING) == "Mon 28 Dec, 8:00 PM ET"
+
+
+def test_message_text_adds_a_discord_tag_for_each_readers_clock():
+    ts = int(EVENING.timestamp())
+    assert et_msg(EVENING) == f"Mon 28 Dec, 8:00 PM ET (your time: <t:{ts}:f>)"
+    assert et_msg(EVENING, dated=False) == f"8:00 PM ET (your time: <t:{ts}:t>)"
+
+
+def test_plain_text_names_the_readers_weekday_when_it_differs():
+    assert et_plain(EVENING, "Asia/Tokyo") == "8:00 PM ET · yours Tue 10:00 AM"
+    assert et_plain(EVENING, "America/Los_Angeles") == "8:00 PM ET · yours 5:00 PM"
+    assert et_plain(EVENING, "America/Los_Angeles", dated=True) == "Mon 28 Dec, 8:00 PM ET · yours 5:00 PM"
+
+
+def test_a_new_york_reader_gets_et_only():
+    assert et_plain(EVENING, "America/New_York") == "8:00 PM ET"
+    assert et_offset(EVENING, "America/New_York") is None
+
+
+def test_offsets_read_in_hours_and_half_hours():
+    assert et_offset(EVENING, "Asia/Tokyo") == "your time is ET +14h"
+    assert et_offset(EVENING, "America/Los_Angeles") == "your time is ET −3h"
+    assert et_offset(EVENING, "Asia/Kolkata") == "your time is ET +10h30"
+    assert et_offset(EVENING, "America/Toronto") is None                 # Eastern under another name
+
+
+def test_a_reader_on_eastern_time_by_another_name_gets_et_only():
+    assert et_plain(EVENING, "America/Toronto") == "8:00 PM ET"
+
+
+def test_an_offset_that_changes_during_the_event_says_from_when():
+    from bot.services import offset_summary
+    oct26 = datetime(2026, 10, 26, 21, 0, tzinfo=timezone.utc)            # 5 PM EDT; London is already on GMT
+    nov02 = datetime(2026, 11, 2, 22, 0, tzinfo=timezone.utc)             # 5 PM EST
+    points = [("Mon 26 Oct", oct26), ("Mon 02 Nov", nov02)]
+    assert offset_summary(points, "Europe/London") == "your time is ET +4h, and ET +5h from Mon 02 Nov"
+    assert offset_summary(points[1:], "Europe/London") == "your time is ET +5h"
+    assert offset_summary(points, "America/New_York") is None
+
+
+def test_slot_keys_read_twelve_hour_et():
+    assert key_clock("2026-12-28T20:00") == "8:00 PM ET"
+    assert key_clock("2026-12-28T00:30") == "12:30 AM ET"

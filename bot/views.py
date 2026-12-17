@@ -9,7 +9,7 @@ from .db import parse_iso, split_roles
 from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, submit_holdbacks, submit_nobody,
                     time_reason, run_cleanup_days)
 from .snapshots import freeze_closed_days
-from .services import (checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
+from .services import (et_dated, et_msg, key_clock, checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
                        profile_text, signup_open, snapshot_note, tick_lines, slot_option, local_clock, tz_display,
                        user_tz, SHARED_TZ,
                        validate_limits)
@@ -539,8 +539,8 @@ class LimitsModal(discord.ui.Modal):
 # ---------------------------------------------------------------- rating (private, ephemeral only)
 
 def party_title(party):
-    """'Mon 02 Nov 17:00 ET · party 1' (New York time, the same for everyone; short enough for a button label)."""
-    return f"{_party_day(party)} {party['slot_key'][11:16]} ET · party {party['party_index'] + 1}"
+    """'Mon 02 Nov 5:00 PM ET · party 1' (New York time, the same for everyone; short enough for a button label)."""
+    return f"{_party_day(party)} {key_clock(party['slot_key'])} · party {party['party_index'] + 1}"
 
 
 def _party_day(party):
@@ -796,7 +796,7 @@ def double_booking_lines(clashes):
     """Warning lines for slots that overlap a slot the player ticked in another event."""
     if not clashes:
         return []
-    shown = [f"{discord.utils.format_dt(parse_iso(start), 'f')} (also in **{name}**)" for start, name in clashes[:4]]
+    shown = [f"{et_dated(parse_iso(start))} (also in **{name}**)" for start, name in clashes[:4]]
     more = f" and {len(clashes) - 4} more" if len(clashes) > 4 else ""
     return ["⚠ **Double-booked:** you ticked these at the same time as another event: " + "; ".join(shown) + more
             + ". You can only play one of them."]

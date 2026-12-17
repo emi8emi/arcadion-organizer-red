@@ -556,11 +556,11 @@ def _report_codes(ctx, party_id):
 
 def notice_text(ctx, party_id):
     """The organizers' message about a party's FFLogs result, with who checked it or added a log by hand."""
-    from .services import day_label
+    from .services import day_label, key_clock
     party, row = ctx.db.party(party_id), ctx.db.party_fflogs(party_id)
     run = ctx.db.run(party["run_id"])
     what = (f"**{run['name']}** party {party['party_index'] + 1}, {day_label(party['slot_key'][:10])} "
-            f"{party['slot_key'][11:16]} ET")
+            f"{key_clock(party['slot_key'])}")
     again = " (searched again after 🏁 Ended now)" if party["finished_utc"] else ""
     if row["status"] == "checked":
         points = {c["idx"]: c["name"] for c in ctx.db.checkpoints(run["fight_id"])}

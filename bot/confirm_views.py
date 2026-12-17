@@ -7,6 +7,7 @@ import logging
 
 import discord
 
+from .services import et_msg
 from . import confirmations as cf
 from .db import parse_iso
 
@@ -76,7 +77,7 @@ async def press_confirm(ctx, interaction, slot_id):
     before = cf.statuses(ctx.db, slot_id).get(uid)
     first_time = before is None or before["status"] != "confirmed"      # pressing again must not DM again
     cf.answer(ctx.db, run["id"], slot_id, uid, "confirmed", ctx.now())
-    when = discord.utils.format_dt(parse_iso(slot["start_utc"]), "F")
+    when = et_msg(parse_iso(slot["start_utc"]))
     await _reply(interaction, f"Confirmed for {when}. See you there!")        # answer Discord first, DM after
     if first_time and ctx.cfg.get("dm_on_confirm", True):
         if not await cf.dm_confirmation(ctx, interaction.user, run, slot):

@@ -551,3 +551,72 @@ def test_the_change_days_hint_says_what_new_days_get(ctx, make_run):
     _, view, _ = panel(ctx)
     hint = {label.text: label.description for label in run_edit.DaysModal(view).children}["Add days"]
     assert "usual closing time" in hint and "first day's party times" in hint.lower()
+
+
+def test_the_panel_shows_closing_times_in_et_with_each_readers_own(ctx, make_run):
+    make_run("Event A")
+    _, view, content = panel(ctx)
+    assert "closes " in content and " ET (your time: <t:" in content
+
+
+def test_the_day_menu_shows_et_and_the_organizers_own_time(ctx, make_run):
+    ctx.db.upsert_player(1, "Org", tz="Asia/Tokyo")
+    run = make_run("Event A")
+    row = ctx.db.run_days(run["id"])[0]
+    text = run_edit._day_state_plain(ctx, run, row, "Asia/Tokyo")
+    assert " ET · yours " in text and "closes" in text
+
+
+def test_the_closing_time_form_names_the_organizers_clock(ctx, make_run):
+    ctx.db.upsert_player(1, "Org", tz="America/Los_Angeles")
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    modal = run_edit.CutoffModal(view)
+    described = {label.text: label.description or "" for label in modal.children}
+    assert any("Pacific (US)" in d for d in described.values()), described
+
+
+def test_a_moved_closing_time_is_confirmed_in_et(ctx, make_run):
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    modal = run_edit.CutoffModal(view)
+    modal.cutoff._value, modal.tz._value = "2026-10-26 18:00", ""
+    it = organizer()
+    run_async(modal.on_submit(it))
+    assert "now close Mon 26 Oct, 6:00 PM ET (your time: <t:" in text_of(it)
+
+
+def test_a_long_event_keeps_the_panels_notice(ctx, make_run):
+    from datetime import date
+    run = make_run("Event A", start=date(2026, 11, 2), end=date(2026, 11, 15))
+    text = run_edit.render(ctx, run, "2026-11-02", notice="x" * 900 + " NOTICE-END")
+    assert len(text) <= 1990 and "NOTICE-END" in text and "Sun 15 Nov" in text
+
+
+def test_the_closing_time_label_says_the_timezone_below_counts(ctx, make_run):
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    labels = [label.text for label in run_edit.CutoffModal(view).children]
+    assert labels[0] == "Signups close at" and "on your clock" not in " ".join(labels)
+
+
+def test_the_panel_changes_the_organizers_timezone_in_place(ctx, make_run):
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    button = next(c for c in view.children if getattr(c, "label", "") == "🕒 Your timezone")
+    it = organizer()
+    run_async(button.callback(it))
+    picker = it.response.edits[0]["view"]
+    picker.select._values = ["Asia/Tokyo"]
+    back = organizer()
+    run_async(picker.chosen(back))
+    assert back.response.edits[0]["view"] is view and "Saved: your timezone is" in back.response.edits[0]["content"]
+    assert all(" · yours " in o.description for o in view.day_select.options)
+
+
+def test_the_closing_time_form_points_at_the_timezone_button(ctx, make_run):
+    ctx.db.upsert_player(1, "Org", tz="America/Los_Angeles")
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    described = {label.text: label.description or "" for label in run_edit.CutoffModal(view).children}
+    assert described["Timezone"] == "Empty = your timezone, Pacific (US). 🕒 Your timezone changes it."

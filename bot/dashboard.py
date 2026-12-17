@@ -13,7 +13,7 @@ from . import confirmations as cf
 from .confirmations import MARKS
 from .db import parse_iso
 from .config import ROLES, role_label
-from .services import checkpoint_label, day_label, parse_iso, slot_time_label, slot_ts, user_tz
+from .services import checkpoint_label, day_label, et_clock, et_plain, offset_line, parse_iso, user_tz
 from .votes import party_furthest, party_validation, slot_end
 
 log = logging.getLogger("raidbot")
@@ -94,9 +94,9 @@ def days_with_parties(ctx, run):
 
 
 def row_label(row, tz=None):
-    """'17:00 ET · Party 1': in the viewer's `tz` for a dropdown, else a Discord timestamp (message text)."""
+    """'5:00 PM ET · yours 2:00 PM · Party 1' with the viewer's `tz` (a dropdown), else '5:00 PM ET · Party 1'."""
     p, s = row["party"], row["slot"]
-    when = slot_time_label(parse_iso(s["start_utc"]), s["slot_key"][:10], tz) if tz else slot_ts(s["start_utc"])
+    when = et_plain(parse_iso(s["start_utc"]), tz) if tz else et_clock(parse_iso(s["start_utc"]))
     return f"{when} · Party {p['party_index'] + 1}"
 
 
@@ -108,11 +108,12 @@ def row_line(row):
             f"{MARKS['declined']}{c['declined']}")
 
 
-def overview_text(run, day, rows, only_attention):
+def overview_text(run, day, rows, only_attention, tz=None):
     shown = [r for r in rows if r["level"] >= WARN] if only_attention else rows
     needs = sum(r["level"] >= WARN for r in rows)
     lines = [f"**{run['name']}** · {day_label(day)} · {len(rows)} part{'y' if len(rows) == 1 else 'ies'}, "
              f"{needs} needing attention" + (" (showing only those)" if only_attention else "")]
+    lines += offset_line(rows, tz)
     for r in shown:
         lines.append(row_line(r))
         lines += [f"　{DOT[lvl]} {text}" for lvl, text in sorted(r["issues"], reverse=True) if lvl >= WARN or not only_attention][:4]
@@ -180,7 +181,9 @@ class DashboardView(discord.ui.View):
 
     def text(self):
         row = self.current()
-        return detail_text(self.run, row) if row else overview_text(self.run, self.day, self.rows, self.only_attention)
+        return (detail_text(self.run, row) if row else
+                overview_text(self.run, self.day, self.rows, self.only_attention,
+                              user_tz(self.ctx, self.user_id, self.run["guild_id"])))
 
     def _build(self):
         self.clear_items()

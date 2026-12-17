@@ -27,7 +27,7 @@ import discord
 from . import retries
 from .config import ROLES, role_label
 from .parties import REASONS, character_text, comp_text, name_of, refresh_party_message, swap_warnings, thread_of
-from .services import find_channel, server_setting
+from .services import et_msg, find_channel, server_setting
 from .db import iso, parse_iso
 from .votes import party_end
 
@@ -362,7 +362,7 @@ async def apply(ctx, guild_id, slot_id, ops, actor_id, *, warnings=None, names=N
                 verb = "taken out of party " + str(n) + ", which was cancelled,"
                 n = ""
             text = (f"you were {verb} {'party ' + str(n) + ' ' if n != '' else ''}on "
-                    f"{discord.utils.format_dt(start, 'F')} and are back in the standby pool for that slot. "
+                    f"{et_msg(start)} and are back in the standby pool for that slot. "
                     "Press the button to see why.")
             if ctx.send_dm is not None:                    # DM first: it is private and the player sees it at once
                 try:

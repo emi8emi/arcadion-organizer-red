@@ -103,7 +103,7 @@ def test_announce_and_open_at_rules(ctx):
 def test_describe_lists_every_day(ctx):
     plan, _ = resolve(ctx, spec(announce={"channel_id": "123", "ping_role_id": "456"}))
     text = events.describe(plan)
-    assert "UWU week 1" in text and "Mon 02 Nov" in text and "Wed 04 Nov" in text and "11 party times, 08:00–23:00, 90 min each" in text
+    assert "UWU week 1" in text and "Mon 02 Nov" in text and "Wed 04 Nov" in text and "11 party times, 8:00 AM–11:00 PM ET, 90 min each" in text
     assert "<#123>" in text and "<@&456>" in text and "/run edit" in text
     with_open, _ = resolve(ctx, spec(announce={"open_at": "2026-10-28 12:00"}))
     assert "Opens by itself" in events.describe(with_open)
@@ -181,7 +181,7 @@ def test_opening_posts_the_announcement_with_the_role_ping_once(ctx, channels):
     dates, card = post["embeds"]                                          # the dates card above the message card
     assert dates.title == "UWU week 1 — signups are open!" and dates.description is None
     assert [f.name for f in dates.fields] == ["📅 Mon 02 Nov", "📅 Wed 04 Nov"]
-    assert "closes <t:" in dates.fields[0].value and ":R>" in dates.fields[0].value
+    assert "closes Sun 01 Nov, 11:59 PM ET (your time: <t:" in dates.fields[0].value and ":R>" in dates.fields[0].value
     assert "Bring snacks" in card.description and not card.fields and not card.title
     assert "/availability" in card.description and card.footer.text is None   # no lyrics source set
     assert post["allowed_mentions"].roles is True and post["allowed_mentions"].everyone is False
@@ -285,7 +285,7 @@ def test_the_form_builds_the_event_step_by_step(ctx, channels):
         ann.role._values = [SimpleNamespace(id=456)]
         ann.message._value, ann.open_at._value = "Let's go", "2026-10-28 12:00"
         await ann.on_submit(organizer())
-        assert "posted in <#11>, pinging <@&456>, opens by itself at 2026-10-28 12:00" in view.render()
+        assert "posted in <#11>, pinging <@&456>, opens by itself Wed 28 Oct, 11:00 AM ET" in view.render()
 
         done = organizer()
         await press(view, view.create_button, done)
@@ -447,7 +447,7 @@ def test_the_summary_says_party_times_not_candidate_slots(ctx):
     text = events.describe(plan)
     assert not errors and "candidate" not in text and "party times" in text and "Cutoff" not in text
     first = events.day_lines(plan)[0]
-    assert first.startswith("Mon 02 Nov: ") and "signups close Sun 01 Nov 23:59" in first
+    assert first.startswith("Mon 02 Nov: ") and "signups close Sun 01 Nov, 11:59 PM ET" in first
 
 
 def test_event_check_errors_name_the_form_field_then_the_key(ctx):
@@ -474,7 +474,7 @@ def button(view, label):
 
 
 def step_labels(view):
-    return [c.label for c in view.children if isinstance(c, discord.ui.Button)][:-2]      # without Create and Cancel
+    return [c.label for c in view.children if isinstance(c, discord.ui.Button)][:-3]      # without Create, Cancel and 🕒
 
 
 async def submit(view, label, **values):
@@ -501,16 +501,16 @@ def test_the_checklist_ticks_each_step_and_moves_the_highlight(ctx):
     async def scenario():
         text = await submit(view, "1 Basics", name="UWU week 1", content=FIGHT, dates="2026-11-02 to 2026-11-05")
         assert f"1 ✅ Basics: UWU week 1 · {FIGHT} · Mon 02 Nov – Thu 05 Nov (4 days)" in text
-        assert "2 ⬜ Times: parties start from 08:00 to 23:00, 90 minutes each (default)" in text
-        assert "3 ⬜ Signups close: 23:59 the day before each day, New York time (default)" in text
+        assert "2 ⬜ Times: parties start from 8:00 AM to 11:00 PM ET, 90 minutes each (default)" in text
+        assert "3 ⬜ Signups close: 11:59 PM the day before each day, ET (default)" in text
         assert view.days_select in view.children and view.day_edit in view.children
         assert button(view, "2 Times").style == discord.ButtonStyle.primary
         assert button(view, "1 Basics").style == discord.ButtonStyle.secondary
         text = await submit(view, "2 Times", first="17:00", last="20:00", minutes="")
-        assert "2 ✅ Times: parties start from 17:00 to 20:00, 90 minutes each" in text
+        assert "2 ✅ Times: parties start from 5:00 PM to 8:00 PM ET, 90 minutes each" in text
         assert button(view, "3 Signups close").style == discord.ButtonStyle.primary
         assert view.days_select in view.children                                       # menus stay
-        assert "Mon 02 Nov: 3 party times, 17:00–20:00, 90 min each · signups close Sun 01 Nov 23:59" in text
+        assert "Mon 02 Nov: 3 party times, 5:00 PM–8:00 PM ET, 90 min each · signups close Sun 01 Nov, 11:59 PM ET" in text
     run_async(scenario())
 
 
@@ -527,7 +527,7 @@ def test_step_4_says_when_and_where_once_it_is_set(ctx, channels):
         await modal.on_submit(it)
         return it.response.edits[-1]["content"]
     text = run_async(scenario())
-    assert "4 ✅ When & where it opens: posted in <#11>, opens by itself at 2026-10-28 12:00" in text
+    assert "4 ✅ When & where it opens: posted in <#11>, opens by itself Wed 28 Oct, 12:00 PM ET" in text
     assert "stays hidden" not in text
 
 
@@ -560,7 +560,7 @@ def test_the_organizers_own_timezone_does_not_tick_signups_close(ctx):
     ctx.db.upsert_player(500, "Org", tz="Europe/Berlin")
     it = organizer(user_id=500)
     run_async(event_form.start(ctx, it))
-    assert "3 ⬜ Signups close: 23:59 the day before each day, Europe/Berlin time (default)" in it.response.sent[0]["content"]
+    assert "3 ⬜ Signups close: 11:59 PM the day before each day, Europe/Berlin time (default)" in it.response.sent[0]["content"]
 
 
 def test_form_examples_use_dates_that_cant_be_misread(ctx):
@@ -597,7 +597,7 @@ def test_keeping_a_steps_defaults_ticks_it_and_moves_on(ctx):
     async def scenario():
         await submit(view, "1 Basics", name="X", content=FIGHT, dates="2026-11-02")
         text = await submit(view, "2 Times", first="", last="", minutes="")              # kept the defaults
-        assert "2 ✅ Times: parties start from 08:00 to 23:00, 90 minutes each (default)" in text
+        assert "2 ✅ Times: parties start from 8:00 AM to 11:00 PM ET, 90 minutes each (default)" in text
         assert button(view, "3 Signups close").style == discord.ButtonStyle.primary
         await submit(view, "3 Signups close", time="", before="", tz="")
         modal = (await press(view, button(view, "4 When & where it opens"))).response.modals[0]
@@ -613,3 +613,193 @@ def test_a_new_event_is_never_called_a_draft(ctx):
     it = organizer()
     run_async(handlers.submit_event(ctx, it, spec(days=["2026-11-02"])))
     assert "as a draft" not in it.text and "not open yet" in it.text
+
+
+# ---------------------------------------------------------------- ET first, then the organizer's own time
+
+def test_day_lines_show_et_then_the_organizers_own_time(ctx):
+    plan, errors = resolve(ctx, spec(days=["2026-11-02"]))
+    assert not errors
+    line = events.day_lines(plan, "America/Los_Angeles")[0]
+    assert line == ("Mon 02 Nov: 11 party times, 8:00 AM–11:00 PM ET · yours 5:00 AM–8:00 PM, 90 min each · "
+                    "signups close Sun 01 Nov, 11:59 PM ET · yours 8:59 PM")
+
+
+def test_a_new_york_organizer_sees_et_only(ctx):
+    plan, _ = resolve(ctx, spec(days=["2026-11-02"]))
+    line = events.day_lines(plan)[0]
+    assert "8:00 AM–11:00 PM ET, 90 min each" in line and "yours" not in line
+    assert line.endswith("signups close Sun 01 Nov, 11:59 PM ET")
+
+
+def test_describe_shows_the_opening_time_in_et_and_yours(ctx):
+    plan, _ = resolve(ctx, spec(announce={"open_at": "2026-10-28 12:00"}))
+    text = events.describe(plan, "Asia/Tokyo")
+    assert "Opens by itself Wed 28 Oct, 12:00 PM ET · yours Thu 1:00 AM." in text
+    assert "Closing times are in" not in text
+
+
+def test_the_form_preview_uses_the_organizers_timezone(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    assert view.my_tz == "America/Los_Angeles"
+    view.draft.name, view.draft.content = "UWU", FIGHT
+    view.draft.first = view.draft.last = datetime(2026, 11, 2).date()
+    view.draft.days = ["2026-11-02"]
+    view.sync()
+    text = view.render()
+    assert "Times: parties start from 8:00 AM to 11:00 PM ET" in text
+    assert "8:00 AM–11:00 PM ET · yours 5:00 AM–8:00 PM" in text
+
+
+def test_the_form_says_which_clock_each_time_is_typed_on(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    labels = [label.text for label in event_form.TimesModal(view).children]
+    assert labels[:2] == ["First party starts at (ET)", "Last party starts at (ET)"]
+    described = {label.text: label.description or "" for label in event_form.AnnounceModal(view).children}
+    assert "Pacific (US) time" in described["Open signups at"]
+    assert "Signups close: 11:59 PM the day before each day, Pacific (US) time" in view.render()
+
+
+def test_a_fourteen_day_preview_in_another_timezone_still_shows_every_day(ctx):
+    ctx.db.upsert_player(500, "Org", tz="Asia/Tokyo")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    view.draft.name, view.draft.content = "UWU", FIGHT
+    view.draft.message = "x" * 400
+    view.draft.first, view.draft.last = datetime(2026, 11, 2).date(), datetime(2026, 11, 15).date()
+    view.draft.days = view.draft.range_days()
+    view.sync()
+    text = view.render()
+    assert len(text) <= 1990 and "Sun 15 Nov:" in text and "(Your time is ET +14h.)" in text
+
+
+def test_the_created_message_fits_a_long_event_for_a_reader_far_from_et(ctx):
+    ctx.db.upsert_player(500, "Org", tz="Pacific/Auckland")
+    it = organizer(user_id=500)
+    assert run_async(handlers.submit_event(ctx, it, spec(days={"from": "2026-11-02", "to": "2026-11-15"})))
+    text = it.response.sent[-1]["content"]
+    assert len(text) <= 1990 and "Sun 15 Nov:" in text and "(Your time is ET +18h.)" in text
+    assert "Use /run edit to open it" in text and "No reminder channel" in text
+
+
+# ---------------------------------------------------------------- the organizer's own timezone, from the form
+
+def _form_tz_button(view):
+    return next(c for c in view.children if getattr(c, "label", "") == "🕒 Your timezone")
+
+
+def _pick_tz(picker, tz, user_id=500):
+    picker.select._values = [tz]
+    it = organizer(user_id=user_id)
+    run_async(picker.chosen(it))
+    return it
+
+
+def test_the_form_changes_the_organizers_timezone_in_place(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    assert "Times show in ET, then yours (Pacific (US))" in view.render()
+    press_it = organizer(user_id=500)
+    run_async(_form_tz_button(view).callback(press_it))
+    picker = press_it.response.edits[0]["view"]
+    assert "Your timezone" in press_it.response.edits[0]["content"]
+    back = _pick_tz(picker, "Asia/Tokyo")
+    assert ctx.db.get_player("500")["tz"] == "Asia/Tokyo"
+    assert back.response.edits[0]["view"] is view and view.my_tz == "Asia/Tokyo"
+    assert view.draft.cutoff_timezone == "Asia/Tokyo"                     # it was the default: it follows
+    assert "Saved: your timezone is **Japan & Korea" in back.response.edits[0]["content"]
+    assert "Times show in ET, then yours (Japan & Korea)" in back.response.edits[0]["content"]
+
+
+def test_a_closing_timezone_the_organizer_typed_stays(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    view.draft.cutoff_timezone = "Europe/London"
+    press_it = organizer(user_id=500)
+    run_async(_form_tz_button(view).callback(press_it))
+    _pick_tz(press_it.response.edits[0]["view"], "Asia/Tokyo")
+    assert view.draft.cutoff_timezone == "Europe/London"
+
+
+def test_back_from_the_picker_changes_nothing(ctx):
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    press_it = organizer(user_id=500)
+    run_async(_form_tz_button(view).callback(press_it))
+    picker = press_it.response.edits[0]["view"]
+    back_button = next(c for c in picker.children if getattr(c, "label", "") == "← Back")
+    back = organizer(user_id=500)
+    run_async(back_button.callback(back))
+    assert back.response.edits[0]["view"] is view and ctx.db.get_player("500") is None
+
+
+def _modal_hints(modal):
+    return {label.text: label.description or "" for label in modal.children}
+
+
+def test_the_party_times_hint_gives_the_organizers_own_time(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    view.draft.first = datetime(2026, 11, 2).date()
+    hint = _modal_hints(event_form.TimesModal(view))["First party starts at (ET)"]
+    assert "20:00 is 8:00 PM ET, 5:00 PM for you" in hint and len(hint) <= 100
+
+
+def test_the_party_times_hint_says_when_its_another_day_for_the_organizer(ctx):
+    ctx.db.upsert_player(500, "Org", tz="Asia/Tokyo")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    view.draft.first = datetime(2026, 11, 2).date()
+    hint = _modal_hints(event_form.TimesModal(view))["First party starts at (ET)"]
+    assert "20:00 is 8:00 PM ET, 10:00 AM the next day for you" in hint and len(hint) <= 100
+
+
+def test_the_party_times_hint_stays_et_only_for_an_et_organizer(ctx):
+    view, _ = open_form(ctx)
+    hint = _modal_hints(event_form.TimesModal(view))["First party starts at (ET)"]
+    assert "20:00 is 8:00 PM ET." in hint and "for you" not in hint
+
+
+def test_the_closing_timezone_box_says_what_empty_means(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    modal = event_form.CutoffModal(view)
+    hint = _modal_hints(modal)["Timezone"]
+    assert hint == "Starts on yours, Pacific (US). Empty = ET. 🕒 Your timezone changes the default."
+    assert modal.tz.default == "America/Los_Angeles"
+
+
+def test_the_closing_timezone_box_for_an_et_organizer(ctx):
+    view, _ = open_form(ctx)
+    hint = _modal_hints(event_form.CutoffModal(view))["Timezone"]
+    assert hint == "Empty = ET, your timezone. 🕒 Your timezone changes the default."
+
+
+def test_one_days_modal_names_the_clock_of_each_time(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    hints = _modal_hints(event_form.DayModal(view, "2026-11-02"))
+    assert "First party starts at (ET)" in hints and "Last party starts at (ET)" in hints
+    assert hints["Signups close at"] == "YYYY-MM-DD HH:MM, Pacific (US) time. Empty = same as the other days."
+    view.draft.cutoff_timezone = ""
+    hints = _modal_hints(event_form.DayModal(view, "2026-11-02"))
+    assert hints["Signups close at"] == "YYYY-MM-DD HH:MM, ET. Empty = same as the other days."

@@ -31,14 +31,14 @@ def mixed(ctx, size=4):
 
 def test_cells_are_colored_by_group_size_and_the_best_slots_are_named(ctx):
     embed = grid_card.render(ctx, mixed(ctx), "America/New_York")
-    assert field(embed, "Mon 02 Nov").split("\n") == ["`17:00` 🟩 4", "`18:30` 🟨 2", "`20:00` 🟥 1", "`21:30` ⬛"]
+    assert field(embed, "Mon 02 Nov").split("\n") == ["`5:00 PM` 🟩 4", "`6:30 PM` 🟨 2", "`8:00 PM` 🟥 1", "`9:30 PM` ⬛"]
     assert "4 people" in embed.description and "groups of 4" in embed.description
-    assert "Best: Mon 02 Nov 17:00 (4) · Mon 02 Nov 18:30 (2) · Mon 02 Nov 20:00 (1)" in embed.description
+    assert "Best: Mon 02 Nov 5:00 PM ET (4) · Mon 02 Nov 6:30 PM ET (2) · Mon 02 Nov 8:00 PM ET (1)" in embed.description
 
 
 def test_group_size_one_makes_every_ticked_slot_green(ctx):
     lines = field(grid_card.render(ctx, mixed(ctx, size=1), "America/New_York"), "Mon 02 Nov").split("\n")
-    assert [line.split()[1] for line in lines] == ["🟩", "🟩", "🟩", "⬛"]
+    assert [line.split("` ")[1].split()[0] for line in lines] == ["🟩", "🟩", "🟩", "⬛"]
 
 
 def test_nobody_ticked_has_no_best_line(ctx):
@@ -48,24 +48,25 @@ def test_nobody_ticked_has_no_best_line(ctx):
 
 def test_times_follow_the_timezone_and_name_another_weekday(ctx):
     embed = grid_card.render(ctx, mixed(ctx), "Asia/Tokyo")
-    assert field(embed, "Mon 02 Nov").split("\n")[0] == "`Tue 07:00` 🟩 4"       # 17:00 ET is 07:00 Tuesday in Tokyo
-    assert "Tokyo" in embed.description
+    assert field(embed, "Mon 02 Nov").split("\n")[0] == "`5:00 PM` 🟩 4"         # ET for everyone
+    assert "Times in ET" in embed.description and "your time is ET +14h" in embed.description
 
 
 def test_started_slots_are_struck_through_but_counted(ctx, clock):
     run = mixed(ctx)
     clock["now"] = datetime(2026, 11, 2, 23, tzinfo=UTC)                         # 18:00 ET
-    assert field(grid_card.render(ctx, run, "America/New_York"), "Mon 02 Nov").split("\n")[0] == "~~`17:00`~~ 🟩 4"
+    assert field(grid_card.render(ctx, run, "America/New_York"), "Mon 02 Nov").split("\n")[0] == "~~`5:00 PM`~~ 🟩 4"
 
 
-def test_a_card_too_long_for_discord_lists_how_many_days_are_left_out(ctx):
+def test_a_card_too_long_for_discord_lists_how_many_days_are_left_out(ctx, monkeypatch):
+    monkeypatch.setattr(grid_card, "MAX_LENGTH", 3000)            # ET cells are short: shrink the limit instead
     run = make(ctx, days={"from": "2026-11-02", "to": "2026-11-15"}, first_start="08:00", last_start="20:00",
                slot_minutes=30)
     keys = [s["slot_key"] for s in ctx.db.run_slots(run["id"])]
-    for uid in range(1, 13):                                       # every slot ticked, and Tokyo adds weekdays
+    for uid in range(1, 13):                                       # every slot ticked
         tick(ctx, run, uid, keys)
     embed = grid_card.render(ctx, ctx.db.run(run["id"]), "Asia/Tokyo")
-    assert len(embed) <= 6000 and len(embed.fields) <= 25
+    assert len(embed) <= 3000 and len(embed.fields) <= 25
     more = embed.fields[-1]
     assert more.name.startswith("+") and more.name.endswith("more days") and "/run status day:" in more.value
 
@@ -86,7 +87,7 @@ def test_run_status_of_an_availability_event_is_the_card_in_the_organizers_timez
     ctx.db.set_player_tz(it.user.id, "Asia/Tokyo")
     run_async(handlers.run_status(ctx, it, run["name"]))
     sent = it.response.sent[0]
-    assert isinstance(sent["embed"], discord.Embed) and "Tokyo" in sent["embed"].description
+    assert isinstance(sent["embed"], discord.Embed) and "ET +14h" in sent["embed"].description
     assert isinstance(sent["view"], grid_card.GridView)
 
 
@@ -97,7 +98,7 @@ def test_picking_a_day_lists_who_is_free(ctx):
     it = organizer()
     run_async(view.day_select.callback(it))
     text = it.response.edits[0]["content"]
-    assert "17:00: P1, P2, P3, P4" in text and "20:00: P1" in text and "21:30" not in text
+    assert "5:00 PM ET: P1, P2, P3, P4" in text and "8:00 PM ET: P1" in text and "9:30 PM" not in text
 
 
 # ---------------------------------------------------------------- the live grid in a channel
@@ -155,10 +156,10 @@ def shown(chans, run):
 def test_posting_a_live_grid_stores_it_and_a_tick_updates_it(ctx, chans):
     run, text = live(ctx, chans)
     assert "<#11>" in text and run["grid_channel_id"] == "11" and run["grid_message_id"] and run["grid_hash"]
-    assert "New York time" in shown(chans, run).description              # the server's timezone
+    assert "Times in ET" in shown(chans, run).description and "your time" not in shown(chans, run).description
     tick(ctx, run, 9, ["2026-11-02T21:30"])
     assert run_async(grid_card.refresh_live_grids(ctx)) == 1
-    assert "`21:30` 🟥 1" in field(shown(chans, ctx.db.run(run["id"])), "Mon 02 Nov")
+    assert "`9:30 PM` 🟥 1" in field(shown(chans, ctx.db.run(run["id"])), "Mon 02 Nov")
 
 
 def test_an_unchanged_grid_is_not_edited(ctx, chans):
@@ -299,3 +300,9 @@ def test_a_refused_edit_waits_for_its_retry_instead_of_trying_every_minute(ctx, 
     for _ in range(3):
         run_async(grid_card.refresh_live_grids(ctx))
     assert len(fetched) == 1 and ctx.db.retries_of(100)[0]["attempts"] == 1
+
+
+def test_the_offset_line_follows_a_daylight_saving_change(ctx):
+    run = make(ctx, name="DST", days={"from": "2026-10-26", "to": "2026-11-03"}, first_start="17:00", last_start="17:00")
+    embed = grid_card.render(ctx, run, "Europe/London")
+    assert "your time is ET +4h, and ET +5h from Sun 01 Nov" in embed.description

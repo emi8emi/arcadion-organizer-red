@@ -46,10 +46,10 @@ def test_render_shows_counts_marker_and_legend(ctx, make_run):
     fill_one_party(ctx, run, SLOT)
     add_player(ctx, run, 21, ["regen"], 0, ["2026-11-02T18:30"])
     (msg,) = heatmap.render(ctx.db, run, ctx.cfg)
-    assert "9 players have ticked slots" in msg and "New York time (ET)" in msg
+    assert "9 players have ticked slots" in msg and "Times are ET (New York)" in msg
     assert "MT OT RG SH ML RN CS" in msg
-    assert "17:00   1  1  1  1  2  1  1    8  ✓ ~1" in msg
-    assert "18:30   0  0  1  0  0  0  0    1  --" in msg
+    assert  " 5:00 PM   1  1  1  1  2  1  1    8  ✓ ~1" in msg
+    assert " 6:30 PM   0  0  1  0  0  0  0    1  --" in msg
     assert "Mon 02 Nov" in msg
 
 
@@ -78,3 +78,12 @@ def test_long_heatmaps_are_split_under_the_message_limit(ctx, make_run):
     assert len(msgs) > 1
     assert all(len(m) <= heatmap.MESSAGE_LIMIT for m in msgs)
     assert sum(m.count("```") for m in msgs) % 2 == 0               # no code block cut in half
+
+
+def test_each_day_says_how_the_readers_clock_differs_from_et(ctx, make_run):
+    run = make_run()
+    add_player(ctx, run, 21, ["regen"], 0, [SLOT])
+    (msg,) = heatmap.render(ctx.db, run, ctx.cfg, tz="Asia/Tokyo")
+    assert "**Mon 02 Nov** · your time is ET +14h" in msg
+    (msg,) = heatmap.render(ctx.db, run, ctx.cfg)
+    assert "your time" not in msg

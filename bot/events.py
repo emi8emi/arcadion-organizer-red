@@ -352,34 +352,64 @@ def resolve(spec, cfg, grid, db, now, stored=False):
                 {k: v for k, v in announce.items() if v}), []
 
 
-def day_lines(plan):
-    """One plain line per day: 'Mon 02 Nov: 4 party times, 17:00–20:00, 90 min each · signups close Sun 01 Nov 20:00'
-    (availability events have no closing time)."""
-    tz = ZoneInfo(plan.cutoff_tz)
+def _range(slots, tz_name, ny_day):
+    """'8:00 AM–11:00 PM ET · yours 5:00 AM–8:00 PM' (ET only for a New York reader)."""
+    from .services import SHARED_TZ, clock12, local_clock, same_as_et
+    first, last = slots[0].start_utc, slots[-1].start_utc
+    ny = ZoneInfo(SHARED_TZ)
+    if first == last:
+        text = f"{clock12(first.astimezone(ny))} ET"
+        return text if same_as_et(first, tz_name) else f"{text} · yours {local_clock(first, tz_name, ny_day)}"
+    text = f"{clock12(first.astimezone(ny))}–{clock12(last.astimezone(ny))} ET"
+    if not (same_as_et(first, tz_name) and same_as_et(last, tz_name)):
+        text += f" · yours {local_clock(first, tz_name, ny_day)}–{local_clock(last, tz_name, ny_day)}"
+    return text
+
+
+def day_lines(plan, tz_name="America/New_York", yours=True):
+    """One plain line per day, ET first and then `tz_name`'s clock: 'Mon 02 Nov: 4 party times, 5:00 PM–8:00 PM ET ·
+    yours 2:00 PM–5:00 PM, 90 min each · signups close Sun 01 Nov, 11:59 PM ET · yours 8:59 PM' (availability
+    events have no closing time). `yours=False` leaves the reader's clock out (a long event that wouldn't fit)."""
+    from .services import SHARED_TZ, et_plain
+    if not yours:
+        tz_name = SHARED_TZ
     lines = []
     for d in plan.days:
-        line = f"{_day(d.day)}: {len(d.slots)} party time{'' if len(d.slots) == 1 else 's'}, {d.first_start}–{d.last_start}, {d.slot_minutes} min each"
+        n = len(d.slots)
+        line = (f"{_day(d.day)}: {n} party time{'' if n == 1 else 's'}, {_range(d.slots, tz_name, d.day.isoformat())}, "
+                f"{d.slot_minutes} min each")
         if plan.mode != "availability":
-            line += f" · signups close {d.cutoff_utc.astimezone(tz).strftime('%a %d %b %H:%M')}"
+            line += f" · signups close {et_plain(d.cutoff_utc, tz_name, dated=True)}"
         lines.append(line)
     return lines
 
 
-def describe(plan):
-    """Plain-text summary of a plan, for a preview or a confirmation."""
-    tz = ZoneInfo(plan.cutoff_tz)
+def fitted_day_lines(plan, tz_name, budget):
+    """`day_lines` with the reader's clock on each line, or, when that would pass `budget` characters, ET-only lines
+    and one line saying how the reader's clock differs."""
+    from .services import offset_summary
+    full = day_lines(plan, tz_name)
+    if len("\n".join(full)) <= budget:
+        return full
+    offset = offset_summary([(_day(d.day), d.slots[0].start_utc) for d in plan.days], tz_name)
+    return day_lines(plan, yours=False) + ([f"({offset[0].upper()}{offset[1:]}.)"] if offset else [])
+
+
+def describe(plan, tz_name="America/New_York", budget=1990):
+    """Plain-text summary of a plan, for a preview or a confirmation; times in ET, then `tz_name`'s clock (one line
+    for it instead when the day lines would make it longer than `budget`)."""
+    from .services import et_plain
     kind = (f"availability only, groups of {plan.party_size}" if plan.mode == "availability"
             else plan.fight["name"])
     lines = [f"**{plan.name}** · {kind} · {len(plan.days)} days, {len(plan.slots)} party times"]
-    lines += [f"• {line}" for line in day_lines(plan)]
-    if plan.mode != "availability":
-        lines.append(f"Closing times are in {plan.cutoff_tz}.")
+    tail = 400                                                     # the lines after the days, at most
+    lines += [line if line.startswith("(") else f"• {line}" for line in fitted_day_lines(plan, tz_name, budget - len(lines[0]) - tail - 2 * len(plan.days))]
     a = plan.announce
     if a.get("channel_id"):
         extra = f", pinging <@&{a['ping_role_id']}>" if a.get("ping_role_id") else ""
         lines.append(f"Posted in <#{a['channel_id']}>{extra} when it opens.")
     if plan.open_at_utc:
-        lines.append("Opens by itself at " + plan.open_at_utc.astimezone(tz).strftime("%a %d %b %H:%M") + ".")
+        lines.append(f"Opens by itself {et_plain(plan.open_at_utc, tz_name, dated=True)}.")
     else:
         lines.append("Stays hidden from players until an organizer opens it with /run edit.")
     return "\n".join(lines)

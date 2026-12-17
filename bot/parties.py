@@ -12,7 +12,7 @@ import discord
 from .config import ROLES, role_label
 from .db import parse_iso, split_roles
 from . import retries
-from .services import joined, checkpoint_label, find_channel, server_setting
+from .services import key_clock, joined, checkpoint_label, find_channel, server_setting
 from .votes import expected_end, slot_end
 
 log = logging.getLogger("raidbot")
@@ -171,7 +171,7 @@ async def refresh_party_message(ctx, party_id):
                 ctx, e, "party_message", party_id, guild_id=run["guild_id"], channel_id=retries.channel_of(thread),
                 payload={"party_id": party_id},
                 what=f"update the message of party {party['party_index'] + 1} ({party['slot_key'][:10]} "
-                     f"{party['slot_key'][11:16]} ET) in **{run['name']}** (I need View Channel and Read Message History)"):
+                     f"{key_clock(party['slot_key'])}) in **{run['name']}** (I need View Channel and Read Message History)"):
             text += " I'll update it by myself once I have the permission."
         return text
     return ""

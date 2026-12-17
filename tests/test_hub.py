@@ -23,7 +23,7 @@ def test_the_overview_lists_slots_roles_and_the_next_step(ctx, make_run, clock):
     add_player(ctx, run, 2, ["regen", "shield"], 5, [S2])
     it, view = open_hub(ctx)
     text = it.response.sent[0]["content"]
-    assert run["name"] in text and "<t:1793656800:t> · 2 ticked" in text and "MT1" in text and "RG1" in text and "short" in text
+    assert run["name"] in text and "5:00 PM ET · 2 ticked" in text and "MT1" in text and "RG1" in text and "short" in text
     assert "➡" in text and view.slot_id is not None
 
 
@@ -226,3 +226,14 @@ def test_the_hub_and_status_say_not_open_yet_for_an_event_not_open(ctx, make_run
     text = hub.overview_text(ctx, ctx.db.run(run["id"]), "2026-11-02", hub.slot_rows(ctx, run, "2026-11-02"))
     assert "(not open yet)" in text and "(draft)" not in text
     assert "(not open yet)" in heatmap.render(ctx.db, ctx.db.run(run["id"]), ctx.cfg)[0]
+
+
+def test_the_hub_shows_et_with_the_organizers_own_time(ctx, make_run, clock):
+    run = make_run(per_day=True)
+    add_player(ctx, run, 1, ["main_tank"], 2, [S2])
+    ctx.db.upsert_player(500, "Org", tz="Asia/Tokyo")
+    it, view = open_hub(ctx)
+    text = it.response.sent[0]["content"]
+    assert "your time is ET +14h" in text
+    select = next(c for c in view.children if isinstance(c, hub.SlotSelect))
+    assert any(o.label.startswith("5:00 PM ET · yours Tue 7:00 AM · 1 ticked") for o in select.options)

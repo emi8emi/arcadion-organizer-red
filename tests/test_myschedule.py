@@ -25,7 +25,7 @@ def test_schedule_is_one_card_per_event_grouped_by_day(ctx, make_run):
     assert card.title == "Event A · signups open"
     names = [f.name for f in card.fields]
     assert names[0].startswith("📅 Mon 02 Nov") and names[1].startswith("📅 Tue 03 Nov") and len(names) == 2
-    assert card.fields[0].value.startswith("ticked <t:") and card.fields[0].value.count("<t:") == 2
+    assert card.fields[0].value == "ticked 5:00 PM ET, 6:30 PM ET"
     assert "Roles: Melee" in card.description
 
 
@@ -40,7 +40,7 @@ def test_party_line_comes_first_with_thread_link(ctx, make_run):
     day = card.fields[0]
     assert "parties posted" in day.name
     first, second = day.value.split("\n")
-    assert first.startswith("✅ <t:") and "as Main tank" in first and "<#901>" in first and second.startswith("ticked")
+    assert first.startswith("✅ 5:00 PM ET (your time: <t:") and "as Main tank" in first and "<#901>" in first and second.startswith("ticked")
 
 
 def test_cancelled_and_closed_days_show_their_state(ctx, make_run, clock):
@@ -90,3 +90,12 @@ def test_schedule_button_shows_only_that_event(ctx, make_run):
 def test_nothing_ticked_anywhere(ctx, make_run):
     make_run("Event A")
     assert "You haven't signed up for anything yet." in shown(schedule(ctx))
+
+
+def test_ticks_read_et_and_the_card_says_how_the_players_clock_differs(ctx, make_run):
+    run = make_run("Event A")
+    add_player(ctx, run, 1, ["melee"], 0, [S2])
+    ctx.db.set_player_tz(1, "Asia/Tokyo")
+    card = embeds(schedule(ctx))[0]
+    assert card.fields[0].value.startswith("ticked 5:00 PM ET") and "your time:" not in card.fields[0].value
+    assert "your time is ET +14h" in card.description
