@@ -332,6 +332,11 @@ def slot_time_label(start, ny_day, tz_name):
     return f"{day}{local:%H:%M} {tz_label(tz_name, start)}"
 
 
+def status_label(status):
+    """An event's status as organizers read it: a draft event is 'not open yet' (the solver's /draft is another thing)."""
+    return {"draft": "not open yet"}.get(status, status)
+
+
 TZ_NAMES = {                                       # what people call the zones of the timezone picker
     "Pacific/Honolulu": "Hawaii (US)", "America/Anchorage": "Alaska (US)", "America/Los_Angeles": "Pacific (US)",
     "America/Denver": "Mountain (US)", "America/Chicago": "Central (US)", "America/New_York": "Eastern (US)",

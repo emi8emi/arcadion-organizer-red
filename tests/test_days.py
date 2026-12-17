@@ -193,8 +193,8 @@ def test_run_extend_after_an_export_forgets_the_export(ctx, make_run, clock):
 def test_run_extend_rejects_bad_times(ctx, make_run, clock):
     run = make_run(per_day=True)
     at(clock, "2026-11-01T04:30")
-    cases = [("2026-11-01", "abc", "looks like"),
-             ("2026-11-01", "2026-11-01 09:00", "before Sun 01 Nov's first slot"),    # first slot is 08:00
+    cases = [("2026-11-01", "abc", "as YYYY-MM-DD HH:MM"),
+             ("2026-11-01", "2026-11-01 09:00", "before Sun 01 Nov's first party"),   # first party is 08:00
              ("2026-11-01", "2026-10-31 20:00", "already passed"),
              ("2026-12-25", "2026-11-01 07:00", "not a day of"),
              ("nope", "2026-11-01 07:00", "Days look like")]
@@ -233,10 +233,10 @@ def test_open_reports_closed_days_and_refuses_when_none_is_left(ctx, make_run, c
     run = make_run(per_day=True, status="draft")
     at(clock, "2026-11-01T12:00")
     it = do(ctx, handlers.run_open, organizer())
-    assert "2 of 3 days take signups (1 already closed)" in it.text and "next cutoff is Mon 02 Nov" in it.text
+    assert "2 of 3 days take signups (1 already closed)" in it.text and "next day closes Mon 02 Nov" in it.text
     ctx.db.set_run_status(run["id"], "draft")
     at(clock, "2026-11-05T12:00")
-    assert "past its cutoff" in do(ctx, handlers.run_open, organizer()).text
+    assert "has already closed" in do(ctx, handlers.run_open, organizer()).text
 
 
 def test_opening_a_run_leaves_the_other_open_runs_alone(ctx, make_run, clock):

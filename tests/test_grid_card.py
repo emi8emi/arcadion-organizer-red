@@ -277,10 +277,10 @@ def test_run_close_day_and_run_extend_refuse_an_availability_event(ctx):
     before = [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])]
     it = organizer()
     run_async(handlers.run_close(ctx, it, run["name"], "2026-11-03"))
-    assert "no cutoff" in it.text
+    assert "no closing time" in it.text
     it = organizer()
     run_async(handlers.run_extend(ctx, it, "2026-11-03", "2026-11-02 20:00", run["name"]))
-    assert "no cutoff" in it.text
+    assert "no closing time" in it.text
     assert [(r["day"], r["cutoff_utc"], r["snapshot_utc"]) for r in ctx.db.run_days(run["id"])] == before
 
 

@@ -4,6 +4,7 @@ from datetime import date
 
 from .config import ROLES, ROLE_SHORT
 from .db import split_roles
+from .services import status_label
 
 MESSAGE_LIMIT = 1900     # Discord allows 2000 characters per message
 
@@ -96,7 +97,7 @@ def render_availability(db, run, cfg, day=None, preface=None):
     for r in ticks:
         who[r["slot_key"]].append(r["display_name"])
     signed = {r["discord_id"] for r in ticks}
-    head = [f"**{run['name']}** ({run['status']}): {len(signed)} people have ticked slots. "
+    head = [f"**{run['name']}** ({status_label(run['status'])}): {len(signed)} people have ticked slots. "
             f"Looking for groups of {size}."]
     if preface:
         head = head[:1] + list(preface) + head[1:]
@@ -139,7 +140,7 @@ def render(db, run, cfg, day=None, preface=None):
     signed = {r["discord_id"] for r in ticks}
     incomplete = {r["discord_id"] for r in ticks if not split_roles(r["roles"]) or r["prog_index"] is None}
 
-    head = [f"**{run['name']}** ({run['status']}): {len(signed)} players have ticked slots"
+    head = [f"**{run['name']}** ({status_label(run['status'])}): {len(signed)} players have ticked slots"
             + (f", {len(incomplete)} still need roles or prog" if incomplete else "") + ".",
             f"Times are New York time (ET). MT/OT = main/off tank, RG/SH = regen/shield healer, ML/RN/CS = melee/ranged/caster: ticked players who can play that role (flex players count in each). "
             "\"fill\" = full parties the role mix could support, ignoring prog and limits; `--` = cannot fill."]

@@ -13,7 +13,7 @@ import discord
 from . import event_form, events, handlers, openings, retries
 from .db import DuplicateRun, parse_iso
 from .grid import parse_local_datetime
-from .services import joined, cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, day_label, day_state, tz_label, user_tz, valid_timezone
+from .services import joined, cancel_undoable, cutoff_of, event_phase, find_channel, organizer_runs, server_setting, status_label, day_label, day_state, tz_label, user_tz, valid_timezone
 from .snapshots import ensure_snapshot
 from .views import RunPickerView
 
@@ -45,7 +45,7 @@ def close_event(ctx, run, actor_id=None, action="close"):
         ctx.db.log_run(run["id"], actor_id, action, now)
     n = len({r["discord_id"] for r in ctx.db.tick_rows(run["id"])})
     return (f"**{run['name']}** is closed for every day, with {n} players signed up. "
-            "Check /run status, then /draft export for each day." if run["mode"] == "roles" else
+            "Check /run status, then /draft export each day (the file the solver reads)." if run["mode"] == "roles" else
             f"**{run['name']}** is closed for every day, with {n} people signed up. Check /run status for the result.")
 
 
@@ -144,8 +144,8 @@ def reopen_event(ctx, run, actor_id):
     now = ctx.now()
     done = _restore_cutoffs(ctx, run, ctx.db.run_days(run["id"]), now)
     if not done:
-        return ("No day can reopen: every day is past its planned cutoff, exported or cancelled. "
-                "Use Change cutoff for a day you want back.")
+        return ("No day can reopen: every day is past its planned closing time, exported or cancelled. "
+                "Use Change closing time for a day you want back.")
     ctx.db.set_run_status(run["id"], "open")
     ctx.db.log_run(run["id"], actor_id, "reopen", now, detail={"days": done})
     return f"**{run['name']}** reopened: " + ", ".join(day_label(d) for d in done) + " take signups again."
@@ -154,7 +154,7 @@ def reopen_event(ctx, run, actor_id):
 def reopen_day(ctx, run, row, actor_id):
     """Undo Close this day: the day gets its planned cutoff back (and a closed event opens again)."""
     if not can_reopen_day(ctx, run, row):
-        return f"{day_label(row['day'])} can't reopen this way. Use Change cutoff."
+        return f"{day_label(row['day'])} can't reopen this way. Use Change closing time."
     now = ctx.now()
     _restore_cutoffs(ctx, run, [row], now)
     if run["status"] == "closed":
@@ -265,7 +265,7 @@ def move_cutoff(ctx, run, row, new_cutoff, timezone=None, default_tz=None, actor
     the typed `timezone`, else `default_tz` (the organizer's own), else New York. A typed timezone that isn't real
     is refused, never replaced."""
     if event_phase(ctx, run) in ("finished", "cancelled"):
-        return "This event is over; its cutoffs can't change."
+        return "This event is over; its closing times can't change."
     if ctx.db.approved_slots(run["id"], row["day"]):
         return (f"{day_label(row['day'])} already has approved parties, so its signups can't reopen. "
                 "Change a party with Edit composition under its message instead.")
@@ -278,11 +278,11 @@ def move_cutoff(ctx, run, row, new_cutoff, timezone=None, default_tz=None, actor
     except ValueError as e:
         if "doesn't exist" in str(e):
             return f"{e}. Nothing was changed."
-        return (f"The new cutoff looks like 2026-11-01 23:59 (time in {tz}). "
-                "You can also use today and tomorrow with a time.")
+        return (f"Type the new closing time as YYYY-MM-DD HH:MM, like 2026-12-31 20:00 (time in {tz}). "
+                "You can also use today or tomorrow with a time.")
     first = ctx.db.first_slot_start(run["id"], row["day"])
     if cutoff >= first:
-        return (f"The cutoff must be before {day_label(row['day'])}'s first slot "
+        return (f"The closing time must be before {day_label(row['day'])}'s first party "
                 f"({discord.utils.format_dt(first, 'F')}).")
     if cutoff <= ctx.now():
         return "That time has already passed. To close a day now use Close this day."
@@ -294,10 +294,11 @@ def move_cutoff(ctx, run, row, new_cutoff, timezone=None, default_tz=None, actor
         ctx.db.clear_snapshot(run["id"], row["day"])     # the day reopens; a new snapshot is taken at the new cutoff
         ctx.db.log_run(run["id"], actor_id, "change_cutoff", ctx.now(),
                        detail={"day": row["day"], "cutoff": cutoff.isoformat()})
-    note = (" It had been exported, so export again after the new cutoff; the stored draft for that day stays "
+    note = (" It had been exported, so export again after the new closing time; the stored draft for that day stays "
             "until you import a new one." if was_exported else "")
     if row["snapshot_utc"]:
-        note += " The signups saved at the old cutoff were dropped; a new snapshot is taken at the new cutoff."
+        note += (" The signups saved when the day closed were dropped; they are saved again at the new closing "
+                 "time.")
     return f"Signups for {day_label(row['day'])} now close {discord.utils.format_dt(cutoff, 'F')}." + note
 
 
@@ -346,7 +347,7 @@ def change_days(ctx, run, add_text, remove, actor_id=None):
     try:
         added = parse_added_days(add_text)
     except ValueError as e:
-        return False, f"Add days: {e or 'use 2026-11-09, or 2026-11-09 to 2026-11-11, separated by commas.'}"
+        return False, f"Add days: {e or 'use YYYY-MM-DD, like 2026-12-28, or 2026-12-28 to 2026-12-30, separated by commas.'}"
     current = [r["day"] for r in ctx.db.run_days(run["id"])]
     added = [d for d in added if d not in current]
     remove = [d for d in remove if d in current]
@@ -386,7 +387,8 @@ def change_days(ctx, run, add_text, remove, actor_id=None):
         bits.append(f"removed {len(remove)} day(s)" + (f" and dropped {dropped} signed-up slot(s)" if dropped else ""))
     note = ""
     if added and run["status"] == "closed":
-        note = " The event is closed: Reopen event (or move one of the new days' cutoffs) to take signups for them."
+        note = (" The event is closed: Reopen event (or change one of the new days' closing times) to take signups "
+                "for them.")
     return True, "Done: " + " and ".join(bits) + "." + note
 
 
@@ -402,7 +404,7 @@ def delete_event(ctx, run):
 def render(ctx, run, selected, notice=""):
     kind = (f"availability only, groups of {run['party_size']}" if run["mode"] == "availability"
             else (ctx.db.fight(run["fight_id"]) or {"name": "?"})["name"])
-    lines = [f"**{run['name']}** · {run['status']} · {kind}"]
+    lines = [f"**{run['name']}** · {status_label(run['status'])} · {kind}"]
     if run["open_at_utc"]:
         lines.append(f"Opens by itself {discord.utils.format_dt(parse_iso(run['open_at_utc']), 'F')}.")
     if run["announce_message_id"]:
@@ -419,7 +421,7 @@ def _day_state(ctx, run, row):
     state = day_state(ctx, run, row)
     cutoff = discord.utils.format_dt(cutoff_of(row), "R")
     return {"open": f"open, closes {cutoff}", "draft": f"not open yet, would close {cutoff}",
-            "closed": f"closed {cutoff}", "exported": f"exported (cutoff {cutoff})"}[state]
+            "closed": f"closed {cutoff}", "exported": f"exported (closed {cutoff})"}[state]
 
 
 class RunEditView(discord.ui.View):
@@ -440,7 +442,7 @@ class RunEditView(discord.ui.View):
         self.close_day_button.callback = self.close_this_day
         self.reopen_day_button = discord.ui.Button(label="Reopen this day", style=discord.ButtonStyle.success, row=1)
         self.reopen_day_button.callback = self.reopen_this_day
-        self.cutoff_button = discord.ui.Button(label="Change cutoff", style=discord.ButtonStyle.secondary, row=2)
+        self.cutoff_button = discord.ui.Button(label="Change closing time", style=discord.ButtonStyle.secondary, row=2)
         self.cutoff_button.callback = self.change_cutoff
         self.details_button = discord.ui.Button(label="Edit details", style=discord.ButtonStyle.secondary, row=2)
         self.details_button.callback = self.edit_details_modal
@@ -528,13 +530,13 @@ class RunEditView(discord.ui.View):
             return await self.redraw(interaction, undo_cancel(self.ctx, run, interaction.user.id)[1])
         uid = interaction.user.id
         await self.confirm(interaction, f"Close **{run['name']}** for every day now? Signups stop at once; you can "
-                                        "reopen it from this panel while its days are before their planned cutoffs.",
+                                        "reopen it from this panel while its days are before their planned closing times.",
                            "Yes, close it", lambda ctx, r: close_event(ctx, r, uid))
 
     async def close_this_day(self, interaction):
         day, uid = self.day, interaction.user.id
         await self.confirm(interaction, f"Close {day_label(day)} now? Signups for it stop at once; Reopen this day "
-                                        "brings it back before its planned cutoff.",
+                                        "brings it back before its planned closing time.",
                            "Yes, close the day", lambda ctx, r: close_day(ctx, r, ctx.db.run_day(r["id"], day), uid))
 
     async def reopen_this_day(self, interaction):
@@ -600,15 +602,15 @@ class GridChannelView(discord.ui.View):
 
 class CutoffModal(discord.ui.Modal):
     def __init__(self, view):
-        super().__init__(title=f"Cutoff of {day_label(view.day)}"[:45])
+        super().__init__(title=f"Closing time of {day_label(view.day)}"[:45])
         self.owner = view
         ctx = view.ctx
         self.my_tz = user_tz(ctx, view.user_id, view.run["guild_id"])       # the organizer's own clock
         current = cutoff_of(view.row()).astimezone(ZoneInfo(self.my_tz)).strftime("%Y-%m-%d %H:%M")
-        self.cutoff = event_form._input("New cutoff", current, "2026-11-01 23:59", required=True, max_length=16)
+        self.cutoff = event_form._input("New closing time", current, "2026-12-31 20:00", required=True, max_length=16)
         self.tz = event_form._input("Timezone", "", self.my_tz, max_length=40)
         self.add_item(discord.ui.Label(text=f"Signups close at ({self.my_tz})"[:45], component=self.cutoff,
-                                       description="Moving it into the future also reopens a closed day."))
+                                       description="As YYYY-MM-DD HH:MM. A later time also reopens a closed day."))
         self.add_item(discord.ui.Label(text="Timezone", component=self.tz,
                                        description=f"Empty = your timezone, {self.my_tz}."[:100]))
 
@@ -643,14 +645,14 @@ class DaysModal(discord.ui.Modal):
         super().__init__(title="Change the days")
         self.owner = view
         ctx = view.ctx
-        self.add = event_form._input("Add days", "", "2026-11-09 to 2026-11-11, 2026-11-14", max_length=200)
+        self.add = event_form._input("Add days", "", "2026-12-28 to 2026-12-30, 2026-12-31", max_length=200)
         rows = ctx.db.run_days(view.run_id)[:25]
         self.remove = discord.ui.Select(
             min_values=0, max_values=len(rows), required=False,
             options=[discord.SelectOption(label=day_label(r["day"]), value=r["day"]) for r in rows])
         self.add_item(discord.ui.Label(text="Add days", component=self.add,
-                                       description="Dates or ranges, separated by commas. They get the first day's "
-                                                   "times and the default cutoff."))
+                                       description="YYYY-MM-DD dates or ranges, comma-separated. First day's party "
+                                                   "times, usual closing time."))
         self.add_item(discord.ui.Label(text="Remove days", component=self.remove,
                                        description="Not possible for a day that was exported or has parties."))
 

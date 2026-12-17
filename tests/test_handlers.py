@@ -57,7 +57,7 @@ def test_organizer_role_id_counts_as_organizer(ctx):
 
 def test_creating_an_event_builds_the_slot_grid(ctx):
     it = create(ctx, organizer())
-    assert "33 candidate slots" in it.text and "3 days" in it.text and "Created" in it.text
+    assert "33 party times" in it.text and "3 days" in it.text and "Created" in it.text
     run = ctx.db.get_run(100, "uwu week 1")
     assert run["status"] == "draft" and run["created_by"] == "1"
     assert len(ctx.db.run_slots(run["id"])) == 33
@@ -98,7 +98,7 @@ def test_warns_when_no_reminder_channel_is_set(ctx):
 
 def test_the_start_window_limits_the_candidate_slots(ctx):
     it = create(ctx, organizer(), first_start="17:00", last_start="20:00")
-    assert "9 candidate slots" in it.text                                        # 17:00, 18:30 and 20:00 on three days
+    assert "9 party times" in it.text                                        # 17:00, 18:30 and 20:00 on three days
 
 
 def test_creating_rejects_bad_input_and_says_everything_wrong_at_once(ctx, make_run):
@@ -107,10 +107,10 @@ def test_creating_rejects_bad_input_and_says_everything_wrong_at_once(ctx, make_
         (dict(days={"from": "11/01/2026", "to": "2026-11-03"}), "days.from must be a date"),
         (dict(days={"from": "2026-11-03", "to": "2026-10-30"}), "days.to is before"),
         (dict(days={"from": "2026-11-01", "to": "2026-12-30"}), "at most 14 days"),
-        (dict(cutoff={"time": "abc"}), "cutoff.time must look like"),
+        (dict(cutoff={"time": "abc"}), "(cutoff.time) must look like"),
         (dict(cutoff={"days_before": 9}), "from 0"),
-        (dict(cutoff={"days_before": 0}), "before that day's first slot"),       # 23:59 on the day itself
-        (dict(first_start="5pm"), "first_start must look like"),
+        (dict(cutoff={"days_before": 0}), "before its first party"),       # 23:59 on the day itself
+        (dict(first_start="5pm"), "(first_start) must look like"),
         (dict(name=" "), "name of 1 to 60"),
         (dict(first_start="23:30", last_start="23:45", slot_minutes=90), None),   # one slot is fine
         (dict(first_start="21:00", last_start="20:00"), "last_start is before first_start"),
@@ -165,7 +165,7 @@ def test_open_and_close_lifecycle(ctx, make_run):
 def test_open_refuses_after_the_deadline(ctx, make_run, clock):
     make_run(status="draft")
     clock["now"] = NOW + timedelta(days=10)
-    assert "past its cutoff" in do(ctx, handlers.run_open, organizer()).text
+    assert "has already closed" in do(ctx, handlers.run_open, organizer()).text
 
 
 def test_unknown_run_name(ctx):

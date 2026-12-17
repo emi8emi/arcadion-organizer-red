@@ -108,7 +108,7 @@ def slug(text):
 
 # ---------------------------------------------------------------- /run
 
-DAY_HINT = "Days look like 2026-11-02."
+DAY_HINT = "Days look like YYYY-MM-DD, for example 2026-12-31."
 
 
 def parse_day(text):
@@ -148,13 +148,13 @@ async def submit_event(ctx, interaction, spec):
     except DuplicateRun:
         await say(interaction, f"A run called '{plan.name}' already exists here.")
         return False
-    lines = ["Created the event as a draft.", events.describe(plan)]
+    lines = ["Created the event. It is not open yet.", events.describe(plan)]
     if plan.open_at_utc is None:
         lines.append("Use /run edit to open it for signups.")
     reminder = server_setting(ctx, interaction.guild_id, "reminder_channel_id")
     if not reminder:
         lines.append("⚠ No reminder channel is set (use /settings set), "
-                     "so the bot will not remind organizers to run /draft export after each cutoff.")
+                     "so the bot will not remind organizers to run /draft export after each day closes.")
     elif await find_channel(ctx, reminder) is None:
         lines.append("⚠ The reminder channel was deleted or I cannot see it, so the bot cannot remind organizers to "
                      "run /draft export. Set it again with /settings set.")
@@ -203,7 +203,7 @@ async def run_open(ctx, interaction, name=None):
     await say(interaction, text)
 
 
-NO_CUTOFF_DAYS = ("Availability events have no cutoff: each slot stays open until it starts, so there is no day to "
+NO_CUTOFF_DAYS = ("Availability events have no closing time: each slot stays open until it starts, so there is no day to "
                   "close or move. Close the whole event, or change its days in /run edit.")
 
 
@@ -246,7 +246,7 @@ async def run_extend(ctx, interaction, day, new_cutoff, name=None, timezone=None
 
 LOG_WORDS = {"open": "opened the event", "close": "closed the event", "auto_close": "closed the event (its last slot ended)",
              "reopen": "reopened the event", "close_day": "closed {day}", "reopen_day": "reopened {day}",
-             "change_cutoff": "moved {day}'s cutoff", "change_days": "changed the days",
+             "change_cutoff": "moved {day}'s closing time", "change_days": "changed the days",
              "cancel": "cancelled the event", "undo_cancel": "took the cancel back",
              "edit_details": "edited the details"}
 
@@ -583,7 +583,7 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
              f"Next: `python solve.py {filename} -o draft.json`, then /draft import with draft.json (day:{day_key} if it asks)."]
     if state == "open":
         lines.append("⚠ Signups for that day are still open. Any change after this export makes the draft stale, "
-                     "and import will refuse it. Reminders will still come after the cutoff.")
+                     "and import will refuse it. Reminders will still come after the day closes.")
     lines += [f"⚠ {w}" for w in late]
     if warnings:
         lines.append("Left out:\n" + "\n".join(f"• {w}" for w in warnings[:10])
