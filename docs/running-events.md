@@ -8,6 +8,17 @@ A run spans several days, but **each day has its own signup cutoff** (a fixed cl
 default) and its own export, solve and import. Players cannot plan a whole week and their prog changes daily.
 Nothing is solved automatically: at each cutoff the bot nags the organizers until `/draft export` is run.
 
+**Times.** Every time people plan around (a slot or party start, a closing time, an opening time) reads in New York
+time first, 12-hour, labelled ET ("Mon 28 Dec, 8:00 PM ET"), so players and organizers in different timezones can name
+the same time to each other. Then comes the reader's own time: in message text a Discord timestamp ("your time: …",
+shown in each reader's clock, also in shared posts); in dropdowns and form text, where Discord timestamps don't
+render, "· yours Tue 1:00 AM" from the reader's saved timezone (`/availability timezone:`, else the server's), left
+out for New York. Tables (the `/run status` heatmap, the grid card, the hub's slot list) keep one ET column and say
+once how the reader's clock differs ("your time is ET +5h"). Shared labels (thread names, the public live grid) are ET
+only. Times that are only about now (party started, ends automatically, undo until, "closes in 2 hours") stay plain
+Discord timestamps. In `/run create`, party times are typed in ET; closing and opening times are typed on the
+organizer's own clock and shown back as ET with theirs.
+
 | Step | Who | What |
 | --- | --- | --- |
 | 1 | organizer | `/run create` opens a private **guided form**: a numbered checklist that ticks each step once it is set and shows what it holds (steps left alone keep their defaults, marked "(default)"), with the next step's button highlighted. **1 Basics** (name, type, fight, dates; dates as YYYY-MM-DD), then the day menus appear: untick days of the range, or change one day's party times or closing time. **2 Times** (first and last party start, party length), **3 Signups close** (closing time, how many days before, timezone: defaults to your own timezone, and the closing and opening times you type are read in it; not shown for availability events), **4 When & where it opens** (channel for the sign-up post, role to ping, message on the post, when to open by itself; left empty, the event stays hidden from players until you open it with `/run edit`). Under the checklist, one line per day (party times and when signups close), or the problems to fix, each naming the form field and its spec key. Nothing is saved until **Create event**, which stays disabled while there are problems. `/run create` with a JSON file attached does the same from an [event spec](event-spec.md); `/run spec` sends an existing event's spec back as a file. The result is a draft run with its slot grid and one cutoff per day (default: `cutoff_time` (`23:59`) `cutoff_days_before` (`1`) days earlier, so Monday closes Sunday 23:59). A day already past its cutoff when the run opens starts closed. Creating is refused if a cutoff is not before that day's first slot. When the event has an announce channel the bot posts a card there: the role ping, the organizer's message, one field per day, and the buttons **📅 Sign up** (straight into this event's signup, no picker) and **🗓 My schedule**. The card is edited, never reposted, whenever it changes: each day shows when it closes, then closed, parties posted or cancelled; the title says signups open, signups closed, finished or cancelled; Sign up goes once no day takes signups and both buttons go once the event is over. |
@@ -24,10 +35,10 @@ size), Cancel event and **Live grid**.
 
 * **Grid card** (`bot/grid_card.py`): one column per day, each slot with how many people ticked it, colored against
   the group size: 🟩 a full group, 🟨 half or more, 🟥 fewer, ⬛ nobody. **Best** names the three slots with the most
-  people; started slots are struck through but keep their count. `/run status` shows it privately in the organizer's
-  own timezone, with a day picker under it that names who is free in each slot (`/run status day:` keeps the old
+  people; started slots are struck through but keep their count. `/run status` shows it privately in ET with how the organizer's
+  clock differs, with a day picker under it that names who is free in each slot (`/run status day:` keeps the old
   text with names). A card too long for Discord drops its last days and says how many.
-* **Live grid**: the panel button asks for a channel (of this server), posts the card there in the server's timezone
+* **Live grid**: the panel button asks for a channel (of this server), posts the card there in ET
   and the minute loop edits it whenever it changed. **Stop live grid** deletes it. After the event finishes, or is
   cancelled for good, it gets one last update and stops. A deleted message just stops the updates; a missing
   permission is retried like other Discord actions.
