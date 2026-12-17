@@ -3,8 +3,8 @@ from collections import defaultdict
 from datetime import date
 
 from .config import ROLES, ROLE_SHORT
-from .db import split_roles
-from .services import status_label
+from .db import parse_iso, split_roles
+from .services import et_offset, key_clock, status_label
 
 MESSAGE_LIMIT = 1900     # Discord allows 2000 characters per message
 
@@ -88,7 +88,21 @@ def pack(head, blocks):
     return messages
 
 
-def render_availability(db, run, cfg, day=None, preface=None):
+def _clock(key):
+    """A slot key's ET time for a table column, 8 wide: ' 5:00 PM'."""
+    return f"{key_clock(key)[:-3]:>8}"
+
+
+def _offset(db, run, day, tz):
+    """' · your time is ET +5h' for a day's title (at its first slot), or '' for a New York reader or none given."""
+    if not tz:
+        return ""
+    first = next((s for s in db.run_slots(run["id"]) if s["slot_key"][:10] == day), None)
+    text = et_offset(parse_iso(first["start_utc"]), tz) if first else None
+    return f" · {text}" if text else ""
+
+
+def render_availability(db, run, cfg, day=None, preface=None, tz=None):
     """Heatmap of an availability-only event (like when2meet): how many people ticked each slot and how many
     groups of `party_size` that makes. With `day`, the names of who is free are listed under that day's table."""
     size = run["party_size"] or 8
@@ -101,7 +115,7 @@ def render_availability(db, run, cfg, day=None, preface=None):
             f"Looking for groups of {size}."]
     if preface:
         head = head[:1] + list(preface) + head[1:]
-    head.append(f"Times are New York time (ET). \"groups\" = how many full groups of {size} the ticks could make.")
+    head.append(f"Times are ET (New York). \"groups\" = how many full groups of {size} the ticks could make.")
     days = defaultdict(list)
     for slot in db.run_slots(run["id"]):
         days[slot["slot_key"][:10]].append(slot["slot_key"])
@@ -109,18 +123,18 @@ def render_availability(db, run, cfg, day=None, preface=None):
     for d in sorted(days):
         if day and d != day:
             continue
-        lines = [" time   people  groups"]
+        lines = ["    time  people  groups"]
         for key in days[d]:
             n = len(who.get(key, []))
-            lines.append(f"{key[11:16]}  {n:>6}  {'✓ ' + str(n // size) if n >= size else '--'}")
-        block = f"**{date.fromisoformat(d).strftime('%a %d %b')}**\n```\n" + "\n".join(lines) + "\n```"
+            lines.append(f"{_clock(key)}  {n:>6}  {'✓ ' + str(n // size) if n >= size else '--'}")
+        block = f"**{date.fromisoformat(d).strftime('%a %d %b')}**{_offset(db, run, d, tz)}\n```\n" + "\n".join(lines) + "\n```"
         if day:
             names = []
             for key in days[d]:
                 got = sorted(who.get(key, []), key=str.lower)
                 if got:
                     shown = ", ".join(got[:15]) + (f" and {len(got) - 15} more" if len(got) > 15 else "")
-                    names.append(f"{key[11:16]}: {shown}")
+                    names.append(f"{key_clock(key)}: {shown}")
             block += "\n" + ("\n".join(names) if names else "Nobody has ticked a slot on that day.")
         blocks.append(block)
     if not blocks:
@@ -128,13 +142,14 @@ def render_availability(db, run, cfg, day=None, preface=None):
     return pack(head, blocks)
 
 
-def render(db, run, cfg, day=None, preface=None):
+def render(db, run, cfg, day=None, preface=None, tz=None):
     """The heatmap as a list of messages, each under the Discord length limit.
 
-    `preface` (a list of lines, e.g. each day's cutoff and state) goes under the headline.
+    `preface` (a list of lines, e.g. each day's cutoff and state) goes under the headline. Times are ET; with `tz`
+    (the reader's own) each day says how their clock differs.
     """
     if run["mode"] == "availability":
-        return render_availability(db, run, cfg, day, preface)
+        return render_availability(db, run, cfg, day, preface, tz)
     table = slot_table(db, run, cfg)
     ticks = db.tick_rows(run["id"])
     signed = {r["discord_id"] for r in ticks}
@@ -142,7 +157,7 @@ def render(db, run, cfg, day=None, preface=None):
 
     head = [f"**{run['name']}** ({status_label(run['status'])}): {len(signed)} players have ticked slots"
             + (f", {len(incomplete)} still need roles or prog" if incomplete else "") + ".",
-            f"Times are New York time (ET). MT/OT = main/off tank, RG/SH = regen/shield healer, ML/RN/CS = melee/ranged/caster: ticked players who can play that role (flex players count in each). "
+            f"Times are ET (New York). MT/OT = main/off tank, RG/SH = regen/shield healer, ML/RN/CS = melee/ranged/caster: ticked players who can play that role (flex players count in each). "
             "\"fill\" = full parties the role mix could support, ignoring prog and limits; `--` = cannot fill."]
     if preface:
         head = head[:1] + list(preface) + head[1:]
@@ -155,12 +170,12 @@ def render(db, run, cfg, day=None, preface=None):
     blocks = []
     for d in sorted(days):
         title = date.fromisoformat(d).strftime("%a %d %b")
-        lines = [" time   " + " ".join(f"{ROLE_SHORT[r]:>2}" for r in ROLES) + "  all  fill"]
+        lines = ["    time  " + " ".join(f"{ROLE_SHORT[r]:>2}" for r in ROLES) + "  all  fill"]
         for row in days[d]:
             mark = f"✓ ~{row['parties']}" if row["parties"] else "--"
             counts = " ".join(f"{row['roles'][r]:>2}" for r in ROLES)
-            lines.append(f"{row['key'][11:16]}  {counts}  {row['total']:>3}  {mark}")
-        blocks.append(f"**{title}**\n```\n" + "\n".join(lines) + "\n```")
+            lines.append(f"{_clock(row['key'])}  {counts}  {row['total']:>3}  {mark}")
+        blocks.append(f"**{title}**{_offset(db, run, d, tz)}\n```\n" + "\n".join(lines) + "\n```")
     if not blocks:
         blocks.append("No one has ticked any slots yet." if not day else "No ticks on that day.")
 

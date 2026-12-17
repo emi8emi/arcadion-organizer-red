@@ -285,7 +285,8 @@ async def run_status(ctx, interaction, name=None, day=None):
             await interaction.followup.send("\n".join(["**Recent changes:**", *log_lines]), ephemeral=True)
         return
     _ensure_snapshots(ctx, run, key)
-    first, *rest = heatmap.render(ctx.db, run, ctx.cfg, key, preface=day_summary_lines(ctx, run, key))
+    first, *rest = heatmap.render(ctx.db, run, ctx.cfg, key, preface=day_summary_lines(ctx, run, key),
+                                  tz=user_tz(ctx, interaction.user.id, interaction.guild_id))
     log_lines = run_log_lines(ctx, run)
     if log_lines:
         rest.append("\n".join(["**Recent changes:**", *log_lines]))

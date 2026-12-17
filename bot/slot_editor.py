@@ -13,9 +13,9 @@ import discord
 
 from . import party_edit, support
 from .config import ROLES, ROLE_SHORT, role_label
-from .db import split_roles
+from .db import parse_iso, split_roles
 from .parties import REASONS, dumps, name_of, party_json, swap_checks_many
-from .services import (checkpoint_name, day_label, fflogs_mark, find_channel, role_icons, server_setting, slot_ts,
+from .services import (et_msg, checkpoint_name, day_label, fflogs_mark, find_channel, role_icons, server_setting,
                        split_for_embeds)
 
 log = logging.getLogger("raidbot")
@@ -413,7 +413,7 @@ class SlotEditView(discord.ui.View):
         run = db.run(slot["run_id"])
         cps = db.checkpoints(run["fight_id"])
         prog_of = lambda g: checkpoint_name(cps, g) if g is not None else "no prog"               # noqa: E731
-        lines = [f"**Edit slot** · {day_label(slot['slot_key'][:10])} {slot_ts(slot['start_utc'])}"
+        lines = [f"**Edit slot** · {day_label(slot['slot_key'][:10])} {et_msg(parse_iso(slot['start_utc']), dated=False)}"
                  + (f" · {len(self.ops)} staged change(s), nothing applied yet" if self.ops else "")]
         parties = {p["id"]: p for p in db.active_slot_parties(self.slot_id)}
         needs = db.support_needs(run["fight_id"], run["guild_id"])

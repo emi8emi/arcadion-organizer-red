@@ -429,6 +429,13 @@ def et_offset(when, tz_name):
     return f"your time is ET {'+' if minutes > 0 else '−'}{h}h{f'{m:02d}' if m else ''}"
 
 
+def offset_line(rows, tz):
+    """'Times below are ET; your time is ET +5h.' for a reader off New York time, else nothing."""
+    first = next((r["slot"] for r in rows), None)
+    text = et_offset(parse_iso(first["start_utc"]), tz) if first and tz else None
+    return [f"Times below are ET; {text}."] if text else []
+
+
 def slot_ts(start_utc, style="t"):
     """A slot's start as a Discord timestamp: each viewer sees it in their own timezone (message text only)."""
     start = parse_iso(start_utc) if isinstance(start_utc, str) else start_utc

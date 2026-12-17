@@ -7,13 +7,12 @@ import hashlib
 import json
 import logging
 from collections import defaultdict
-from zoneinfo import ZoneInfo
 
 import discord
 
 from . import retries
 from .db import parse_iso
-from .services import cancel_undoable, day_label, event_phase, joined, user_tz
+from .services import SHARED_TZ, cancel_undoable, day_label, et_offset, joined, event_phase, key_clock
 
 MAX_LENGTH = 5800                 # Discord allows 6000 characters per embed; keep room for the "+N more days" field
 log = logging.getLogger("raidbot")
@@ -29,17 +28,16 @@ def square(n, size):
     return "🟥" if n else "⬛"
 
 
-def zone_name(tz_name):
-    """'New York time (ET)', 'Tokyo time'."""
-    if tz_name == "America/New_York":
-        return "New York time (ET)"
-    return f"{tz_name.split('/')[-1].replace('_', ' ')} time"
+def times_line(ctx, run, tz_name):
+    """'Times in ET', with how the reader's clock differs ('your time is ET +5h') unless they are on New York time."""
+    first = next(iter(ctx.db.run_slots(run["id"])), None)
+    offset = et_offset(parse_iso(first["start_utc"]), tz_name) if first else None
+    return "Times in ET" + (f" ({offset})" if offset else "")
 
 
-def local_time(start, ny_day, tz_name):
-    """'17:00', or 'Tue 07:00' when the slot falls on another weekday in `tz_name` than its New York day."""
-    local = start.astimezone(ZoneInfo(tz_name))
-    return (local.strftime("%a ") if local.date().isoformat() != ny_day else "") + local.strftime("%H:%M")
+def et_cell(slot_key):
+    """A slot's ET time for a card cell: '5:00 PM' (the description says the times are ET)."""
+    return key_clock(slot_key)[:-3]
 
 
 def _counts(ctx, run):
@@ -68,17 +66,17 @@ def render(ctx, run, tz_name):
     title = f"{run['name']}: availability" + {"finished": " (finished)", "cancelled": " (cancelled)"}.get(phase, "")
     ranked = sorted(((len(who[s["slot_key"]]), s["start_utc"], s, d) for d, slots in days.items() for s in slots
                      if who.get(s["slot_key"])), key=lambda t: (-t[0], t[1]))[:3]
-    lines = [f"{people} people · groups of {size}", f"Times in {zone_name(tz_name)} · {LEGEND}"]
+    lines = [f"{people} people · groups of {size}", f"{times_line(ctx, run, tz_name)} · {LEGEND}"]
     if ranked:
         lines.append("Best: " + " · ".join(
-            f"{day_label(d)} {local_time(parse_iso(s['start_utc']), d, tz_name)} ({n})" for n, _, s, d in ranked))
+            f"{day_label(d)} {key_clock(s['slot_key'])} ({n})" for n, _, s, d in ranked))
     embed = discord.Embed(title=title[:256], description="\n".join(lines), colour=discord.Colour.blurple())
     for d, slots in days.items():
         cells = []
         for s in slots:
             start = parse_iso(s["start_utc"])
             n = len(who.get(s["slot_key"], []))
-            time = f"`{local_time(start, d, tz_name)}`"
+            time = f"`{et_cell(s['slot_key'])}`"
             if start <= now:
                 time = f"~~{time}~~"                  # started: kept for the record, no longer pickable
             cells.append(f"{time} {square(n, size)}" + (f" {n}" if n else ""))
@@ -110,12 +108,12 @@ def card_hash(embed):
 def who_text(ctx, run, day, tz_name):
     """Who is free in each slot of `day` (slots nobody ticked are left out)."""
     who, _ = _counts(ctx, run)
-    lines = [f"**{day_label(day)}**, who is free (times in {zone_name(tz_name)}):"]
+    lines = [f"**{day_label(day)}**, who is free ({times_line(ctx, run, tz_name)[0].lower()}{times_line(ctx, run, tz_name)[1:]}):"]
     for s in _days(ctx, run).get(day, []):
         names = sorted(who.get(s["slot_key"], []), key=str.lower)
         if names:
             shown = ", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "")
-            lines.append(f"{local_time(parse_iso(s['start_utc']), day, tz_name)}: {shown}")
+            lines.append(f"{key_clock(s['slot_key'])}: {shown}")
     if len(lines) == 1:
         lines.append("Nobody has ticked a slot on that day.")
     return "\n".join(lines)[:1990]
@@ -151,8 +149,8 @@ class GridView(discord.ui.View):
 # ---------------------------------------------------------------- the live grid in a channel
 
 def _live_tz(ctx, run):
-    """The live card is for everyone in the channel: the server's timezone, else New York."""
-    return user_tz(ctx, None, run["guild_id"])
+    """The live card is for everyone in the channel: ET, the clock they can name a slot by to each other."""
+    return SHARED_TZ
 
 
 async def post_live(ctx, run, channel_id):

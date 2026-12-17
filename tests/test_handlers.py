@@ -177,7 +177,7 @@ def test_run_status_shows_the_heatmap(ctx, make_run):
     run = make_run()
     fill_one_party(ctx, run, SLOT)
     it = do(ctx, handlers.run_status, organizer())
-    assert "8 players have ticked slots" in it.text and "17:00   1  1  1  1  2  1  1    8  ✓ ~1" in it.text
+    assert "8 players have ticked slots" in it.text and " 5:00 PM   1  1  1  1  2  1  1    8  ✓ ~1" in it.text
     assert it.response.sent[0]["ephemeral"] is True
     assert "Days look like" in do(ctx, handlers.run_status, organizer(), None, "bad").text
 
