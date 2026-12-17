@@ -17,7 +17,9 @@ out for New York. Tables (the `/run status` heatmap, the grid card, the hub's sl
 once how the reader's clock differs ("your time is ET +5h"). Shared labels (thread names, the public live grid) are ET
 only. Times that are only about now (party started, ends automatically, undo until, "closes in 2 hours") stay plain
 Discord timestamps. In `/run create`, party times are typed in ET; closing and opening times are typed on the
-organizer's own clock and shown back as ET with theirs.
+organizer's own clock and shown back as ET with theirs. Both `/run create` and `/run edit` have a **🕒 Your
+timezone** button: the players' picker in place of the screen (or ← Back), and the screen redraws in the new time;
+in `/run create` a closing timezone still at its default follows it, one typed in step 3 stays.
 
 | Step | Who | What |
 | --- | --- | --- |

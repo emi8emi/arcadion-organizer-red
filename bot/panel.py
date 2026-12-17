@@ -93,13 +93,14 @@ class TimezoneView(discord.ui.View):
     """Ephemeral: common timezones with their time right now, the server's default, or Other… (a form).
 
     `then(interaction, notice)` (the first-signup question) carries on into the signup once answered; `owner` (the
-    Timezone button of an open signup view) redraws that signup in the new times."""
+    Timezone button of an open signup view) redraws that signup in the new times; `back(interaction, notice)` (an
+    organizer screen the picker replaced) redraws that screen, and adds a ← Back button that changes nothing."""
 
-    def __init__(self, ctx, user_id, guild_id, then=None, owner=None):
+    def __init__(self, ctx, user_id, guild_id, then=None, owner=None, back=None):
         super().__init__(timeout=300)
         from zoneinfo import ZoneInfo
         from .services import tz_display, user_tz
-        self.ctx, self.guild_id, self.then, self.owner = ctx, guild_id, then, owner
+        self.ctx, self.guild_id, self.then, self.owner, self.back = ctx, guild_id, then, owner, back
         player = ctx.db.get_player(str(user_id))
         mine = player["tz"] if player is not None else None
         now = ctx.now()
@@ -112,18 +113,23 @@ class TimezoneView(discord.ui.View):
         self.select = discord.ui.Select(placeholder="Your timezone", options=options[:25])
         self.select.callback = self.chosen
         self.add_item(self.select)
+        if back is not None:
+            button = discord.ui.Button(label="← Back", style=discord.ButtonStyle.secondary)
+            button.callback = lambda interaction: back(interaction, "")
+            self.add_item(button)
 
     async def chosen(self, interaction):
         value = self.select.values[0]
         if value == "other":
-            return await interaction.response.send_modal(TimezoneModal(self.ctx, self.then, self.owner))
-        await save_timezone(self.ctx, interaction, None if value == "-" else value, owner=self.owner, then=self.then)
+            return await interaction.response.send_modal(TimezoneModal(self.ctx, self.then, self.owner, self.back))
+        await save_timezone(self.ctx, interaction, None if value == "-" else value, owner=self.owner, then=self.then,
+                            back=self.back)
 
 
 class TimezoneModal(discord.ui.Modal):
-    def __init__(self, ctx, then=None, owner=None):
+    def __init__(self, ctx, then=None, owner=None, back=None):
         super().__init__(title="Your timezone")
-        self.ctx, self.then, self.owner = ctx, then, owner
+        self.ctx, self.then, self.owner, self.back = ctx, then, owner, back
         self.name = discord.ui.TextInput(label="Timezone", placeholder="America/Bogota", max_length=40)
         self.add_item(self.name)
 
@@ -134,7 +140,20 @@ class TimezoneModal(discord.ui.Modal):
             return await handlers.say(interaction, f"'{tz}' is not a timezone name. Use Region/City, like "
                                                    "America/Bogota or Europe/Madrid (/availability timezone: "
                                                    "can search the list).")
-        await save_timezone(self.ctx, interaction, tz, owner=self.owner, then=self.then)
+        await save_timezone(self.ctx, interaction, tz, owner=self.owner, then=self.then, back=self.back)
+
+
+async def organizer_timezone_picker(ctx, interaction, back):
+    """An organizer screen's 🕒 Your timezone: the picker takes the screen's place; choosing (or ← Back) calls
+    `back(interaction, notice)`, which redraws the screen."""
+    from .services import tz_display, user_tz
+    player = ctx.db.get_player(str(interaction.user.id))
+    tz = user_tz(ctx, interaction.user.id, interaction.guild_id)
+    whose = "your own" if player is not None and player["tz"] else "the server's default"
+    text = (f"🕒 Your timezone: **{tz_display(tz)}** ({whose}). Organizer screens show ET first, then your time, and "
+            "the closing and opening times you type are read in it. Pick yours below, or **Other…** to type one.")
+    await interaction.response.edit_message(content=text, view=TimezoneView(ctx, interaction.user.id,
+                                                                            interaction.guild_id, back=back))
 
 
 def open_tick_labels(ctx, run_id, user_id, tz):
@@ -150,7 +169,7 @@ def open_tick_labels(ctx, run_id, user_id, tz):
             if k[:10] in open_days and k in start]
 
 
-async def save_timezone(ctx, interaction, tz, owner=None, then=None):
+async def save_timezone(ctx, interaction, tz, owner=None, then=None, back=None):
     from .services import tz_named, user_tz
     ctx.db.upsert_player(interaction.user.id, interaction.user.display_name, now=ctx.now())
     ctx.db.set_player_tz(interaction.user.id, tz)
@@ -160,6 +179,8 @@ async def save_timezone(ctx, interaction, tz, owner=None, then=None):
             f"🕒 Done: you follow the server's default, **{tz_named(now)}**.")
     if then is not None:
         return await then(interaction, text)
+    if back is not None:
+        return await back(interaction, text)
     if owner is not None:
         from .views import AvailabilityView
         run = ctx.db.run(owner.run_id)

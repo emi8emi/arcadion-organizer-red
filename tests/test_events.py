@@ -474,7 +474,7 @@ def button(view, label):
 
 
 def step_labels(view):
-    return [c.label for c in view.children if isinstance(c, discord.ui.Button)][:-2]      # without Create and Cancel
+    return [c.label for c in view.children if isinstance(c, discord.ui.Button)][:-3]      # without Create, Cancel and 🕒
 
 
 async def submit(view, label, **values):
@@ -687,3 +687,59 @@ def test_the_created_message_fits_a_long_event_for_a_reader_far_from_et(ctx):
     text = it.response.sent[-1]["content"]
     assert len(text) <= 1990 and "Sun 15 Nov:" in text and "(Your time is ET +18h.)" in text
     assert "Use /run edit to open it" in text and "No reminder channel" in text
+
+
+# ---------------------------------------------------------------- the organizer's own timezone, from the form
+
+def _form_tz_button(view):
+    return next(c for c in view.children if getattr(c, "label", "") == "🕒 Your timezone")
+
+
+def _pick_tz(picker, tz, user_id=500):
+    picker.select._values = [tz]
+    it = organizer(user_id=user_id)
+    run_async(picker.chosen(it))
+    return it
+
+
+def test_the_form_changes_the_organizers_timezone_in_place(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    assert "Times show in ET, then yours (Pacific (US))" in view.render()
+    press_it = organizer(user_id=500)
+    run_async(_form_tz_button(view).callback(press_it))
+    picker = press_it.response.edits[0]["view"]
+    assert "Your timezone" in press_it.response.edits[0]["content"]
+    back = _pick_tz(picker, "Asia/Tokyo")
+    assert ctx.db.get_player("500")["tz"] == "Asia/Tokyo"
+    assert back.response.edits[0]["view"] is view and view.my_tz == "Asia/Tokyo"
+    assert view.draft.cutoff_timezone == "Asia/Tokyo"                     # it was the default: it follows
+    assert "Saved: your timezone is **Japan & Korea" in back.response.edits[0]["content"]
+    assert "Times show in ET, then yours (Japan & Korea)" in back.response.edits[0]["content"]
+
+
+def test_a_closing_timezone_the_organizer_typed_stays(ctx):
+    ctx.db.upsert_player(500, "Org", tz="America/Los_Angeles")
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    view.draft.cutoff_timezone = "Europe/London"
+    press_it = organizer(user_id=500)
+    run_async(_form_tz_button(view).callback(press_it))
+    _pick_tz(press_it.response.edits[0]["view"], "Asia/Tokyo")
+    assert view.draft.cutoff_timezone == "Europe/London"
+
+
+def test_back_from_the_picker_changes_nothing(ctx):
+    it = organizer(user_id=500)
+    run_async(event_form.start(ctx, it))
+    view = it.response.sent[0]["view"]
+    press_it = organizer(user_id=500)
+    run_async(_form_tz_button(view).callback(press_it))
+    picker = press_it.response.edits[0]["view"]
+    back_button = next(c for c in picker.children if getattr(c, "label", "") == "← Back")
+    back = organizer(user_id=500)
+    run_async(back_button.callback(back))
+    assert back.response.edits[0]["view"] is view and ctx.db.get_player("500") is None

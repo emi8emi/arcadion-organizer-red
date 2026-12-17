@@ -598,3 +598,17 @@ def test_the_closing_time_label_says_the_timezone_below_counts(ctx, make_run):
     _, view, _ = panel(ctx)
     labels = [label.text for label in run_edit.CutoffModal(view).children]
     assert labels[0] == "Signups close at" and "on your clock" not in " ".join(labels)
+
+
+def test_the_panel_changes_the_organizers_timezone_in_place(ctx, make_run):
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    button = next(c for c in view.children if getattr(c, "label", "") == "🕒 Your timezone")
+    it = organizer()
+    run_async(button.callback(it))
+    picker = it.response.edits[0]["view"]
+    picker.select._values = ["Asia/Tokyo"]
+    back = organizer()
+    run_async(picker.chosen(back))
+    assert back.response.edits[0]["view"] is view and "Saved: your timezone is" in back.response.edits[0]["content"]
+    assert all(" · yours " in o.description for o in view.day_select.options)

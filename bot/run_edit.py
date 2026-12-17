@@ -455,10 +455,13 @@ class RunEditView(discord.ui.View):
         self.cancel_button.callback = self.ask_cancel
         self.grid_button = discord.ui.Button(label="Live grid", style=discord.ButtonStyle.secondary, row=3)
         self.grid_button.callback = self.live_grid
+        self.tz_button = discord.ui.Button(label="🕒 Your timezone", style=discord.ButtonStyle.secondary, row=3)
+        self.tz_button.callback = self.pick_timezone
         bare = self.run["mode"] == "availability"      # no cutoffs: nothing to close, reopen or move per day
         for item in (self.day_select, self.toggle, *(() if bare else (self.close_day_button, self.reopen_day_button,
                                                                       self.cutoff_button)),
-                     self.days_button, self.details_button, self.cancel_button, *((self.grid_button,) if bare else ())):
+                     self.days_button, self.details_button, self.cancel_button, *((self.grid_button,) if bare else ()),
+                     self.tz_button):
             self.add_item(item)
         self.sync()
 
@@ -514,6 +517,10 @@ class RunEditView(discord.ui.View):
         self.sync()
         await interaction.response.edit_message(content=self.text(), view=self)
         await handlers.refresh_card_safely(self.ctx, self.run)      # whatever changed, the announcement follows
+
+    async def pick_timezone(self, interaction):
+        from .panel import organizer_timezone_picker
+        await organizer_timezone_picker(self.ctx, interaction, self.redraw)
 
     async def day_picked(self, interaction):
         self.day = self.day_select.values[0]

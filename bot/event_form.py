@@ -134,6 +134,8 @@ class EventFormView(discord.ui.View):
         self.create_button.callback = self.create
         self.cancel_button = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary, row=3)
         self.cancel_button.callback = self.cancel
+        self.tz_button = discord.ui.Button(label="🕒 Your timezone", style=discord.ButtonStyle.secondary, row=3)
+        self.tz_button.callback = self.pick_timezone
         self.plan, self.errors = None, []
         self.sync()
 
@@ -213,14 +215,17 @@ class EventFormView(discord.ui.View):
             self.add_item(button)
         self.add_item(self.create_button)
         self.add_item(self.cancel_button)
+        self.add_item(self.tz_button)
         self.plan, self.errors = (None, [])
         if d.ready():
             self.plan, self.errors = events.resolve(d.to_spec(), self.ctx.cfg, self.ctx.grid, self.ctx.db, self.ctx.now())
         self.create_button.disabled = self.plan is None
 
     def render(self):
+        yours = ("ET is your timezone too" if self.my_tz == SHARED_TZ
+                 else f"Times show in ET, then yours ({tz_display(self.my_tz)})")
         lines = ["**New event**", "Fill in the steps in order. Each one has defaults you can keep.",
-                 "Nothing is saved until you press **Create event**.", ""]
+                 "Nothing is saved until you press **Create event**.", f"{yours}: **🕒 Your timezone** changes it.", ""]
         for n, (key, done, summary) in enumerate(self.steps(), 1):
             lines.append(f"{n} {'✅' if done else '⬜'} {STEPS[key]}: {summary}")
         if self.notice:
@@ -233,6 +238,23 @@ class EventFormView(discord.ui.View):
 
     async def interaction_check(self, interaction):
         return interaction.user.id == self.user_id
+
+    async def pick_timezone(self, interaction):
+        from .panel import organizer_timezone_picker
+        await organizer_timezone_picker(self.ctx, interaction, self.timezone_picked)
+
+    async def timezone_picked(self, interaction, notice):
+        """Back from the picker: the form follows the organizer's (new) timezone. A closing timezone still at its
+        default (the organizer's own) follows too; one they typed in step 3 stays."""
+        from .services import user_tz
+        new = user_tz(self.ctx, interaction.user.id, interaction.guild_id)
+        if new != self.my_tz:
+            d = self.draft
+            if d.cutoff_timezone in ("", self.start_tz):
+                d.cutoff_timezone = self.start_tz = (new if new != self.ctx.cfg["timezone"] else "")
+            self.my_tz = new
+        self.notice = notice
+        await self.redraw(interaction)
 
     async def redraw(self, interaction):
         self.sync()
