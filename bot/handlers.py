@@ -148,7 +148,8 @@ async def submit_event(ctx, interaction, spec):
     except DuplicateRun:
         await say(interaction, f"A run called '{plan.name}' already exists here.")
         return False
-    lines = ["Created the event. It is not open yet.", events.describe(plan)]
+    lines = ["Created the event. It is not open yet.",
+             events.describe(plan, user_tz(ctx, interaction.user.id, interaction.guild_id))]
     if plan.open_at_utc is None:
         lines.append("Use /run edit to open it for signups.")
     reminder = server_setting(ctx, interaction.guild_id, "reminder_channel_id")

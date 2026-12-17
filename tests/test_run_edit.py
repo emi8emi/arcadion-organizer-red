@@ -551,3 +551,36 @@ def test_the_change_days_hint_says_what_new_days_get(ctx, make_run):
     _, view, _ = panel(ctx)
     hint = {label.text: label.description for label in run_edit.DaysModal(view).children}["Add days"]
     assert "usual closing time" in hint and "first day's party times" in hint.lower()
+
+
+def test_the_panel_shows_closing_times_in_et_with_each_readers_own(ctx, make_run):
+    make_run("Event A")
+    _, view, content = panel(ctx)
+    assert "closes " in content and " ET (your time: <t:" in content
+
+
+def test_the_day_menu_shows_et_and_the_organizers_own_time(ctx, make_run):
+    ctx.db.upsert_player(1, "Org", tz="Asia/Tokyo")
+    run = make_run("Event A")
+    row = ctx.db.run_days(run["id"])[0]
+    text = run_edit._day_state_plain(ctx, run, row, "Asia/Tokyo")
+    assert " ET · yours " in text and "closes" in text
+
+
+def test_the_closing_time_form_names_the_organizers_clock(ctx, make_run):
+    ctx.db.upsert_player(1, "Org", tz="America/Los_Angeles")
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    modal = run_edit.CutoffModal(view)
+    described = {label.text: label.description or "" for label in modal.children}
+    assert any("Pacific (US)" in d for d in described.values()), described
+
+
+def test_a_moved_closing_time_is_confirmed_in_et(ctx, make_run):
+    make_run("Event A")
+    _, view, _ = panel(ctx)
+    modal = run_edit.CutoffModal(view)
+    modal.cutoff._value, modal.tz._value = "2026-10-26 18:00", ""
+    it = organizer()
+    run_async(modal.on_submit(it))
+    assert "now close Mon 26 Oct, 6:00 PM ET (your time: <t:" in text_of(it)

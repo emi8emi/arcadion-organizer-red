@@ -7,12 +7,13 @@ as they exist and Create stays disabled until there are none.
 """
 import re
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import discord
 
 from . import events, handlers
 from .grid import parse_date
+from .services import SHARED_TZ, clock12, et_offset, et_plain, tz_display
 
 MAX_DAY_OPTIONS = 25
 DAY_FIELDS = ("first_start", "last_start", "slot_minutes", "cutoff_at")
@@ -101,6 +102,14 @@ def _input(label, value="", placeholder=None, required=False, max_length=40, par
 STEPS = {"basics": "Basics", "times": "Times", "close": "Signups close", "open": "When & where it opens"}
 
 
+def _hm12(text):
+    """'20:00' -> '8:00 PM'; anything else as typed (the checklist shows it, the problems list explains it)."""
+    try:
+        return clock12(datetime.strptime(text.strip(), "%H:%M"))
+    except ValueError:
+        return text
+
+
 class EventFormView(discord.ui.View):
     """/run create: one private message with a numbered checklist (Basics, Times, Signups close, When & where it
     opens). Each step has defaults; the next step not set yet has the blue button. Nothing is saved until Create."""
@@ -110,6 +119,7 @@ class EventFormView(discord.ui.View):
         self.ctx, self.user_id = ctx, user_id
         self.draft, self.notice = EventDraft(), ""
         self.start_tz = ""                         # the timezone the form started with (the organizer's own)
+        self.my_tz = SHARED_TZ                     # the organizer's clock, shown after ET in the preview
         self.visited = set()                       # steps submitted, even with every default kept
         self.days_select = discord.ui.Select(placeholder="Days of the event (untick the ones you skip)", min_values=1,
                                              row=0, options=[discord.SelectOption(label="-", value="none")])
@@ -150,7 +160,7 @@ class EventFormView(discord.ui.View):
         times = bool(d.first_start or d.last_start or d.slot_minutes
                      or any(set(o) - {"cutoff_at"} for o in d.overrides.values()))
         default = "" if times else " (default)"
-        summary = (f"parties start from {d.first_start or g.day_start} to {d.last_start or g.last_start}, "
+        summary = (f"parties start from {_hm12(d.first_start or g.day_start)} to {_hm12(d.last_start or g.last_start)} ET, "
                    f"{d.slot_minutes or g.slot_minutes} minutes each")
         changed = sum(bool(set(o) - {"cutoff_at"}) for o in d.overrides.values())
         out.append(("times", times or "times" in self.visited,
@@ -162,13 +172,16 @@ class EventFormView(discord.ui.View):
             before = d.days_before or str(c["cutoff_days_before"])
             before = {"0": "on the day itself", "1": "the day before each day"}.get(before, f"{before} days before each day")
             out.append(("close", close or "close" in self.visited,
-                        f"{d.cutoff_time or c['cutoff_time']} {before}, "
-                        f"{'New York' if tz == 'America/New_York' else tz} time" + ("" if close else " (default)")))
+                        f"{_hm12(d.cutoff_time or c['cutoff_time'])} {before}, "
+                        + ("ET" if tz == SHARED_TZ else f"{tz_display(tz)} time") + ("" if close else " (default)")))
         if d.channel_id or d.role_id or d.message or d.open_at:
             bits = [f"posted in <#{d.channel_id}>" if d.channel_id else "no sign-up post"]
             if d.role_id:
                 bits.append(f"pinging <@&{d.role_id}>")
-            bits.append(f"opens by itself at {d.open_at}" if d.open_at else "you open it with /run edit")
+            if self.plan is not None and self.plan.open_at_utc:
+                bits.append(f"opens by itself {et_plain(self.plan.open_at_utc, self.my_tz, dated=True)}")
+            else:
+                bits.append(f"opens by itself at {d.open_at}" if d.open_at else "you open it with /run edit")
             out.append(("open", True, ", ".join(bits)))
         elif "open" in self.visited:
             out.append(("open", True, "no sign-up post, you open it with /run edit"))
@@ -215,7 +228,11 @@ class EventFormView(discord.ui.View):
         if self.errors:
             lines += ["", "⚠ Fix these before creating it:"] + [f"• {e}" for e in self.errors[:8]]
         elif self.plan is not None:
-            lines += [""] + events.day_lines(self.plan)
+            full = lines + [""] + events.day_lines(self.plan, self.my_tz)
+            if len("\n".join(full)) <= 1990:
+                return "\n".join(full)
+            offset = et_offset(self.plan.slots[0].start_utc, self.my_tz)       # too long: one line for your clock
+            lines += [""] + events.day_lines(self.plan, yours=False) + ([f"({offset[0].upper()}{offset[1:]}.)"] if offset else [])
         return "\n".join(lines)[:1990]
 
     async def interaction_check(self, interaction):
@@ -316,11 +333,12 @@ class TimesModal(discord.ui.Modal):
         super().__init__(title="Party times for every day")
         self.owner = view
         d, g = view.draft, view.ctx.grid
-        self.first = _input("First party starts at", d.first_start, f"{g.day_start}", max_length=5)
-        self.last = _input("Last party starts at", d.last_start, f"{g.last_start}", max_length=5)
+        self.first = _input("First party starts at (ET)", d.first_start, f"{g.day_start}", max_length=5)
+        self.last = _input("Last party starts at (ET)", d.last_start, f"{g.last_start}", max_length=5)
         self.minutes = _input("Party length in minutes", d.slot_minutes, f"{g.slot_minutes}", max_length=3)
-        for text, item, hint in (("First party starts at", self.first, "Like 17:00. Empty = the default shown."),
-                                 ("Last party starts at", self.last, "The last party starts at this time or earlier."),
+        for text, item, hint in (("First party starts at (ET)", self.first,
+                                  "New York time, 24-hour: 20:00 is 8:00 PM ET. Empty = the default shown."),
+                                 ("Last party starts at (ET)", self.last, "The last party starts at this time or earlier."),
                                  ("Party length in minutes", self.minutes, "Empty = the default shown.")):
             self.add_item(discord.ui.Label(text=text, component=item, description=hint))
 
@@ -341,7 +359,7 @@ class CutoffModal(discord.ui.Modal):
         self.time = _input("Closing time", d.cutoff_time, c["cutoff_time"], max_length=5)
         self.before = _input("How many days before", d.days_before, str(c["cutoff_days_before"]), max_length=1)
         self.tz = _input("Timezone", d.cutoff_timezone, c["timezone"], max_length=40)
-        self.add_item(discord.ui.Label(text="Closing time", component=self.time, description="Like 23:59. Empty = the default shown."))
+        self.add_item(discord.ui.Label(text="Closing time", component=self.time, description="Like 23:59, on the clock of the timezone below. Empty = the default shown."))
         self.add_item(discord.ui.Label(text="How many days before", component=self.before,
                                        description="1 = the evening before, 0 = the day itself."))
         self.add_item(discord.ui.Label(text="Timezone", component=self.tz, description="The closing time and the opening time are read in it."))
@@ -410,7 +428,7 @@ class AnnounceModal(discord.ui.Modal):
         self.add_item(discord.ui.Label(text="Role to ping", component=self.role, description="Leave empty for no ping."))
         self.add_item(discord.ui.Label(text="Message on the post", component=self.message))
         self.add_item(discord.ui.Label(text="Open signups at", component=self.open_at,
-                                       description=(f"As YYYY-MM-DD HH:MM, {d.cutoff_timezone or view.ctx.cfg['timezone']} "
+                                       description=(f"As YYYY-MM-DD HH:MM, {tz_display(d.cutoff_timezone or view.ctx.cfg['timezone'])} "
                                                     "time. Empty = you open it with /run edit.")[:100]))
 
     async def on_submit(self, interaction):
@@ -427,6 +445,7 @@ async def start(ctx, interaction):
     view = EventFormView(ctx, interaction.user.id)
     from .services import user_tz
     mine = user_tz(ctx, interaction.user.id, interaction.guild_id)
+    view.my_tz = mine
     if mine != ctx.cfg["timezone"]:                    # typed times (closing, opening) are read in the organizer's own
         view.draft.cutoff_timezone = view.start_tz = mine
         view.sync()
