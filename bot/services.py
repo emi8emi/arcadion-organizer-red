@@ -164,20 +164,20 @@ def signup_open(ctx, run, day=None):
     if row is None:
         return False, "That day is not part of this run."
     if not day_accepts_signups(ctx, run, row):
-        return False, f"Signups for {day_label(day)} closed {discord.utils.format_dt(cutoff_of(row), 'F')}."
+        return False, f"Signups for {day_label(day)} closed {et_msg(cutoff_of(row))}."
     return True, ""
 
 
 def day_summary_lines(ctx, run, only_day=None):
-    """One line per day: its state and cutoff (Discord timestamps show in each viewer's local time)."""
+    """One line per day: its state and closing time (ET, then each viewer's own time)."""
     lines = []
     for row in ctx.db.run_days(run["id"]):
         if only_day and row["day"] != only_day:
             continue
         state = day_state(ctx, run, row)
-        cutoff = discord.utils.format_dt(cutoff_of(row), "R")
+        cutoff = et_msg(cutoff_of(row))
         when = {"open": f"open, closes {cutoff}", "draft": f"not open yet, would close {cutoff}",
-                "closed": f"closed {cutoff}, not exported yet", "exported": f"exported (cutoff {cutoff})"}[state]
+                "closed": f"closed {cutoff}, not exported yet", "exported": f"exported (closed {cutoff})"}[state]
         lines.append(f"{day_label(row['day'])}: {when}")
     return lines
 
@@ -298,9 +298,9 @@ def profile_text(ctx, run, discord_id):
 
 
 def tick_lines(ctx, run, keys, limit=30):
-    """Ticked slots as Discord timestamps (each viewer sees their own local time)."""
+    """Ticked slots, ET then each viewer's own time."""
     start = {s["slot_key"]: parse_iso(s["start_utc"]) for s in ctx.db.run_slots(run["id"])}
-    lines = [f"• {discord.utils.format_dt(start[k], 'F')}" for k in keys if k in start]
+    lines = [f"• {et_msg(start[k])}" for k in keys if k in start]
     if len(lines) > limit:
         extra = len(lines) - limit
         lines = lines[:limit] + [f"… and {extra} more"]

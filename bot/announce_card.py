@@ -11,7 +11,7 @@ from datetime import timedelta
 import discord
 
 from . import events, retries
-from .services import joined, cancel_undoable, cutoff_of, day_accepts_signups, day_label, event_phase
+from .services import et_msg, joined, cancel_undoable, cutoff_of, day_accepts_signups, day_label, event_phase
 
 log = logging.getLogger("raidbot")
 
@@ -32,7 +32,7 @@ def _day_value(ctx, run, row):
         return "parties posted"
     if day_accepts_signups(ctx, run, row):
         cut = cutoff_of(row)
-        return f"closes {discord.utils.format_dt(cut, 'f')}\n({discord.utils.format_dt(cut, 'R')})"
+        return f"closes {et_msg(cut)}\n({discord.utils.format_dt(cut, 'R')})"
     return "closed"
 
 

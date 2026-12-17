@@ -88,11 +88,11 @@ def test_approve_confirms_and_posts_one_thread_per_party(ctx, make_run, clock):
     assert {p["status"] for p in ctx.db.parties(run["id"])} == {"confirmed"}
     assert len(chan.threads) == 2
     first = chan.threads[7000]
-    assert first.name == "UWU week 1 · Mon 02 Nov 17:00 ET · Party 1" and len(party_posts(first)) == 1
+    assert first.name == "UWU week 1 · Mon 02 Nov 5:00 PM ET · Party 1" and len(party_posts(first)) == 1
     msg = party_posts(first)[0]
     assert msg["allowed_mentions"].users is True and msg["allowed_mentions"].everyone is False
     text = msg["content"]
-    assert text.startswith("**Party 1** · <t:") and ":F>" in text and ":R>" in text
+    assert text.startswith("**Party 1** · Mon 02 Nov, 5:00 PM ET (your time: <t:") and ":R>" in text
     assert "Target: 0: P1 Fresh" in text
     assert "<@" not in text                               # the member list lives in the confirmation message, not here
     assert sorted(p["thread_id"] for p in ctx.db.parties(run["id"])) == ["7000", "7001"]

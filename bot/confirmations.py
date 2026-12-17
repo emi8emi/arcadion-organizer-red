@@ -17,7 +17,7 @@ import discord
 from .config import ROLES, role_label
 from .db import iso, parse_iso
 from . import retries
-from .services import joined, server_setting
+from .services import et_msg, key_clock, joined, server_setting
 from .votes import slot_end
 
 log = logging.getLogger("raidbot")
@@ -132,7 +132,7 @@ def prompt_text(ctx, run, slot, ask=None, reminder=False, party_ids=None):
         parties = [(p, ms) for p, ms in parties if p["id"] in party_ids]
     approved = any(p["status"] != "draft" for p, _ in parties)
     have = statuses(db, slot["id"])
-    when = f"{discord.utils.format_dt(start, 'F')} ({discord.utils.format_dt(start, 'R')})"
+    when = f"{et_msg(start)}, {discord.utils.format_dt(start, 'R')}"
     if ask is None:
         if reminder:
             ask = "The slot starts soon. Please confirm if you have not yet:"
@@ -339,7 +339,7 @@ async def _retry_prompt(ctx, error, run, slot, thread, ping, what):
     return await retries.add_if_forbidden(
         ctx, error, "thread_prompt", slot["id"], guild_id=run["guild_id"],
         channel_id=retries.channel_of(thread), payload={"slot_id": slot["id"], "ping": ping},
-        what=f"{what} for {slot['slot_key'][:10]} {slot['slot_key'][11:16]} ET in **{run['name']}** "
+        what=f"{what} for {slot['slot_key'][:10]} {key_clock(slot['slot_key'])} in **{run['name']}** "
              "(I need Send Messages in Threads)")
 
 
@@ -428,7 +428,7 @@ def confirmation_dm_text(db, run, slot, discord_id):
             thread_id = db.party_thread_id(party) if party["status"] != "draft" else None
             break
     lines = [f"✅ You're confirmed for **{run['name']}**" + (f": {where}." if where else "."),
-             f"When: {discord.utils.format_dt(start, 'F')} ({discord.utils.format_dt(start, 'R')})"]
+             f"When: {et_msg(start)}, {discord.utils.format_dt(start, 'R')}"]
     url = thread_url(run, thread_id)
     lines.append(f"Party thread: {url}" if url else
                  "Party thread: posted once the organizers approve the parties.")

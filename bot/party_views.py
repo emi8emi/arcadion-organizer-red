@@ -14,6 +14,7 @@ from datetime import timedelta
 from .db import parse_iso
 from .parties import minutes_played, post_party_rating_prompt, reason_label, refresh_party_message, say_in_thread
 from .votes import expected_end, slot_end
+from .services import et_msg
 
 log = logging.getLogger("raidbot")
 
@@ -411,7 +412,7 @@ async def _tell_organizers(ctx, run, party, user_id, note, *, private):
     start = parse_iso(party["start_utc"])
     text = (f"{f'<@&{org}> ' if org else ''}{'🔒 **Private** help request' if private else '🚩 Help request'} "
             f"from <@{user_id}> for **{run['name']} · Party {party['party_index'] + 1}** "
-            f"({discord.utils.format_dt(start, 'f')})" + (f": {note}" if note else ".")
+            f"({et_msg(start)})" + (f": {note}" if note else ".")
             + (" The party can't see this." if private else "") + (f"\n{url}" if url else ""))
     try:
         await channel.send(text[:1990], allowed_mentions=discord.AllowedMentions(

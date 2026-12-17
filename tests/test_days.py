@@ -254,9 +254,9 @@ def test_run_status_lists_each_days_state(ctx, make_run, clock):
     ctx.db.mark_exported(run["id"], "2026-11-03", clock["now"])
     text = do(ctx, handlers.run_status, organizer()).text
     assert "Sun 01 Nov: closed" in text and "not exported yet" in text
-    assert re.search(r"Mon 02 Nov: open, closes <t:\d+:R>", text) and "Tue 03 Nov: exported" in text
+    assert re.search(r"Mon 02 Nov: open, closes Sun 01 Nov, 11:59 PM ET \(your time: <t:\d+:f>\)", text) and "Tue 03 Nov: exported" in text
     one = do(ctx, handlers.run_status, organizer(), None, "2026-11-02").text
-    assert "Mon 02 Nov: open" in one and "Sun 01 Nov" not in one
+    assert "Mon 02 Nov: open" in one and "Sun 01 Nov:" not in one and "Tue 03 Nov:" not in one
 
 
 # ---------------------------------------------------------------- the old database

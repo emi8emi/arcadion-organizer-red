@@ -111,7 +111,7 @@ def test_limits_and_myschedule_for_an_availability_event(ctx):
     ctx.db.set_day_availability(run["id"], 1, "2026-11-02", [SLOT])
     mine = player(1)
     run_async(handlers.myschedule(ctx, mine))
-    assert "availability only" in shown(mine) and "ticked <t:" in shown(mine) and "Roles" not in shown(mine)
+    assert "availability only" in shown(mine) and "ticked 5:00 PM ET (your time: <t:" in shown(mine) and "Roles" not in shown(mine)
 
 
 # ---------------------------------------------------------------- the organizer's view

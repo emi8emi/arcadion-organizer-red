@@ -10,7 +10,7 @@ import discord
 from .config import ROLES, role_label
 from .db import parse_iso
 from . import retries
-from .services import joined, checkpoint_label, day_label, find_channel, server_setting
+from .services import et_msg, key_clock, joined, checkpoint_label, day_label, find_channel, server_setting
 from .votes import cleanup_days, expected_end, party_end, slot_end, window_closes
 from .views import RatePromptView
 from .party_views import PartyActionsView
@@ -34,8 +34,7 @@ def party_message(run, slot, party, members, checkpoints, characters=None):
     `characters` is {discord_id: characters row or None} (db.party_member_characters); without it no character is shown."""
     start = parse_iso(slot["start_utc"])
     lines = [
-        f"**Party {party['party_index'] + 1}** · {discord.utils.format_dt(start, 'F')} "
-        f"({discord.utils.format_dt(start, 'R')})",
+        f"**Party {party['party_index'] + 1}** · {et_msg(start)}, {discord.utils.format_dt(start, 'R')}",
         f"Target: {checkpoint_label(checkpoints, party['target_idx'])}",
     ]
         
@@ -63,7 +62,7 @@ async def party_thread(ctx, run, slot, party, channel):
         if thread is None:
             raise RuntimeError("thread not found")
         return thread
-    name = f" · {day_label(slot['slot_key'][:10])} {slot['slot_key'][11:16]} ET · Party {party['party_index'] + 1}"
+    name = f" · {day_label(slot['slot_key'][:10])} {key_clock(slot['slot_key'])} · Party {party['party_index'] + 1}"
     thread = await channel.create_thread(name=(run["name"][:100 - len(name)] + name), auto_archive_duration=10080,
                                          type=discord.ChannelType.public_thread)
     ctx.db.set_party_thread(party["id"], thread.id)
@@ -215,7 +214,7 @@ async def post_rating_prompts(ctx):
                         ctx, e, "rate_prompt", thread_id, guild_id=parties[0]["guild_id"],
                         channel_id=retries.channel_of(thread), payload={"thread_id": str(thread_id),
                                                                         "party_ids": [p["id"] for p in parties]},
-                        what=f"post the rate button of {parties[0]['slot_key'][:10]} {parties[0]['slot_key'][11:16]} ET "
+                        what=f"post the rate button of {parties[0]['slot_key'][:10]} {key_clock(parties[0]['slot_key'])} "
                              "(I need Send Messages in Threads)"):
                     for p in parties:                          # anything else: next minute
                         ctx.db.release_party_rating(p["id"])

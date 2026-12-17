@@ -21,7 +21,7 @@ from . import heatmap
 from .config import ROOT, role_label
 from .db import DraftConflict, DuplicateRun, parse_iso
 from .grid import parse_date, parse_local_datetime
-from .services import (notice_above, day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
+from .services import (et_msg, notice_above, day_accepts_signups, event_phase, find_channel, organizer_runs, schedule_runs, snapshot_note, cutoff_of, day_label, day_state, day_summary_lines, limits_text, locked_prog_lines, open_days,
                        profile_text, server_setting, signup_open, tick_lines, tz_named, user_tz, valid_timezone,
                        validate_limits)
 from .snapshots import ensure_snapshot, freeze_closed_days
@@ -454,10 +454,10 @@ def schedule_card(ctx, run, uid):
         for p in parties:
             char = ctx.db.chosen_character(run["id"], day, uid)
             thread = ctx.db.party_thread_id(p)
-            value.append(f"✅ {discord.utils.format_dt(parse_iso(p['start_utc']), 't')} as {role_label(p['role'])}"
+            value.append(f"✅ {et_msg(parse_iso(p['start_utc']), dated=False)} as {role_label(p['role'])}"
                          + (f" ({ch.label(char)})" if char else "") + (f" · <#{thread}>" if thread else ""))
         if ticked:
-            value.append(_cut("ticked " + ", ".join(discord.utils.format_dt(start[k], "t") for k in ticked),
+            value.append(_cut("ticked " + ", ".join(et_msg(start[k], dated=False) for k in ticked),
                               1024 - sum(len(v) + 1 for v in value)))
         if len(card.fields) < 25:
             card.add_field(name=f"📅 {day_label(day)} · {_day_word(ctx, run, row)}", value="\n".join(value)[:1024],
@@ -553,7 +553,7 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
     state = day_state(ctx, run, row)
     if state in ("open", "draft") and not force:
         why = ("The run is still a draft." if state == "draft" else
-               f"Signups for {day_label(day_key)} are still open until {discord.utils.format_dt(cutoff_of(row), 'F')}.")
+               f"Signups for {day_label(day_key)} are still open until {et_msg(cutoff_of(row))}.")
         return await say(interaction, f"{why} Close that day in `/run edit`, or pass `force:true` to export "
                                       "anyway (the draft goes stale if anyone changes their signup afterwards).")
 
