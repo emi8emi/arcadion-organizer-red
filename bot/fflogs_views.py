@@ -28,6 +28,12 @@ def _is_organizer(ctx, user):
     return is_organizer(ctx, user)
 
 
+def may_check(ctx, user, party_id):
+    """Organizers check every result; a player checks the result of their own /fflogs test."""
+    test = ctx.db.fflogs_test(party_id)
+    return bool(test and str(test["tester_id"]) == str(user.id)) or _is_organizer(ctx, user)
+
+
 async def _refused(interaction):
     await interaction.response.send_message("Only organizers can check FFLogs results.", ephemeral=True)
 
@@ -39,7 +45,7 @@ async def _show(ctx, interaction, party_id):
 
 
 async def set_verdict(ctx, interaction, party_id, verdict):
-    if not _is_organizer(ctx, interaction.user):
+    if not may_check(ctx, interaction.user, party_id):
         return await _refused(interaction)
     if not ctx.db.set_party_fflogs_verdict(party_id, verdict, interaction.user.id, ctx.now()):
         return await interaction.response.send_message("That result is gone (the party was reopened).", ephemeral=True)
@@ -50,7 +56,7 @@ async def add_link(ctx, interaction, party_id, url):
     """Check a log link against FFLogs before it is kept: refused when the report can't be opened or has no pulls of
     the fight during the party. The linked characters in it are then read from that report (the party's result is
     recomputed and posted again); with none of them in it, the link is kept as unconfirmed."""
-    if not _is_organizer(ctx, interaction.user):
+    if not may_check(ctx, interaction.user, party_id):
         return await _refused(interaction)
     url = (url or "").strip()
     match = LINK.match(url)
@@ -133,6 +139,6 @@ class FFLogsLinkButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ffl
 
     async def callback(self, interaction):
         ctx = interaction.client.ctx
-        if not _is_organizer(ctx, interaction.user):
+        if not may_check(ctx, interaction.user, self.party_id):
             return await _refused(interaction)
         await interaction.response.send_modal(LinkModal(ctx, self.party_id))

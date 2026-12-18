@@ -1,0 +1,373 @@
+"""/fflogs test: a player checks the FFLogs party check on whatever group they play with (Party Finder included).
+
+They pick the fight, who's playing (Discord members and the character each brings, plus PF players typed as
+Name@World) and what they mean to try, press ▶ Starting now, then 🏁 We're done. The party lives in the server's
+hidden test event for that fight (`runs.is_test`), so the real search, confidence check and notice run on it; the
+result is posted where the command ran (bot/prog_queue.post_notices). Test parties never count as play, ratings or
+trust.
+"""
+import logging
+from datetime import timedelta
+
+import discord
+
+from . import characters as ch
+from . import prog_map, prog_queue
+from .db import parse_iso
+
+log = logging.getLogger("raidbot")
+
+TEST_MINUTES = 240             # a test not ended by then ends itself
+MAX_OTHERS = 7
+HEADER = ("🧪 **FFLogs test**: set up who's playing, press **▶ Starting now** when you pull, and **🏁 We're done** "
+          "when you stop. I'll look for the log about {delay} minutes after.")
+NOBODY = ("Nobody in this party has a linked character, so I'd have nothing to look up. Link one with /character "
+          "first, or add someone who has one.")
+
+
+def _delay(ctx):
+    return ctx.cfg.get("prog_party_delay_minutes", 15)
+
+
+def _main(ctx, uid):
+    chars = ch.list_characters(ctx.db, uid)
+    return chars[0]["id"] if chars else None
+
+
+class TestSetupView(discord.ui.View):
+    """The private setup message. `members` maps discord id → character id (None: no linked character), the tester
+    first; `pf` holds (name, world, lodestone id)."""
+
+    def __init__(self, ctx, user_id, guild_id, channel_id, fights):
+        super().__init__(timeout=1800)
+        self.ctx, self.user_id, self.guild_id, self.channel_id = ctx, str(user_id), guild_id, channel_id
+        self.fights = fights                                    # [(fight id, name)]
+        self.fight_id = fights[0][0] if len(fights) == 1 else None
+        self.members = {self.user_id: _main(ctx, user_id)}
+        self.names = {}
+        self.pf = []
+        self.scenario = None
+        self.notice = ""
+        self.sync()
+
+    async def interaction_check(self, interaction):
+        return str(interaction.user.id) == self.user_id
+
+    # ------------------------------------------------------------ state
+
+    def set_members(self, picked):
+        """{discord id: display name} of the others; keeps the character already chosen for someone still in."""
+        keep = {did: self.members.get(did, _main(self.ctx, did)) for did in picked if did != self.user_id}
+        self.members = {self.user_id: self.members[self.user_id], **keep}
+        self.names.update(picked)
+
+    def known(self):
+        return sum(1 for c in self.members.values() if c is not None) + len(self.pf)
+
+    def render(self):
+        ctx = self.ctx
+        lines = [HEADER.format(delay=_delay(ctx)), ""]
+        fight = next((name for fid, name in self.fights if fid == self.fight_id), None)
+        lines.append(f"Fight: **{fight}**" if fight else "Fight: pick one below.")
+        lines.append(f"Party ({len(self.members) + len(self.pf)}):")
+        for did, cid in self.members.items():
+            char = ctx.db.character(cid) if cid else None
+            lines.append(f"• <@{did}>: {ch.label(char) if char else 'no linked character'}")
+        lines += [f"• PF: {name}@{world}" for name, world, _ in self.pf]
+        if self.scenario:
+            lines.append(f"Testing: {prog_queue.SCENARIOS[self.scenario]}")
+        need = ctx.cfg.get("prog_party_min_members", 4)
+        if self.known() < need:
+            lines.append(f"⚠ I need at least {need} of the party in the log to call it this party's, and I only know "
+                         f"{self.known()} of you. Add party members or PF players.")
+        if self.notice:
+            lines += ["", self.notice]
+        return "\n".join(lines)[:1990]
+
+    # ------------------------------------------------------------ components
+
+    def sync(self):
+        self.clear_items()
+        fight = discord.ui.Select(placeholder="Fight", row=0, options=[
+            discord.SelectOption(label=name[:100], value=str(fid), default=fid == self.fight_id)
+            for fid, name in self.fights[:25]])
+        fight.callback = self.pick_fight
+        self.add_item(fight)
+        others = [discord.Object(id=int(did)) for did in self.members if did != self.user_id]
+        people = discord.ui.UserSelect(placeholder="Who else is playing (Discord members, up to 7)", row=1,
+                                       min_values=0, max_values=max(1, MAX_OTHERS - len(self.pf)),
+                                       default_values=others)
+        people.callback = self.pick_people
+        self.people = people
+        self.add_item(people)
+        options = []
+        for did in self.members:
+            chars = ch.list_characters(self.ctx.db, did)
+            if len(chars) > 1:
+                who = "You" if did == self.user_id else self.names.get(did, did)
+                options += [discord.SelectOption(label=f"{who}: {ch.label(c)}"[:100], value=f"{did}:{c['id']}",
+                                                 default=c["id"] == self.members[did]) for c in chars]
+        if options:
+            chars = discord.ui.Select(placeholder="Who brings which character", row=2, min_values=0,
+                                      max_values=min(25, len(options)), options=options[:25])
+            chars.callback = self.pick_chars
+            self.chars = chars
+            self.add_item(chars)
+        scenario = discord.ui.Select(placeholder="What are you testing? (optional)", row=3, options=[
+            discord.SelectOption(label=text[:100], value=key, default=key == self.scenario)
+            for key, text in prog_queue.SCENARIOS.items()])
+        scenario.callback = self.pick_scenario
+        self.add_item(scenario)
+        pf = discord.ui.Button(label="➕ PF player", style=discord.ButtonStyle.secondary, row=4)
+        pf.callback = self.add_pf
+        self.add_item(pf)
+        if self.pf:
+            drop = discord.ui.Button(label="➖ PF player", style=discord.ButtonStyle.secondary, row=4)
+            drop.callback = self.drop_pf
+            self.add_item(drop)
+        go = discord.ui.Button(label="▶ Starting now", style=discord.ButtonStyle.success, row=4,
+                               disabled=self.fight_id is None)
+        go.callback = self.go
+        self.add_item(go)
+        cancel = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary, row=4)
+        cancel.callback = self.cancel
+        self.add_item(cancel)
+
+    async def redraw(self, interaction):
+        self.sync()
+        if interaction.response.is_done():
+            await interaction.edit_original_response(content=self.render(), view=self)
+        else:
+            await interaction.response.edit_message(content=self.render(), view=self)
+
+    async def pick_fight(self, interaction):
+        self.fight_id = int(interaction.data["values"][0])
+        await self.redraw(interaction)
+
+    async def pick_people(self, interaction):
+        self.set_members({str(u.id): u.display_name for u in self.people.values if not u.bot})
+        await self.redraw(interaction)
+
+    async def pick_chars(self, interaction):
+        for value in interaction.data["values"]:
+            did, cid = value.split(":")
+            if did in self.members:
+                self.members[did] = int(cid)
+        await self.redraw(interaction)
+
+    async def pick_scenario(self, interaction):
+        self.scenario = interaction.data["values"][0]
+        await self.redraw(interaction)
+
+    async def add_pf(self, interaction):
+        await interaction.response.send_modal(PfPlayerModal(self))
+
+    async def drop_pf(self, interaction):
+        await interaction.response.send_modal(RemovePfModal(self))
+
+    async def cancel(self, interaction):
+        self.stop()
+        await interaction.response.edit_message(content="Cancelled. Nothing was started.", view=None)
+
+    async def go(self, interaction):
+        try:
+            pid = begin(self.ctx, self, self.ctx.now())
+        except ValueError as e:
+            self.notice = str(e)
+            return await self.redraw(interaction)
+        self.stop()
+        await interaction.response.edit_message(content=running_text(self.ctx, pid), view=RunningView(pid))
+
+
+class PfPlayerModal(discord.ui.Modal):
+    def __init__(self, setup):
+        super().__init__(title="PF player")
+        self.setup = setup
+        self.who = discord.ui.TextInput(placeholder="Lord Farquaad@Duloc", max_length=60)
+        self.add_item(discord.ui.Label(text="Their character", component=self.who,
+                                       description="As Name Surname@World. I check it on the Lodestone."))
+
+    async def on_submit(self, interaction):
+        v = self.setup
+        await interaction.response.defer()
+        v.notice = await add_pf_player(v.ctx, v, self.who.value)
+        await v.redraw(interaction)
+
+
+class RemovePfModal(discord.ui.Modal):
+    def __init__(self, setup):
+        super().__init__(title="Remove PF players")
+        self.setup = setup
+        self.pick = discord.ui.Select(min_values=1, max_values=len(setup.pf), options=[
+            discord.SelectOption(label=f"{name}@{world}"[:100], value=str(i))
+            for i, (name, world, _) in enumerate(setup.pf)])
+        self.add_item(discord.ui.Label(text="Who isn't playing", component=self.pick))
+
+    async def on_submit(self, interaction):
+        v = self.setup
+        v.notice = remove_pf_players(v, self.pick.values)
+        await v.redraw(interaction)
+
+
+def remove_pf_players(view, picked):
+    """Take the PF players at the picked positions out of the test party. Returns the line to show."""
+    gone = [view.pf[int(i)] for i in sorted(set(picked), key=int) if int(i) < len(view.pf)]
+    view.pf = [p for p in view.pf if p not in gone]
+    return "Removed " + ", ".join(f"{name}@{world}" for name, world, _ in gone) + "."
+
+
+def _clash(ctx, view, name, world, lodestone_id, pf):
+    return ch.party_clash(ctx.db, list(view.members), [("", *p) for p in pf], name, world, lodestone_id)
+
+
+async def add_pf_player(ctx, view, text):
+    """Check `Name Surname@World` on the Lodestone and add it to the test party. Returns the line to show."""
+    from .lodestone import CharacterNotFound, LodestoneError
+    name, at, world = (text or "").partition("@")
+    if not at:
+        return "Type it as Name Surname@World, like Lord Farquaad@Duloc."
+    try:
+        name, world = ch.parse_character(name, world)
+    except ValueError as e:
+        return str(e)
+    if ctx.lodestone is None:
+        return "I can't check the Lodestone on this bot, so I can't add PF players."
+    try:
+        profile = await ctx.lodestone.fetch_profile(name, world)
+    except CharacterNotFound:
+        return f"I couldn't find {name} on {world} on the Lodestone. Check the spelling and the world."
+    except LodestoneError:
+        return "I couldn't reach the Lodestone right now. Try again in a bit."
+    clash = _clash(ctx, view, profile.name, profile.world, profile.lodestone_id, view.pf)
+    if clash:
+        return clash
+    if len(view.members) + len(view.pf) >= 8:
+        return "The party is full (8)."
+    view.pf.append((profile.name, profile.world, profile.lodestone_id))
+    return f"Added {profile.name}@{profile.world}."
+
+
+# ---------------------------------------------------------------- starting and ending
+
+def begin(ctx, view, now):
+    """Make the test party (started now) in the server's hidden test event for the fight. Returns its id; raises
+    ValueError with the text to show when it can't start."""
+    if ctx.db.open_fflogs_test(view.user_id):
+        raise ValueError("You already have a test running. Press 🏁 We're done on it first.")
+    if view.fight_id is None:
+        raise ValueError("Pick the fight first.")
+    if not any(view.members.values()):
+        raise ValueError(NOBODY)
+    for name, world, lodestone_id in view.pf:                  # a member picked after their PF entry was typed
+        clash = _clash(ctx, view, name, world, lodestone_id, [])
+        if clash:
+            raise ValueError(f"{clash} Remove the PF player (➖ PF player).")
+    run_id = ctx.db.create_test_run(view.guild_id, view.fight_id, now)
+    slot_id = ctx.db.add_test_slot(run_id, now, TEST_MINUTES)
+    pid = ctx.db.create_manual_party(slot_id, view.user_id, now, None)
+    ctx.db.add_party_members(pid, [(did, "melee") for did in view.members])          # seats don't matter to a test
+    day = ctx.db.party(pid)["slot_key"][:10]
+    for did, cid in view.members.items():
+        if cid:
+            ctx.db.set_signup_character(run_id, [day], did, cid)
+    for name, world, lodestone_id in view.pf:
+        seat = ctx.db.add_pf_seat(pid, "melee", view.user_id, now)
+        ctx.db.set_pf_character(seat, name, world, lodestone_id, view.user_id, now)
+    ctx.db.set_party_started(pid, now)
+    ctx.db.add_fflogs_test(pid, view.guild_id, view.channel_id, view.user_id, view.scenario, now)
+    return pid
+
+
+def finish(ctx, party_id, now):
+    """The test is over: end the party (no play time) and queue its FFLogs search like any party's."""
+    test = ctx.db.fflogs_test(party_id)
+    if test is None or not ctx.db.end_fflogs_test(party_id, now):
+        return False
+    ctx.db.end_test_party(party_id, now, test["tester_id"])
+    prog_queue.enqueue_party_end(ctx, party_id)
+    return True
+
+
+def running_text(ctx, party_id):
+    party = ctx.db.party(party_id)
+    ends = parse_iso(party["started_utc"]) + timedelta(minutes=TEST_MINUTES)
+    return (f"🧪 Test running since <t:{int(parse_iso(party['started_utc']).timestamp())}:t>. Have a good prog!\n"
+            f"Press **🏁 We're done** when you stop. If you forget, it ends by itself <t:{int(ends.timestamp())}:R>.")
+
+
+async def auto_end(ctx):
+    """Minute loop: end tests that ran TEST_MINUTES and tell the tester where they ran it. Returns the party ids."""
+    from .services import find_channel
+    ended = []
+    for test in ctx.db.fflogs_tests_to_end(ctx.now() - timedelta(minutes=TEST_MINUTES)):
+        if not finish(ctx, test["party_id"], ctx.now()):
+            continue
+        ended.append(test["party_id"])
+        channel = await find_channel(ctx, test["channel_id"], warn=False)
+        if channel is None:
+            continue
+        try:
+            await channel.send(f"<@{test['tester_id']}> ⏰ Your FFLogs test ran for {TEST_MINUTES // 60} hours, so I "
+                               f"ended it. I'll look for the log in about {_delay(ctx)} minutes.",
+                               allowed_mentions=discord.AllowedMentions(
+                                   users=[discord.Object(id=int(test["tester_id"]))]))
+        except Exception:
+            log.warning("could not tell the tester that FFLogs test %s ended", test["party_id"], exc_info=True)
+    return ended
+
+
+async def press_done(ctx, interaction, party_id):
+    from .handlers import is_organizer
+    test = ctx.db.fflogs_test(party_id)
+    if test is None:
+        return await interaction.response.send_message("That test is gone.", ephemeral=True)
+    if str(interaction.user.id) != test["tester_id"] and not is_organizer(ctx, interaction.user):
+        return await interaction.response.send_message("Only the player who started this test can end it.",
+                                                       ephemeral=True)
+    if not finish(ctx, party_id, ctx.now()):
+        return await interaction.response.edit_message(content="This test already ended.", view=None)
+    await interaction.response.edit_message(
+        content=f"🏁 Done. I'll look for the log in about {_delay(ctx)} minutes and post the result in this channel.",
+        view=None)
+
+
+class TestDoneButton(discord.ui.DynamicItem[discord.ui.Button], template=r"fftdone:(?P<party>[0-9]+)"):
+    def __init__(self, party_id):
+        super().__init__(discord.ui.Button(label="🏁 We're done", style=discord.ButtonStyle.primary,
+                                           custom_id=f"fftdone:{party_id}"))
+        self.party_id = int(party_id)
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["party"]))
+
+    async def callback(self, interaction):
+        await press_done(interaction.client.ctx, interaction, self.party_id)
+
+
+class RunningView(discord.ui.View):
+    def __init__(self, party_id):
+        super().__init__(timeout=None)
+        self.add_item(TestDoneButton(party_id))
+
+
+# ---------------------------------------------------------------- the command
+
+def test_fights(ctx):
+    """[(fight id, name)] of the fights the FFLogs check can read."""
+    ids = {t.fight_id for t in prog_map.load_targets(ctx)}
+    return [(f["id"], f["name"]) for f in ctx.db.fights() if f["id"] in ids]
+
+
+async def start(ctx, interaction):
+    if not prog_queue.enabled(ctx):
+        return await interaction.response.send_message("FFLogs checks are off right now.", ephemeral=True)
+    if ctx.db.open_fflogs_test(interaction.user.id):
+        return await interaction.response.send_message(
+            "You already have a test running. Press 🏁 We're done on it first.", ephemeral=True)
+    fights = test_fights(ctx)
+    if not fights:
+        return await interaction.response.send_message("No fight has FFLogs data yet.", ephemeral=True)
+    view = TestSetupView(ctx, interaction.user.id, interaction.guild_id, interaction.channel_id, fights)
+    await interaction.response.send_message(view.render(), view=view, ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())

@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 34
+REQUIRED_SCHEMA_VERSION = 35
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -147,10 +147,10 @@ class DB:
         """A run by name (case-insensitive), or the newest run in the server when no name is given."""
         if name:
             return self.conn.execute(
-                "SELECT * FROM runs WHERE guild_id = ? AND lower(name) = lower(?)",
+                "SELECT * FROM runs WHERE guild_id = ? AND lower(name) = lower(?) AND is_test = 0",
                 (str(guild_id), name.strip())).fetchone()
         return self.conn.execute(
-            "SELECT * FROM runs WHERE guild_id = ? ORDER BY id DESC LIMIT 1", (str(guild_id),)).fetchone()
+            "SELECT * FROM runs WHERE guild_id = ? AND is_test = 0 ORDER BY id DESC LIMIT 1", (str(guild_id),)).fetchone()
 
     def open_run(self, guild_id):
         return self.conn.execute(
@@ -164,7 +164,8 @@ class DB:
 
     def guild_runs(self, guild_id):
         """Every run of the server, oldest first."""
-        return self.conn.execute("SELECT * FROM runs WHERE guild_id = ? ORDER BY id", (str(guild_id),)).fetchall()
+        return self.conn.execute("SELECT * FROM runs WHERE guild_id = ? AND is_test = 0 ORDER BY id",
+                                 (str(guild_id),)).fetchall()
 
     def run_last_slot_end(self, run_id):
         """UTC end of the run's last slot (scheduled length), or None for a run without slots."""
@@ -813,7 +814,7 @@ class DB:
                 return ticked - seated
         prev = self.conn.execute(
             """SELECT r.id FROM runs r
-               WHERE r.guild_id = ? AND r.fight_id = ? AND r.id < ?
+               WHERE r.guild_id = ? AND r.fight_id = ? AND r.id < ? AND r.is_test = 0
                  AND EXISTS (SELECT 1 FROM parties p WHERE p.run_id = r.id AND p.status IN ('confirmed', 'done'))
                ORDER BY r.id DESC LIMIT 1""", (run["guild_id"], run["fight_id"], run["id"])).fetchone()
         if not prev:
@@ -1361,15 +1362,33 @@ class DB:
         return {r["status"]: r["n"] for r in self.conn.execute(
             "SELECT status, COUNT(*) AS n FROM prog_jobs GROUP BY status").fetchall()}
 
-    def set_party_fflogs(self, party_id, status, reached_idx, checked, total, now):
+    def set_party_fflogs(self, party_id, status, reached_idx, checked, total, now, confidence=None,
+                         expected_found=None, report_code=None):
+        """A party's FFLogs result. `confidence` ('sure' / 'unsure'), `expected_found` (how many of the party's
+        expected players the report had) and `report_code` describe the report the result rests on."""
         with self.conn:
             self.conn.execute(
-                "INSERT INTO party_fflogs (party_id, status, reached_idx, members_checked, members_total, checked_utc) "
-                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (party_id) DO UPDATE SET status = EXCLUDED.status, "
+                "INSERT INTO party_fflogs (party_id, status, reached_idx, members_checked, members_total, checked_utc, "
+                "confidence, expected_found, report_code) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (party_id) DO UPDATE SET status = EXCLUDED.status, "
                 "reached_idx = EXCLUDED.reached_idx, members_checked = EXCLUDED.members_checked, "
                 "members_total = EXCLUDED.members_total, checked_utc = EXCLUDED.checked_utc, "
+                "confidence = EXCLUDED.confidence, expected_found = EXCLUDED.expected_found, "
+                "report_code = EXCLUDED.report_code, "
                 "notified_utc = NULL, verdict = NULL, verdict_by = NULL, verdict_utc = NULL",   # a new result: post and check again
-                (party_id, status, reached_idx, checked, total, iso(now)))
+                (party_id, status, reached_idx, checked, total, iso(now), confidence, expected_found, report_code))
+
+    def set_party_fflogs_members(self, party_id, found):
+        """{discord_id: whether any of their characters was in the party's log}; replaces what was stored."""
+        with self.conn:
+            self.conn.execute("DELETE FROM party_fflogs_members WHERE party_id = ?", (party_id,))
+            self.conn.executemany(
+                "INSERT INTO party_fflogs_members (party_id, discord_id, in_log) VALUES (?, ?, ?)",
+                [(party_id, str(d), int(bool(v))) for d, v in found.items()])
+
+    def party_fflogs_members(self, party_id):
+        return {r["discord_id"]: bool(r["in_log"]) for r in self.conn.execute(
+            "SELECT discord_id, in_log FROM party_fflogs_members WHERE party_id = ?", (party_id,)).fetchall()}
 
     def party_fflogs(self, party_id):
         return self.conn.execute("SELECT * FROM party_fflogs WHERE party_id = ?", (party_id,)).fetchone()
@@ -1801,7 +1820,7 @@ class DB:
         rows = self.conn.execute(
             "SELECT m.discord_id, MAX(p.ended_utc) AS ended FROM parties p JOIN runs r ON r.id = p.run_id "
             "JOIN party_members m ON m.party_id = p.id WHERE r.fight_id = ? AND p.ended_utc IS NOT NULL "
-            "AND p.ended_utc < ? AND m.discord_id = ANY(?) GROUP BY m.discord_id",
+            "AND p.ended_utc < ? AND m.discord_id = ANY(?) AND r.is_test = 0 GROUP BY m.discord_id",
             (fight_id, before, [str(i) for i in ids])).fetchall()
         return {r["discord_id"]: r["ended"] for r in rows}
 
@@ -1818,7 +1837,7 @@ class DB:
             "FROM parties p JOIN runs r ON r.id = p.run_id JOIN party_members m ON m.party_id = p.id "
             "LEFT JOIN party_fflogs f ON f.party_id = p.id "
             "WHERE r.fight_id = ? AND p.ended_utc IS NOT NULL AND p.ended_utc < ? AND m.is_helper = 0 "
-            "AND m.discord_id = ANY(?) GROUP BY m.discord_id",
+            "AND m.discord_id = ANY(?) AND r.is_test = 0 GROUP BY m.discord_id",
             (list(reasons), before, min_reporters, fight_id, before, [str(i) for i in ids])).fetchall()
         return {r["discord_id"]: {"parties": r["parties"], "reported": bool(r["reported"]), "reached": r["reached"]}
                 for r in rows}
@@ -1831,17 +1850,26 @@ class DB:
         claims = self.conn.execute(
             "SELECT DISTINCT ON (s.run_id, s.discord_id) s.run_id, r.fight_id, s.discord_id, s.day, s.prog_index, "
             "s.taken_utc, s.character_id FROM day_snapshots s JOIN runs r ON r.id = s.run_id "
-            "WHERE s.discord_id = ANY(?) AND s.taken_utc < ? ORDER BY s.run_id, s.discord_id, s.day DESC",
+            "WHERE s.discord_id = ANY(?) AND s.taken_utc < ? AND r.is_test = 0 "
+            "ORDER BY s.run_id, s.discord_id, s.day DESC",
             (ids, before)).fetchall()
         parties = self.conn.execute(
             "SELECT p.run_id, r.fight_id, m.discord_id, p.target_idx, f.reached_idx, p.ended_utc, "
             "substr(sl.slot_key, 1, 10) AS day FROM parties p JOIN runs r ON r.id = p.run_id "
             "JOIN slots sl ON sl.id = p.slot_id JOIN party_members m ON m.party_id = p.id "
             "JOIN party_fflogs f ON f.party_id = p.id WHERE m.discord_id = ANY(?) AND p.ended_utc IS NOT NULL "
-            "AND p.ended_utc < ? AND f.reached_idx IS NOT NULL ORDER BY p.ended_utc, p.id", (ids, before)).fetchall()
+            "AND p.ended_utc < ? AND f.reached_idx IS NOT NULL AND r.is_test = 0 "
+            # a no-show the log doesn't have gets nothing from the party (no member rows: checked before they existed)
+            "AND NOT EXISTS (SELECT 1 FROM party_fflogs_members fm WHERE fm.party_id = p.id "
+            "                AND fm.discord_id = m.discord_id AND fm.in_log = 0 "
+            "                AND EXISTS (SELECT 1 FROM party_holdbacks h WHERE h.party_id = p.id "
+            "                            AND h.target_id = m.discord_id AND h.reason = 'late_noshow' "
+            "                            AND h.dismissed_utc IS NULL)) "
+            "ORDER BY p.ended_utc, p.id", (ids, before)).fetchall()
         holdbacks = self.conn.execute(
             "SELECT h.run_id, r.fight_id, h.target_id, h.reason FROM party_holdbacks h JOIN runs r ON r.id = h.run_id "
-            "WHERE h.target_id = ANY(?) AND h.dismissed_utc IS NULL AND h.created_utc < ? ORDER BY h.created_utc, h.id",
+            "WHERE h.target_id = ANY(?) AND h.dismissed_utc IS NULL AND h.created_utc < ? AND r.is_test = 0 "
+            "ORDER BY h.created_utc, h.id",
             (ids, before)).fetchall()
         return {"claims": claims, "parties": parties, "holdbacks": holdbacks}
 
@@ -1979,7 +2007,7 @@ class DB:
         rows = self.conn.execute(
             """SELECT p.id FROM party_members m JOIN parties p ON p.id = m.party_id JOIN runs r ON r.id = p.run_id
                WHERE m.discord_id = ? AND r.fight_id = ? AND p.ended_utc IS NOT NULL AND p.ended_utc > ?
-                 AND p.ended_utc <= ?""",
+                 AND p.ended_utc <= ? AND r.is_test = 0""",
             (str(discord_id), fight_id, after_utc, until_utc)).fetchall()
         return [r["id"] for r in rows]
 
@@ -2005,7 +2033,7 @@ class DB:
             """SELECT p.*, s.slot_key, s.start_utc, s.minutes, s.actual_minutes, s.thread_id AS slot_thread_id,
                       r.guild_id
                FROM parties p JOIN slots s ON s.id = p.slot_id JOIN runs r ON r.id = p.run_id
-               WHERE p.status IN ('confirmed', 'done') AND p.rating_posted_utc IS NULL
+               WHERE p.status IN ('confirmed', 'done') AND p.rating_posted_utc IS NULL AND r.is_test = 0
                  AND (p.thread_id IS NOT NULL OR s.thread_id IS NOT NULL)
                ORDER BY s.start_utc, p.party_index""").fetchall()
 
@@ -2023,7 +2051,9 @@ class DB:
                       s.start_utc, s.minutes, s.actual_minutes, p.ended_utc, p.started_utc,
                       COALESCE(p.thread_deleted_utc, CASE WHEN p.thread_id IS NULL THEN s.thread_deleted_utc END) AS thread_gone_utc
                FROM party_members m JOIN parties p ON p.id = m.party_id JOIN slots s ON s.id = p.slot_id
-               WHERE m.discord_id = ? AND p.status IN ('confirmed', 'done') ORDER BY s.start_utc DESC, p.id""",
+               JOIN runs r ON r.id = p.run_id
+               WHERE m.discord_id = ? AND p.status IN ('confirmed', 'done') AND r.is_test = 0
+               ORDER BY s.start_utc DESC, p.id""",
             (str(discord_id),)).fetchall()
 
     # ------------------------------------------------------------ party ended, edits, standby
@@ -2087,6 +2117,9 @@ class DB:
                 "UPDATE prog_jobs SET status = 'failed', finished_utc = ?, last_error = 'party reopened' "
                 "WHERE party_id = ? AND status = 'queued'", (iso(now), party_id))
             self.conn.execute("DELETE FROM party_fflogs WHERE party_id = ?", (party_id,))
+            self.conn.execute("DELETE FROM party_fflogs_reports WHERE party_id = ?", (party_id,))
+            self.conn.execute("DELETE FROM party_fflogs_members WHERE party_id = ?", (party_id,))
+            self.conn.execute("UPDATE party_pf SET in_log = NULL WHERE party_id = ?", (party_id,))
             self.conn.execute(
                 "DELETE FROM play_log WHERE slot_id = ? AND discord_id IN "
                 "(SELECT discord_id FROM party_members WHERE party_id = ?)", (party["slot_id"], party_id))
@@ -2113,7 +2146,7 @@ class DB:
         return self.conn.execute(
             """SELECT p.id, p.started_utc, s.start_utc, s.minutes, s.actual_minutes, r.guild_id FROM parties p
                JOIN slots s ON s.id = p.slot_id JOIN runs r ON r.id = p.run_id
-               WHERE p.status = 'confirmed' ORDER BY s.start_utc, p.id""").fetchall()
+               WHERE p.status = 'confirmed' AND r.is_test = 0 ORDER BY s.start_utc, p.id""").fetchall()
 
     def set_party_started(self, party_id, now):
         """'We started': once. Returns False when it was already set."""
@@ -2164,6 +2197,101 @@ class DB:
     def party_pf(self, party_id):
         """Seats of this party filled from Party Finder: rows with id, role, name."""
         return self.conn.execute("SELECT * FROM party_pf WHERE party_id = ? ORDER BY id", (party_id,)).fetchall()
+
+    def set_pf_character(self, pf_id, name, world, lodestone_id, by, now):
+        """The character who sat in a Party Finder seat (checked on the Lodestone by the caller)."""
+        with self.conn:
+            self.conn.execute("UPDATE party_pf SET char_name = ?, char_world = ?, lodestone_id = ?, char_by = ?, "
+                              "char_utc = ?, in_log = NULL WHERE id = ?", (name, world, lodestone_id and str(lodestone_id), str(by),
+                                                            iso(now), pf_id))
+
+    def add_party_fflogs_reports(self, party_id, codes):
+        """Reports accepted as the party's (the search's, or one given by hand)."""
+        with self.conn:
+            self.conn.executemany("INSERT INTO party_fflogs_reports (party_id, code) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                                  [(party_id, c) for c in codes])
+
+    def party_fflogs_reports(self, party_id):
+        return {r["code"] for r in self.conn.execute("SELECT code FROM party_fflogs_reports WHERE party_id = ?",
+                                                     (party_id,)).fetchall()}
+
+    def set_pf_in_log(self, party_id, found):
+        """{party_pf id: whether its character was in the party's log}."""
+        with self.conn:
+            self.conn.executemany("UPDATE party_pf SET in_log = ? WHERE id = ? AND party_id = ?",
+                                  [(int(bool(v)), pf_id, party_id) for pf_id, v in found.items()])
+
+    # ------------------------------------------------------------ FFLogs tests (/fflogs test)
+
+    def test_run(self, guild_id, fight_id):
+        return self.conn.execute("SELECT * FROM runs WHERE guild_id = ? AND fight_id = ? AND is_test = 1",
+                                 (str(guild_id), fight_id)).fetchone()
+
+    def create_test_run(self, guild_id, fight_id, now):
+        """The server's hidden test event for a fight (made once; a party's fight is its event's); returns its id."""
+        run = self.test_run(guild_id, fight_id)
+        if run:
+            return run["id"]
+        fight = self.fight(fight_id)
+        name = f"🧪 FFLogs tests ({fight['short_name'] or fight['name']})"
+        day = now.date().isoformat()
+        with self.conn:
+            return self.conn.execute(
+                """INSERT INTO runs (guild_id, name, fight_id, start_date, end_date, signup_deadline_utc, status,
+                                     created_by, created_utc, is_test)
+                   VALUES (?, ?, ?, ?, ?, ?, 'closed', 'bot', ?, 1) RETURNING id""",
+                (str(guild_id), name, fight_id, day, day, iso(now), iso(now))).fetchone()["id"]
+
+    def add_test_slot(self, run_id, start, minutes):
+        """A slot of the test event starting at `start`. Its key is the New York minute; a taken one moves on a
+        minute (two testers starting together), the real start stays."""
+        from zoneinfo import ZoneInfo
+        local = start.astimezone(ZoneInfo("America/New_York")).replace(second=0, microsecond=0)
+        with self.conn:
+            while True:
+                key = local.strftime("%Y-%m-%dT%H:%M")
+                row = self.conn.execute(
+                    "INSERT INTO slots (run_id, slot_key, start_utc, minutes) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT DO NOTHING RETURNING id", (run_id, key, iso(start), minutes)).fetchone()
+                if row:
+                    return row["id"]
+                local += timedelta(minutes=1)
+
+    def add_pf_seat(self, party_id, role, by, now):
+        """A Party Finder seat with no label (the FFLogs test's PF players); returns its id."""
+        with self.conn:
+            return self.conn.execute("INSERT INTO party_pf (party_id, role, name, added_utc, added_by) "
+                                     "VALUES (?, ?, NULL, ?, ?) RETURNING id", (party_id, role, iso(now), str(by))
+                                     ).fetchone()["id"]
+
+    def end_test_party(self, party_id, now, by):
+        """A test party is over: done, without play time (a test is not an event)."""
+        with self.conn:
+            return self.conn.execute("UPDATE parties SET status = 'done', ended_utc = ?, ended_by = ? "
+                                     "WHERE id = ? AND ended_utc IS NULL", (iso(now), str(by), party_id)).rowcount == 1
+
+    def add_fflogs_test(self, party_id, guild_id, channel_id, tester_id, scenario, now):
+        with self.conn:
+            self.conn.execute("INSERT INTO fflogs_tests (party_id, guild_id, channel_id, tester_id, scenario, created_utc) "
+                              "VALUES (?, ?, ?, ?, ?, ?)", (party_id, str(guild_id), str(channel_id), str(tester_id),
+                                                            scenario, iso(now)))
+
+    def fflogs_test(self, party_id):
+        return self.conn.execute("SELECT * FROM fflogs_tests WHERE party_id = ?", (party_id,)).fetchone()
+
+    def open_fflogs_test(self, tester_id):
+        return self.conn.execute("SELECT * FROM fflogs_tests WHERE tester_id = ? AND ended_utc IS NULL",
+                                 (str(tester_id),)).fetchone()
+
+    def end_fflogs_test(self, party_id, now):
+        with self.conn:
+            return self.conn.execute("UPDATE fflogs_tests SET ended_utc = ? WHERE party_id = ? AND ended_utc IS NULL",
+                                     (iso(now), party_id)).rowcount == 1
+
+    def fflogs_tests_to_end(self, before):
+        """Tests still running that started before `before`."""
+        return self.conn.execute("SELECT * FROM fflogs_tests WHERE ended_utc IS NULL AND created_utc < ? "
+                                 "ORDER BY party_id", (iso(before),)).fetchall()
 
     def create_manual_party(self, slot_id, actor_id, now, target_idx):
         """An empty approved party in a slot, built by hand. Takes the next free party number of the slot (drafts

@@ -109,8 +109,24 @@ class PartyFinishedButton(discord.ui.DynamicItem[discord.ui.Button], template=r"
         await press_finish(interaction.client.ctx, interaction, self.party_id)
 
 
+class PartyPfButton(discord.ui.DynamicItem[discord.ui.Button], template=r"ppf:(?P<party>[0-9]+)"):
+    """Name the character in a Party Finder seat, so the FFLogs check can find and count them."""
+
+    def __init__(self, party_id):
+        super().__init__(discord.ui.Button(label="🧾 PF player", style=discord.ButtonStyle.secondary,
+                                           custom_id=f"ppf:{party_id}"))
+        self.party_id = int(party_id)
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["party"]))
+
+    async def callback(self, interaction):
+        await open_pf_modal(interaction.client.ctx, interaction, self.party_id)
+
+
 class PartyActionsView(discord.ui.View):
-    def __init__(self, party_id, asked=False, can_start=False, can_finish=False):
+    def __init__(self, party_id, asked=False, can_start=False, can_finish=False, pf=False):
         super().__init__(timeout=None)
         if can_start:
             self.add_item(PartyStartedButton(party_id))
@@ -119,17 +135,20 @@ class PartyActionsView(discord.ui.View):
         self.add_item(PartyEndedButton(party_id))
         self.add_item(PartyHelpButton(party_id, asked))
         self.add_item(PartyEditButton(party_id))
+        if pf:
+            self.add_item(PartyPfButton(party_id))
 
     @classmethod
-    def of(cls, party, now=None):
+    def of(cls, party, now=None, pf=False):
         """The buttons a party has now: "We started" until it starts or ends, "Ended now" after an
-        automatic end until it is pressed or (when `now` is given) its hour is over."""
+        automatic end until it is pressed or (when `now` is given) its hour is over, "PF player" while it has
+        Party Finder seats (`pf`)."""
         keys = party.keys()
         col = lambda name: party[name] if name in keys else None              # noqa: E731
         return cls(party["id"], bool(col("help_requested_utc")),
                    can_start=not col("started_utc") and not col("ended_utc"),
                    can_finish=col("ended_by") == "auto" and not col("finished_utc")
-                   and (now is None or finish_open(party, now)))
+                   and (now is None or finish_open(party, now)), pf=pf)
 
 
 FINISH_HOURS = 1        # "Ended now" is refused this long after the automatic end
@@ -451,3 +470,90 @@ async def open_edit_panel(ctx, interaction, party_id):
     """"Edit composition": the slot editor (see slot_editor.py)."""
     from .slot_editor import open_edit_panel as open_slot_editor
     await open_slot_editor(ctx, interaction, party_id)
+
+
+# ---------------------------------------------------------------- 🧾 PF player
+
+def _seat_text(seat):
+    role = seat["role"].replace("_", " ")
+    who = f"{seat['char_name']}@{seat['char_world']}" if seat["char_name"] else (seat["name"] or "not named yet")
+    return f"PF {role}: {who}"
+
+
+class PfModal(discord.ui.Modal):
+    def __init__(self, ctx, party_id, seats):
+        super().__init__(title="Party Finder player")
+        self.ctx, self.party_id = ctx, party_id
+        self.seat = discord.ui.Select(min_values=1, max_values=1, options=[
+            discord.SelectOption(label=_seat_text(s)[:100], value=str(s["id"]), default=len(seats) == 1)
+            for s in seats[:25]])
+        self.who = discord.ui.TextInput(placeholder="Lord Farquaad@Duloc", max_length=60, required=False)
+        self.add_item(discord.ui.Label(text="Seat", component=self.seat))
+        self.add_item(discord.ui.Label(text="Their character", component=self.who,
+                                       description="As Name Surname@World. I check it on the Lodestone. "
+                                                   "Leave it empty to clear the seat."))
+
+    async def on_submit(self, interaction):
+        await set_pf_character(self.ctx, interaction, self.party_id, int(self.seat.values[0]), self.who.value)
+
+
+NO_PF = "This party has no Party Finder seats. Ask an organizer to add one first (🚩 Request help)."
+
+
+async def open_pf_modal(ctx, interaction, party_id):
+    if ctx.db.party(party_id) is None:
+        return await _reply(interaction, "That party is not active.")
+    if not _can_press(ctx, interaction, party_id):
+        return await _reply(interaction, "Only this party's players (or organizers) can do this.")
+    seats = ctx.db.party_pf(party_id)
+    if not seats:
+        return await _reply(interaction, NO_PF)
+    await interaction.response.send_modal(PfModal(ctx, party_id, seats))
+
+
+async def set_pf_character(ctx, interaction, party_id, pf_id, text):
+    """Check `Name Surname@World` on the Lodestone and store it on the party's Party Finder seat `pf_id`; an empty
+    text clears the seat's character."""
+    from .characters import parse_character, party_clash
+    from .lodestone import CharacterNotFound, LodestoneError
+    if ctx.db.party(party_id) is None:
+        return await _reply(interaction, "That party is not active.")
+    if not _can_press(ctx, interaction, party_id):
+        return await _reply(interaction, "Only this party's players (or organizers) can do this.")
+    seat = next((s for s in ctx.db.party_pf(party_id) if s["id"] == pf_id), None)
+    if seat is None:
+        return await _reply(interaction, NO_PF)
+    role = seat["role"].replace("_", " ")
+    if not (text or "").strip():
+        ctx.db.set_pf_character(pf_id, None, None, None, interaction.user.id, ctx.now())
+        await _reply(interaction, f"🧾 Cleared the PF {role}.")
+        await refresh_party_message(ctx, party_id)
+        return await say_in_thread(ctx, party_id, f"🧾 <@{interaction.user.id}> cleared the PF {role}.")
+    name, at, world = (text or "").partition("@")
+    if not at:
+        return await _reply(interaction, "Type it as Name Surname@World, like Lord Farquaad@Duloc.")
+    try:
+        name, world = parse_character(name, world)
+    except ValueError as e:
+        return await _reply(interaction, str(e))
+    if ctx.lodestone is None:
+        return await _reply(interaction, "I can't check the Lodestone on this bot, so I can't save it.")
+    await interaction.response.defer(ephemeral=True)           # the Lodestone can take longer than Discord waits
+    try:
+        profile = await ctx.lodestone.fetch_profile(name, world)
+    except CharacterNotFound:
+        return await _reply(interaction, f"I couldn't find {name} on {world} on the Lodestone. Check the spelling "
+                                         "and the world.")
+    except LodestoneError:
+        return await _reply(interaction, "I couldn't reach the Lodestone right now. Try again in a bit.")
+    others = [(f" (PF {s['role'].replace('_', ' ')})", s["char_name"], s["char_world"], s["lodestone_id"])
+              for s in ctx.db.party_pf(party_id) if s["id"] != pf_id and s["char_name"]]
+    clash = party_clash(ctx.db, [m["discord_id"] for m in ctx.db.party_members(party_id)], others,
+                        profile.name, profile.world, profile.lodestone_id)
+    if clash:
+        return await _reply(interaction, clash)
+    ctx.db.set_pf_character(pf_id, profile.name, profile.world, profile.lodestone_id, interaction.user.id, ctx.now())
+    who = f"{profile.name}@{profile.world}"
+    await _reply(interaction, f"🧾 Saved: the PF {role} is {who}.")
+    await refresh_party_message(ctx, party_id)
+    await say_in_thread(ctx, party_id, f"🧾 <@{interaction.user.id}> set the PF {role} to {who}.")

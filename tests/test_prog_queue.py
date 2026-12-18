@@ -35,21 +35,37 @@ class Logs:
         fights = [{"id": i, "encounterID": 1074, "kill": False, "lastPhase": 1, "fightPercentage": 90.0 - i}
                   for i, _ in enumerate(self.table.get(name, []))]
         return {"characterData": {"character": {"recentReports": {"data": [
-            {"code": "REP", "startTime": ms(self.now - timedelta(hours=1)), "endTime": ms(self.now),
+            {"code": "R", "startTime": ms(self.now - timedelta(hours=1)), "endTime": ms(self.now),
              "fights": fights}]}}}}
 
     async def identity(self, **kw):
         return None
 
 
+class Table(dict):
+    players = None
+
+    def __init__(self):
+        super().__init__()
+        self.reads = []                                # report codes whose players were read
+
+
 @pytest.fixture
 def pulls(monkeypatch):
-    """PULLS[name] = [(epoch ms, reached idx list)]: what the scorer 'finds' for each character."""
-    table = Logs.table = {}
+    """PULLS[name] = [(epoch ms, reached idx list)]: what the scorer 'finds' for each character. `pulls.players`
+    (names) are the players in every report; by default every character of the table, world Exodus."""
+    table = Logs.table = Table()
+
+    async def players(ctx, code, encounters, start, end):
+        table.reads.append(code)
+        names = table.players if table.players is not None else list(table)
+        return {(n.lower(), "exodus") for n in names}
+    monkeypatch.setattr(prog_queue, "report_players", players)
 
     async def fake(async_query, doc, state, name, encounter, **kw):
         fresh = make_state(doc, [r for _, r in table.get(name, [])] or [[0]])
-        state["pulls"] = {k: {**p, "at": table[name][i][0] if name in table else p["at"]}
+        code = (kw.get("reports") or ["R"])[0]                         # pulls are keyed by their report, as for real
+        state["pulls"] = {k.replace("R#", f"{code}#"): {**p, "at": table[name][i][0] if name in table else p["at"]}
                           for i, (k, p) in enumerate(fresh["pulls"].items())} if name in table else {}
         prog_scorer.refresh_highest(state)
         return state
@@ -969,6 +985,7 @@ def test_alts_are_tried_when_nobody_brought_has_logs(ctx, make_run, clock, pulls
     pulls["Alt Three"] = [(inside(ctx, pa), UP_TO(6))]
     pulls["Char 5"] = [(inside(ctx, pa), UP_TO(6))]                     # in the alt's report, under their own name
     ctx.fflogs.unknown = {f"Char {i}" for i in range(1, 9)}             # nobody's own character turns anything up
+    pulls.players = ["Alt Three", "Char 1", "Char 2", "Char 4", "Char 5"]  # enough of the party to be its report
     end(ctx, pa)
     prog_queue.enqueue_party_end(ctx, pa)
     due(ctx, clock)
@@ -1075,3 +1092,220 @@ def test_the_party_end_search_logs_alts_skipped_for_the_budget(ctx, make_run, cl
     with caplog.at_level(logging.INFO, logger="raidbot"):
         due(ctx, clock)
     assert any(f"party {pa} " in s and "alt(s) skipped" in s for s in search_log(caplog)), search_log(caplog)
+
+
+# ---------------------------------------------------------------- how sure: expected players in the log
+
+def _search(ctx, clock, pa):
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    later(ctx, clock, 16)
+    run_async(prog_queue.run_jobs(ctx))
+    return ctx.db.party_fflogs(pa)
+
+
+def _inside(ctx, pa):
+    return ms(parse_iso(ctx.db.party(pa)["start_utc"]) + timedelta(minutes=20))
+
+
+def test_a_report_with_too_few_expected_players_is_not_the_partys(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    pulls.players = ["Char 1", "Char 2", "Char 3", "Someone Else"]          # another group with 3 of ours
+    assert _search(ctx, clock, pa) is None                                  # not this party's: searched again later
+    assert len(ctx.db.queued_prog_jobs_of_party(pa)) == 1
+    for i in range(1, 9):
+        assert progscore.get_scores(ctx.db, char_named(ctx, f"Char {i}")["id"], 1074) is None   # nobody scored on it
+
+
+def test_four_or_five_expected_players_make_an_unsure_result(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 6):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    row = _search(ctx, clock, pa)
+    assert (row["status"], row["confidence"], row["expected_found"]) == ("checked", "unsure", 5)
+
+
+def test_six_expected_players_make_a_sure_result(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 7):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    row = _search(ctx, clock, pa)
+    assert (row["confidence"], row["expected_found"], row["report_code"]) == ("sure", 6, "R")             # the code of the scored pulls (the fake scorer calls it R)
+    found = ctx.db.party_fflogs_members(pa)
+    assert found == {str(i): i <= 6 for i in range(1, 9)}
+
+
+def test_a_member_found_through_an_alt_counts_once(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_char(ctx, uid=1, name="Alt One", fflogs_id=2001)
+    for i in range(1, 6):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    pulls.players = ["Char 1", "Alt One", "Char 2", "Char 3", "Char 4", "Char 5"]
+    found, by_member = prog_queue.expected_found(ctx, pa, {(n.lower(), "exodus") for n in pulls.players})
+    assert found == 5 and by_member["1"] is True
+
+
+def test_a_party_smaller_than_the_minimum_never_gets_a_result(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for did in range(4, 9):                                                 # three players left in the party
+        ctx.db.conn.execute("DELETE FROM party_members WHERE party_id = ? AND discord_id = ?", (pa, str(did)))
+    ctx.db.conn.commit()
+    for i in range(1, 4):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    assert _search(ctx, clock, pa) is None
+
+
+def add_pf(ctx, pid, name, role="melee"):
+    ctx.db.conn.execute("INSERT INTO party_pf (party_id, role, name, added_utc, added_by) VALUES (?, ?, NULL, 'x', '1')",
+                        (pid, role))
+    ctx.db.conn.commit()
+    pf = ctx.db.party_pf(pid)[-1]
+    ctx.db.set_pf_character(pf["id"], name, "Exodus", "77", 1, NOW)
+    return pf["id"]
+
+
+def test_a_pf_character_is_tried_after_members_and_alts(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_pf(ctx, pa, "Pf Pal")
+    for i in range(1, 6):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    pulls["Pf Pal"] = [(_inside(ctx, pa), UP_TO(5))]
+    ctx.fflogs.unknown = {f"Char {i}" for i in range(1, 9)}             # only the PF player uploaded
+    row = _search(ctx, clock, pa)
+    assert ctx.fflogs.asked[-1] == "Pf Pal"
+    assert (row["status"], row["reached_idx"], row["confidence"], row["expected_found"]) == ("checked", 5, "sure", 6)
+    assert ctx.db.party_pf(pa)[0]["in_log"] == 1
+    assert progscore.get_scores(ctx.db, char_named(ctx, "Char 1")["id"], 1074)["confirmed_idx"] == 5
+
+
+def test_a_sure_notice_says_how_many_expected_players_were_found(ctx, make_run, clock, pulls, notices):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 7):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    _search(ctx, clock, pa)
+    run_async(prog_queue.run_jobs(ctx))
+    text = notices.sent[0]["content"]
+    assert "(6 of 8 expected players in the log)" in text and "Is that right?" in text
+
+
+def test_an_unsure_notice_asks_for_the_right_log(ctx, make_run, clock, pulls, notices):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_pf(ctx, pa, "Pf Pal")
+    for i in range(1, 6):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    _search(ctx, clock, pa)
+    run_async(prog_queue.run_jobs(ctx))
+    post = notices.sent[0]
+    assert ("but only 5 of 9 expected players are in the log, so I'm not sure it's this party's. "
+            "Add the right log link if you have one.") in post["content"]
+    assert f"fflink:{pa}" in notice_buttons(post)
+
+
+def test_a_test_partys_result_goes_to_the_tester_and_a_copy_to_organizers(ctx, make_run, clock, pulls, notices):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    tester_chan = Notices()
+    chans = {77: notices, 555: tester_chan}
+
+    async def get_channel(cid):
+        return chans.get(int(cid))
+    ctx.get_channel = get_channel
+    ctx.db.add_fflogs_test(pa, 100, 555, 3, "alt", NOW)
+    for i in range(1, 7):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    _search(ctx, clock, pa)
+    run_async(prog_queue.run_jobs(ctx))
+    mine = tester_chan.sent[0]
+    assert mine["content"].startswith("<@3> 🧪 Your FFLogs test")
+    assert "I'm playing a different character than the one I picked" in mine["content"]
+    assert [u.id for u in mine["allowed_mentions"].users] == [3]
+    assert notices.sent[0]["content"].startswith("🧪 Test by <@3>:")
+    assert notices.sent[0]["allowed_mentions"].users is False
+
+
+def test_the_tester_can_check_their_own_test(ctx, make_run, clock, pulls):
+    from bot import fflogs_views
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ctx.db.add_fflogs_test(pa, 100, 555, 3, None, NOW)
+    tester = type("U", (), {"id": 3, "roles": [], "guild_permissions": None})()
+    stranger = type("U", (), {"id": 4, "roles": [], "guild_permissions": None})()
+    assert fflogs_views.may_check(ctx, tester, pa) and not fflogs_views.may_check(ctx, stranger, pa)
+
+
+
+# ---------------------------------------------------------------- review fixes
+
+def _save_pulls(ctx, name, code, at, reached):
+    """Pulls of another report stored for a character (as a prog map scan or /prog lookup would)."""
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fight(1))
+    char = char_named(ctx, name)
+    state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"]) or make_state(doc, [[0]])
+    state["pulls"] = {k: p for k, p in state["pulls"].items() if not k.startswith(code)}
+    state["pulls"][f"{code}#0"] = {**make_state(doc, [reached])["pulls"]["R#0"], "at": at}
+    prog_scorer.refresh_highest(state)
+    progscore.save_state(ctx.db, char["id"], doc["encounter_id"], state, NOW)
+
+
+def test_pulls_of_a_report_the_search_never_accepted_make_no_result(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    end(ctx, pa)
+    for i in (1, 2):                                                   # two members played with another group
+        _save_pulls(ctx, f"Char {i}", "OTHER", _inside(ctx, pa), UP_TO(9))
+    row = prog_queue.finalize_party(ctx, pa)
+    assert row["status"] == "no_logs" and row["reached_idx"] is None
+
+
+def test_only_the_accepted_report_counts_towards_how_sure(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 5):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    assert _search(ctx, clock, pa)["confidence"] == "unsure"
+    for i in (5, 6):                                                   # pulls of another report, saved later
+        _save_pulls(ctx, f"Char {i}", "OTHER", _inside(ctx, pa), UP_TO(9))
+    row = prog_queue.finalize_party(ctx, pa)
+    assert (row["confidence"], row["expected_found"], row["reached_idx"]) == ("unsure", 4, 5)
+
+
+def test_a_renamed_pf_seat_no_longer_counts_as_in_the_log(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    seat = add_pf(ctx, pa, "Pf Pal")
+    for i in range(1, 6):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    pulls.players = [f"Char {i}" for i in range(1, 6)] + ["Pf Pal"]
+    assert _search(ctx, clock, pa)["expected_found"] == 6
+    ctx.db.set_pf_character(seat, "Other Pal", "Exodus", "78", 1, NOW)
+    assert ctx.db.party_pf(pa)[0]["in_log"] is None
+    assert prog_queue.finalize_party(ctx, pa)["expected_found"] == 5
+
+
+def test_a_pf_seat_naming_a_members_character_is_not_counted_twice(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_pf(ctx, pa, "Char 2")
+    found, _ = prog_queue.expected_found(ctx, pa, {("char 1", "exodus"), ("char 2", "exodus")})
+    assert found == 2
+
+
+def test_each_report_is_read_once_per_search(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    pulls.players = ["Char 1", "Char 2"]                               # every candidate turns up the same report
+    _search(ctx, clock, pa)
+    assert pulls.reads == ["R"]
+
+
+def test_report_players_match_worlds_like_the_scorer(ctx, make_run, clock, monkeypatch):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    start = parse_iso(ctx.db.party(pa)["start_utc"])
+
+    class Meta:
+        async def query(self, q, v):
+            return {"reportData": {"report": {
+                "startTime": ms(start), "fights": [{"encounterID": 1074, "startTime": 60000, "friendlyPlayers": [1, 2]}],
+                "masterData": {"actors": [{"id": 1, "name": "Char 1", "type": "Player", "server": None},
+                                          {"id": 2, "name": "Char 2", "type": "Player", "server": "Exodus "}]}}}}
+    ctx.fflogs = Meta()
+    players = run_async(prog_queue.report_players(ctx, "X", {1074}, start, start + timedelta(hours=2)))
+    found, by = prog_queue.expected_found(ctx, pa, players)
+    assert found == 2 and by["1"] and by["2"]
