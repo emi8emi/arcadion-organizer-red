@@ -487,10 +487,11 @@ class PfModal(discord.ui.Modal):
         self.seat = discord.ui.Select(min_values=1, max_values=1, options=[
             discord.SelectOption(label=_seat_text(s)[:100], value=str(s["id"]), default=len(seats) == 1)
             for s in seats[:25]])
-        self.who = discord.ui.TextInput(placeholder="Pf Pal@Exodus", max_length=60)
+        self.who = discord.ui.TextInput(placeholder="Lord Farquaad@Duloc", max_length=60, required=False)
         self.add_item(discord.ui.Label(text="Seat", component=self.seat))
         self.add_item(discord.ui.Label(text="Their character", component=self.who,
-                                       description="As Name Surname@World. I check it on the Lodestone."))
+                                       description="As Name Surname@World. I check it on the Lodestone. "
+                                                   "Leave it empty to clear the seat."))
 
     async def on_submit(self, interaction):
         await set_pf_character(self.ctx, interaction, self.party_id, int(self.seat.values[0]), self.who.value)
@@ -511,8 +512,9 @@ async def open_pf_modal(ctx, interaction, party_id):
 
 
 async def set_pf_character(ctx, interaction, party_id, pf_id, text):
-    """Check `Name Surname@World` on the Lodestone and store it on the party's Party Finder seat `pf_id`."""
-    from .characters import parse_character
+    """Check `Name Surname@World` on the Lodestone and store it on the party's Party Finder seat `pf_id`; an empty
+    text clears the seat's character."""
+    from .characters import parse_character, party_clash
     from .lodestone import CharacterNotFound, LodestoneError
     if ctx.db.party(party_id) is None:
         return await _reply(interaction, "That party is not active.")
@@ -521,9 +523,15 @@ async def set_pf_character(ctx, interaction, party_id, pf_id, text):
     seat = next((s for s in ctx.db.party_pf(party_id) if s["id"] == pf_id), None)
     if seat is None:
         return await _reply(interaction, NO_PF)
+    role = seat["role"].replace("_", " ")
+    if not (text or "").strip():
+        ctx.db.set_pf_character(pf_id, None, None, None, interaction.user.id, ctx.now())
+        await _reply(interaction, f"🧾 Cleared the PF {role}.")
+        await refresh_party_message(ctx, party_id)
+        return await say_in_thread(ctx, party_id, f"🧾 <@{interaction.user.id}> cleared the PF {role}.")
     name, at, world = (text or "").partition("@")
     if not at:
-        return await _reply(interaction, "Type it as Name Surname@World, like Pf Pal@Exodus.")
+        return await _reply(interaction, "Type it as Name Surname@World, like Lord Farquaad@Duloc.")
     try:
         name, world = parse_character(name, world)
     except ValueError as e:
@@ -538,9 +546,14 @@ async def set_pf_character(ctx, interaction, party_id, pf_id, text):
                                          "and the world.")
     except LodestoneError:
         return await _reply(interaction, "I couldn't reach the Lodestone right now. Try again in a bit.")
+    others = [(f" (PF {s['role'].replace('_', ' ')})", s["char_name"], s["char_world"], s["lodestone_id"])
+              for s in ctx.db.party_pf(party_id) if s["id"] != pf_id and s["char_name"]]
+    clash = party_clash(ctx.db, [m["discord_id"] for m in ctx.db.party_members(party_id)], others,
+                        profile.name, profile.world, profile.lodestone_id)
+    if clash:
+        return await _reply(interaction, clash)
     ctx.db.set_pf_character(pf_id, profile.name, profile.world, profile.lodestone_id, interaction.user.id, ctx.now())
     who = f"{profile.name}@{profile.world}"
-    await _reply(interaction, f"🧾 Saved: the PF {seat['role'].replace('_', ' ')} is {who}.")
+    await _reply(interaction, f"🧾 Saved: the PF {role} is {who}.")
     await refresh_party_message(ctx, party_id)
-    await say_in_thread(ctx, party_id, f"🧾 <@{interaction.user.id}> set the PF {seat['role'].replace('_', ' ')} "
-                                       f"to {who}.")
+    await say_in_thread(ctx, party_id, f"🧾 <@{interaction.user.id}> set the PF {role} to {who}.")

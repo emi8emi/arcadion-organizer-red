@@ -121,6 +121,10 @@ class TestSetupView(discord.ui.View):
         pf = discord.ui.Button(label="➕ PF player", style=discord.ButtonStyle.secondary, row=4)
         pf.callback = self.add_pf
         self.add_item(pf)
+        if self.pf:
+            drop = discord.ui.Button(label="➖ PF player", style=discord.ButtonStyle.secondary, row=4)
+            drop.callback = self.drop_pf
+            self.add_item(drop)
         go = discord.ui.Button(label="▶ Starting now", style=discord.ButtonStyle.success, row=4,
                                disabled=self.fight_id is None)
         go.callback = self.go
@@ -158,6 +162,9 @@ class TestSetupView(discord.ui.View):
     async def add_pf(self, interaction):
         await interaction.response.send_modal(PfPlayerModal(self))
 
+    async def drop_pf(self, interaction):
+        await interaction.response.send_modal(RemovePfModal(self))
+
     async def cancel(self, interaction):
         self.stop()
         await interaction.response.edit_message(content="Cancelled. Nothing was started.", view=None)
@@ -176,7 +183,7 @@ class PfPlayerModal(discord.ui.Modal):
     def __init__(self, setup):
         super().__init__(title="PF player")
         self.setup = setup
-        self.who = discord.ui.TextInput(placeholder="Pf Pal@Exodus", max_length=60)
+        self.who = discord.ui.TextInput(placeholder="Lord Farquaad@Duloc", max_length=60)
         self.add_item(discord.ui.Label(text="Their character", component=self.who,
                                        description="As Name Surname@World. I check it on the Lodestone."))
 
@@ -187,12 +194,38 @@ class PfPlayerModal(discord.ui.Modal):
         await v.redraw(interaction)
 
 
+class RemovePfModal(discord.ui.Modal):
+    def __init__(self, setup):
+        super().__init__(title="Remove PF players")
+        self.setup = setup
+        self.pick = discord.ui.Select(min_values=1, max_values=len(setup.pf), options=[
+            discord.SelectOption(label=f"{name}@{world}"[:100], value=str(i))
+            for i, (name, world, _) in enumerate(setup.pf)])
+        self.add_item(discord.ui.Label(text="Who isn't playing", component=self.pick))
+
+    async def on_submit(self, interaction):
+        v = self.setup
+        v.notice = remove_pf_players(v, self.pick.values)
+        await v.redraw(interaction)
+
+
+def remove_pf_players(view, picked):
+    """Take the PF players at the picked positions out of the test party. Returns the line to show."""
+    gone = [view.pf[int(i)] for i in sorted(set(picked), key=int) if int(i) < len(view.pf)]
+    view.pf = [p for p in view.pf if p not in gone]
+    return "Removed " + ", ".join(f"{name}@{world}" for name, world, _ in gone) + "."
+
+
+def _clash(ctx, view, name, world, lodestone_id, pf):
+    return ch.party_clash(ctx.db, list(view.members), [("", *p) for p in pf], name, world, lodestone_id)
+
+
 async def add_pf_player(ctx, view, text):
     """Check `Name Surname@World` on the Lodestone and add it to the test party. Returns the line to show."""
     from .lodestone import CharacterNotFound, LodestoneError
     name, at, world = (text or "").partition("@")
     if not at:
-        return "Type it as Name Surname@World, like Pf Pal@Exodus."
+        return "Type it as Name Surname@World, like Lord Farquaad@Duloc."
     try:
         name, world = ch.parse_character(name, world)
     except ValueError as e:
@@ -205,6 +238,9 @@ async def add_pf_player(ctx, view, text):
         return f"I couldn't find {name} on {world} on the Lodestone. Check the spelling and the world."
     except LodestoneError:
         return "I couldn't reach the Lodestone right now. Try again in a bit."
+    clash = _clash(ctx, view, profile.name, profile.world, profile.lodestone_id, view.pf)
+    if clash:
+        return clash
     if len(view.members) + len(view.pf) >= 8:
         return "The party is full (8)."
     view.pf.append((profile.name, profile.world, profile.lodestone_id))
@@ -222,6 +258,10 @@ def begin(ctx, view, now):
         raise ValueError("Pick the fight first.")
     if not any(view.members.values()):
         raise ValueError(NOBODY)
+    for name, world, lodestone_id in view.pf:                  # a member picked after their PF entry was typed
+        clash = _clash(ctx, view, name, world, lodestone_id, [])
+        if clash:
+            raise ValueError(f"{clash} Remove the PF player (➖ PF player).")
     run_id = ctx.db.create_test_run(view.guild_id, view.fight_id, now)
     slot_id = ctx.db.add_test_slot(run_id, now, TEST_MINUTES)
     pid = ctx.db.create_manual_party(slot_id, view.user_id, now, None)

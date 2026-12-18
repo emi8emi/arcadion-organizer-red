@@ -157,11 +157,13 @@ the database for pair-compatibility work later, but nobody is asked for them and
     the buttons survive restarts. Results stored before migration 0023 are not posted.
   * **🧾 PF player** (party message, shown while the party has PF seats; party members and organizers): pick the seat,
     type `Name Surname@World`; checked on the Lodestone and stored on the seat (`party_pf.char_name`, `char_world`,
-    `lodestone_id`, who and when), with a line in the thread. Adding the seat stays an organizer's edit (players ask
+    `lodestone_id`, who and when), with a line in the thread. An empty name clears the seat's character. A character
+    that is any linked character of a party member, or already on another PF seat, is refused. Adding the seat stays an organizer's edit (players ask
     with 🚩 Request help).
   * **`/fflogs test`** (anyone): a private setup to test the check on any group, Party Finder included. Pick the
     fight, who else is playing (Discord members; who brings which character, mains by default), PF players as
-    `Name Surname@World` (Lodestone-checked) and optionally what you're testing, then **▶ Starting now** and
+    `Name Surname@World` (Lodestone-checked; ➖ PF player removes them; a member's character or a PF player already
+    added is refused, and a member picked after their own PF entry stops ▶ Starting now) and optionally what you're testing, then **▶ Starting now** and
     **🏁 We're done** (a test ends by itself after 4 hours). The party is a real one in the server's hidden test event
     for the fight (`runs.is_test`; left out of event lists, `/myschedule`, auto-end, rating prompts, trust and the
     dashboard; no play time), so the same search, confidence check and notice run. The result is posted in the

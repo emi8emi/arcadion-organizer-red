@@ -136,3 +136,19 @@ async def refresh(db, fflogs, char, now):
         return char, False
     changed = (ident.name, ident.world) != (char["name"], char["world"])
     return db.sync_character(char["id"], ident.name, ident.world, ident.fflogs_id, now), changed
+
+
+def party_clash(db, member_ids, pf, name, world, lodestone_id):
+    """Why `name@world` (Lodestone id) can't be a Party Finder player of a party, or None. It can't be any linked
+    character of a member (`member_ids`), nor a PF player already there: `pf` is [(where, name, world, lodestone
+    id)], `where` the text after "already in this party" ("" or " (PF ranged)")."""
+    same = lambda n, w, lid: ((lid and lodestone_id and str(lid) == str(lodestone_id))          # noqa: E731
+                              or ((n or "").lower(), (w or "").lower()) == (name.lower(), world.lower()))
+    who = f"{name}@{world}"
+    for did in member_ids:
+        if any(same(c["name"], c["world"], c["lodestone_id"]) for c in db.characters_of(did)):
+            return f"{who} is <@{did}>'s character, and they're already in this party."
+    for where, n, w, lid in pf:
+        if same(n, w, lid):
+            return f"{who} is already in this party{where}."
+    return None
