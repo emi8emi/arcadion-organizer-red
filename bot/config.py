@@ -71,6 +71,8 @@ DEFAULTS = {
     "prog_jobs_enabled": True,          # look characters up on FFLogs by themselves (needs the FFLogs client id and secret)
     "prog_register_per_minute": 1,      # characters looked up per minute, so a burst of registrations is spread out
     "prog_party_delay_minutes": 15,     # a party's members are looked up this long after it ended (logs get uploaded late)
+    "prog_party_min_members": 4,       # a report is a party's only with this many of its expected players (members, PF characters)
+    "prog_party_sure_members": 6,      # ...and the result is "sure" from this many; fewer is "unsure" (asks for the log link)
     "prog_party_retry_minutes": [120, 720],   # no logs for the slot yet: try again after these delays, then give up
     "prog_window_margin_minutes": 30,   # pulls this close to the slot's start / end still count as the party's
     "prog_cache_days": 30,              # a character nobody has linked any more keeps its FFLogs progress this long

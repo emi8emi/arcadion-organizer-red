@@ -2190,6 +2190,12 @@ class DB:
                               "char_utc = ? WHERE id = ?", (name, world, lodestone_id and str(lodestone_id), str(by),
                                                             iso(now), pf_id))
 
+    def set_pf_in_log(self, party_id, found):
+        """{party_pf id: whether its character was in the party's log}."""
+        with self.conn:
+            self.conn.executemany("UPDATE party_pf SET in_log = ? WHERE id = ? AND party_id = ?",
+                                  [(int(bool(v)), pf_id, party_id) for pf_id, v in found.items()])
+
     # ------------------------------------------------------------ FFLogs tests (/fflogs test)
 
     TEST_RUN_NAME = "🧪 FFLogs tests"

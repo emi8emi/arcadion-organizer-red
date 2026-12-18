@@ -10,6 +10,7 @@ ALTER TABLE party_pf ADD COLUMN char_world TEXT;
 ALTER TABLE party_pf ADD COLUMN lodestone_id TEXT;
 ALTER TABLE party_pf ADD COLUMN char_by TEXT;
 ALTER TABLE party_pf ADD COLUMN char_utc TEXT;
+ALTER TABLE party_pf ADD COLUMN in_log INTEGER;          -- set by the FFLogs check: was this character in the party's log
 
 -- How many of the party's expected players the log had, how sure that makes the result, and which report it is.
 ALTER TABLE party_fflogs ADD COLUMN confidence TEXT CHECK (confidence IN ('sure', 'unsure'));

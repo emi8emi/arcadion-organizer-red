@@ -42,10 +42,20 @@ class Logs:
         return None
 
 
+class Table(dict):
+    players = None
+
+
 @pytest.fixture
 def pulls(monkeypatch):
-    """PULLS[name] = [(epoch ms, reached idx list)]: what the scorer 'finds' for each character."""
-    table = Logs.table = {}
+    """PULLS[name] = [(epoch ms, reached idx list)]: what the scorer 'finds' for each character. `pulls.players`
+    (names) are the players in every report; by default every character of the table, world Exodus."""
+    table = Logs.table = Table()
+
+    async def players(ctx, code, encounters, start, end):
+        names = table.players if table.players is not None else list(table)
+        return {(n.lower(), "exodus") for n in names}
+    monkeypatch.setattr(prog_queue, "report_players", players)
 
     async def fake(async_query, doc, state, name, encounter, **kw):
         fresh = make_state(doc, [r for _, r in table.get(name, [])] or [[0]])
@@ -969,6 +979,7 @@ def test_alts_are_tried_when_nobody_brought_has_logs(ctx, make_run, clock, pulls
     pulls["Alt Three"] = [(inside(ctx, pa), UP_TO(6))]
     pulls["Char 5"] = [(inside(ctx, pa), UP_TO(6))]                     # in the alt's report, under their own name
     ctx.fflogs.unknown = {f"Char {i}" for i in range(1, 9)}             # nobody's own character turns anything up
+    pulls.players = ["Alt Three", "Char 1", "Char 2", "Char 4", "Char 5"]  # enough of the party to be its report
     end(ctx, pa)
     prog_queue.enqueue_party_end(ctx, pa)
     due(ctx, clock)
@@ -1075,3 +1086,66 @@ def test_the_party_end_search_logs_alts_skipped_for_the_budget(ctx, make_run, cl
     with caplog.at_level(logging.INFO, logger="raidbot"):
         due(ctx, clock)
     assert any(f"party {pa} " in s and "alt(s) skipped" in s for s in search_log(caplog)), search_log(caplog)
+
+
+# ---------------------------------------------------------------- how sure: expected players in the log
+
+def _search(ctx, clock, pa):
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    later(ctx, clock, 16)
+    run_async(prog_queue.run_jobs(ctx))
+    return ctx.db.party_fflogs(pa)
+
+
+def _inside(ctx, pa):
+    return ms(parse_iso(ctx.db.party(pa)["start_utc"]) + timedelta(minutes=20))
+
+
+def test_a_report_with_too_few_expected_players_is_not_the_partys(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    pulls.players = ["Char 1", "Char 2", "Char 3", "Someone Else"]          # another group with 3 of ours
+    assert _search(ctx, clock, pa) is None                                  # not this party's: searched again later
+    assert len(ctx.db.queued_prog_jobs_of_party(pa)) == 1
+    for i in range(1, 9):
+        assert progscore.get_scores(ctx.db, char_named(ctx, f"Char {i}")["id"], 1074) is None   # nobody scored on it
+
+
+def test_four_or_five_expected_players_make_an_unsure_result(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 6):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    row = _search(ctx, clock, pa)
+    assert (row["status"], row["confidence"], row["expected_found"]) == ("checked", "unsure", 5)
+
+
+def test_six_expected_players_make_a_sure_result(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 7):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    row = _search(ctx, clock, pa)
+    assert (row["confidence"], row["expected_found"], row["report_code"]) == ("sure", 6, "R")             # the code of the scored pulls (the fake scorer calls it R)
+    found = ctx.db.party_fflogs_members(pa)
+    assert found == {str(i): i <= 6 for i in range(1, 9)}
+
+
+def test_a_member_found_through_an_alt_counts_once(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_char(ctx, uid=1, name="Alt One", fflogs_id=2001)
+    for i in range(1, 6):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    pulls.players = ["Char 1", "Alt One", "Char 2", "Char 3", "Char 4", "Char 5"]
+    found, by_member = prog_queue.expected_found(ctx, pa, {(n.lower(), "exodus") for n in pulls.players})
+    assert found == 5 and by_member["1"] is True
+
+
+def test_a_party_smaller_than_the_minimum_never_gets_a_result(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for did in range(4, 9):                                                 # three players left in the party
+        ctx.db.conn.execute("DELETE FROM party_members WHERE party_id = ? AND discord_id = ?", (pa, str(did)))
+    ctx.db.conn.commit()
+    for i in range(1, 4):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    assert _search(ctx, clock, pa) is None
