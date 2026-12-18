@@ -47,12 +47,13 @@ def test_a_pf_seat_holds_a_character(ctx, make_run):
 
 
 def test_one_test_run_per_server(ctx):
-    assert ctx.db.test_run(100) is None
+    assert ctx.db.test_run(100, 1) is None
     rid = ctx.db.create_test_run(100, 1, NOW)
     assert ctx.db.create_test_run(100, 1, NOW) == rid
-    run = ctx.db.test_run(100)
+    run = ctx.db.test_run(100, 1)
     assert run["id"] == rid and run["is_test"] == 1 and run["status"] == "closed"
     assert ctx.db.create_test_run(200, 1, NOW) != rid
+    assert run["name"].startswith("🧪 FFLogs tests (")
 
 
 def test_a_test_slot_and_its_test_row(ctx):
