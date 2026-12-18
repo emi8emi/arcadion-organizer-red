@@ -232,6 +232,12 @@ def _alts(ctx, party_id):
                                         / (stats.get(c["lodestone_id"], (0, 0))[0] + 2), c["id"]))
 
 
+def _pf_candidates(ctx, party_id):
+    """The party's Party Finder seats that name a character, shaped like a character row (id None: not the bot's)."""
+    return [{"id": None, "name": s["char_name"], "world": s["char_world"], "fflogs_id": None,
+             "lodestone_id": s["lodestone_id"]} for s in ctx.db.party_pf(party_id) if s["char_name"]]
+
+
 async def _alts_allowed(ctx, party_id):
     """Alts cost extra lookups: try them only while this hour's party budget still covers every party waiting to be
     searched (prog_party_search_points each, a rough figure) on top of this one."""
@@ -479,6 +485,12 @@ async def _search_party(ctx, job):
         elif alts:
             log.info("party-end search of %s: %d alt(s) skipped, the hourly FFLogs budget is needed for other "
                      "waiting parties", label, len(alts))
+    if not codes:
+        for pf in _pf_candidates(ctx, party["id"]):    # last: a Party Finder player whose log has the party
+            codes, players = await _try(ctx, pf, doc, fight_id, start, end, party["id"])
+            if codes:
+                found_by = pf
+                break
     if codes:
         ctx.db.set_pf_in_log(party["id"], {s["id"]: _key(s["char_name"], s["char_world"]) in players
                                            for s in ctx.db.party_pf(party["id"]) if s["char_name"]})

@@ -1149,3 +1149,26 @@ def test_a_party_smaller_than_the_minimum_never_gets_a_result(ctx, make_run, clo
     for i in range(1, 4):
         pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
     assert _search(ctx, clock, pa) is None
+
+
+def add_pf(ctx, pid, name, role="melee"):
+    ctx.db.conn.execute("INSERT INTO party_pf (party_id, role, name, added_utc, added_by) VALUES (?, ?, NULL, 'x', '1')",
+                        (pid, role))
+    ctx.db.conn.commit()
+    pf = ctx.db.party_pf(pid)[-1]
+    ctx.db.set_pf_character(pf["id"], name, "Exodus", "77", 1, NOW)
+    return pf["id"]
+
+
+def test_a_pf_character_is_tried_after_members_and_alts(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_pf(ctx, pa, "Pf Pal")
+    for i in range(1, 6):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    pulls["Pf Pal"] = [(_inside(ctx, pa), UP_TO(5))]
+    ctx.fflogs.unknown = {f"Char {i}" for i in range(1, 9)}             # only the PF player uploaded
+    row = _search(ctx, clock, pa)
+    assert ctx.fflogs.asked[-1] == "Pf Pal"
+    assert (row["status"], row["reached_idx"], row["confidence"], row["expected_found"]) == ("checked", 5, "sure", 6)
+    assert ctx.db.party_pf(pa)[0]["in_log"] == 1
+    assert progscore.get_scores(ctx.db, char_named(ctx, "Char 1")["id"], 1074)["confirmed_idx"] == 5
