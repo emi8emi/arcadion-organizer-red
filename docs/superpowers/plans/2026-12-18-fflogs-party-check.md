@@ -66,7 +66,7 @@
 **Files:** Modify `bot/prog_queue.py`; Test `tests/test_prog_queue.py`
 
 - [ ] Step 1: test `test_a_pf_character_is_tried_after_members_and_alts` — no member has reports, the PF seat's character does → its report is found (`Logs.asked` ends with the PF name) and members are scored against it. Run → FAIL.
-- [ ] Step 2: `_pf_candidates(ctx, party_id)` → dicts shaped like character rows (`id=None, name, world, fflogs_id=None, lodestone_id`) for seats with a character. `_try` skips `ch.refresh`, `_score` and `count_fflogs_find` when `char["id"] is None` (only `window_codes` runs). `_queue_search` also queues when only PF candidates exist (lead job uses the first member's character if any; with no member character the party is finalized as today; PF-only search needs a lead: use `character_id` NULL is not allowed, so a party with no member characters stays "no logs").
+- [ ] Step 2: `_pf_candidates(ctx, party_id)` → dicts shaped like character rows (`id=None, name, world, fflogs_id=None, lodestone_id`) for seats with a character. `_try` skips `ch.refresh`, `_score` and `count_fflogs_find` when `char["id"] is None` (only `window_codes` runs). A search job needs a member character as its lead (`prog_jobs.character_id`), so a party with no member characters still ends "no logs" straight away; PF candidates are tried inside the search loop only.
 - [ ] Step 3: PASS, commit.
 
 ### Task 4: Notices
