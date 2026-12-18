@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 34
+REQUIRED_SCHEMA_VERSION = 35
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -1361,15 +1361,33 @@ class DB:
         return {r["status"]: r["n"] for r in self.conn.execute(
             "SELECT status, COUNT(*) AS n FROM prog_jobs GROUP BY status").fetchall()}
 
-    def set_party_fflogs(self, party_id, status, reached_idx, checked, total, now):
+    def set_party_fflogs(self, party_id, status, reached_idx, checked, total, now, confidence=None,
+                         expected_found=None, report_code=None):
+        """A party's FFLogs result. `confidence` ('sure' / 'unsure'), `expected_found` (how many of the party's
+        expected players the report had) and `report_code` describe the report the result rests on."""
         with self.conn:
             self.conn.execute(
-                "INSERT INTO party_fflogs (party_id, status, reached_idx, members_checked, members_total, checked_utc) "
-                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (party_id) DO UPDATE SET status = EXCLUDED.status, "
+                "INSERT INTO party_fflogs (party_id, status, reached_idx, members_checked, members_total, checked_utc, "
+                "confidence, expected_found, report_code) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (party_id) DO UPDATE SET status = EXCLUDED.status, "
                 "reached_idx = EXCLUDED.reached_idx, members_checked = EXCLUDED.members_checked, "
                 "members_total = EXCLUDED.members_total, checked_utc = EXCLUDED.checked_utc, "
+                "confidence = EXCLUDED.confidence, expected_found = EXCLUDED.expected_found, "
+                "report_code = EXCLUDED.report_code, "
                 "notified_utc = NULL, verdict = NULL, verdict_by = NULL, verdict_utc = NULL",   # a new result: post and check again
-                (party_id, status, reached_idx, checked, total, iso(now)))
+                (party_id, status, reached_idx, checked, total, iso(now), confidence, expected_found, report_code))
+
+    def set_party_fflogs_members(self, party_id, found):
+        """{discord_id: whether any of their characters was in the party's log}; replaces what was stored."""
+        with self.conn:
+            self.conn.execute("DELETE FROM party_fflogs_members WHERE party_id = ?", (party_id,))
+            self.conn.executemany(
+                "INSERT INTO party_fflogs_members (party_id, discord_id, in_log) VALUES (?, ?, ?)",
+                [(party_id, str(d), int(bool(v))) for d, v in found.items()])
+
+    def party_fflogs_members(self, party_id):
+        return {r["discord_id"]: bool(r["in_log"]) for r in self.conn.execute(
+            "SELECT discord_id, in_log FROM party_fflogs_members WHERE party_id = ?", (party_id,)).fetchall()}
 
     def party_fflogs(self, party_id):
         return self.conn.execute("SELECT * FROM party_fflogs WHERE party_id = ?", (party_id,)).fetchone()
@@ -2164,6 +2182,71 @@ class DB:
     def party_pf(self, party_id):
         """Seats of this party filled from Party Finder: rows with id, role, name."""
         return self.conn.execute("SELECT * FROM party_pf WHERE party_id = ? ORDER BY id", (party_id,)).fetchall()
+
+    def set_pf_character(self, pf_id, name, world, lodestone_id, by, now):
+        """The character who sat in a Party Finder seat (checked on the Lodestone by the caller)."""
+        with self.conn:
+            self.conn.execute("UPDATE party_pf SET char_name = ?, char_world = ?, lodestone_id = ?, char_by = ?, "
+                              "char_utc = ? WHERE id = ?", (name, world, lodestone_id and str(lodestone_id), str(by),
+                                                            iso(now), pf_id))
+
+    # ------------------------------------------------------------ FFLogs tests (/fflogs test)
+
+    TEST_RUN_NAME = "🧪 FFLogs tests"
+
+    def test_run(self, guild_id):
+        return self.conn.execute("SELECT * FROM runs WHERE guild_id = ? AND is_test = 1", (str(guild_id),)).fetchone()
+
+    def create_test_run(self, guild_id, fight_id, now):
+        """The server's hidden test event (made once); returns its id."""
+        run = self.test_run(guild_id)
+        if run:
+            return run["id"]
+        day = now.date().isoformat()
+        with self.conn:
+            return self.conn.execute(
+                """INSERT INTO runs (guild_id, name, fight_id, start_date, end_date, signup_deadline_utc, status,
+                                     created_by, created_utc, is_test)
+                   VALUES (?, ?, ?, ?, ?, ?, 'closed', 'bot', ?, 1) RETURNING id""",
+                (str(guild_id), self.TEST_RUN_NAME, fight_id, day, day, iso(now), iso(now))).fetchone()["id"]
+
+    def add_test_slot(self, run_id, start, minutes):
+        """A slot of the test event starting at `start`. Its key is the New York minute; a taken one moves on a
+        minute (two testers starting together), the real start stays."""
+        from zoneinfo import ZoneInfo
+        local = start.astimezone(ZoneInfo("America/New_York")).replace(second=0, microsecond=0)
+        with self.conn:
+            while True:
+                key = local.strftime("%Y-%m-%dT%H:%M")
+                row = self.conn.execute(
+                    "INSERT INTO slots (run_id, slot_key, start_utc, minutes) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT DO NOTHING RETURNING id", (run_id, key, iso(start), minutes)).fetchone()
+                if row:
+                    return row["id"]
+                local += timedelta(minutes=1)
+
+    def add_fflogs_test(self, party_id, guild_id, channel_id, tester_id, scenario, now):
+        with self.conn:
+            self.conn.execute("INSERT INTO fflogs_tests (party_id, guild_id, channel_id, tester_id, scenario, created_utc) "
+                              "VALUES (?, ?, ?, ?, ?, ?)", (party_id, str(guild_id), str(channel_id), str(tester_id),
+                                                            scenario, iso(now)))
+
+    def fflogs_test(self, party_id):
+        return self.conn.execute("SELECT * FROM fflogs_tests WHERE party_id = ?", (party_id,)).fetchone()
+
+    def open_fflogs_test(self, tester_id):
+        return self.conn.execute("SELECT * FROM fflogs_tests WHERE tester_id = ? AND ended_utc IS NULL",
+                                 (str(tester_id),)).fetchone()
+
+    def end_fflogs_test(self, party_id, now):
+        with self.conn:
+            return self.conn.execute("UPDATE fflogs_tests SET ended_utc = ? WHERE party_id = ? AND ended_utc IS NULL",
+                                     (iso(now), party_id)).rowcount == 1
+
+    def fflogs_tests_to_end(self, before):
+        """Tests still running that started before `before`."""
+        return self.conn.execute("SELECT * FROM fflogs_tests WHERE ended_utc IS NULL AND created_utc < ? "
+                                 "ORDER BY party_id", (iso(before),)).fetchall()
 
     def create_manual_party(self, slot_id, actor_id, now, target_idx):
         """An empty approved party in a slot, built by hand. Takes the next free party number of the slot (drafts
