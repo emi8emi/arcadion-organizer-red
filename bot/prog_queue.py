@@ -15,6 +15,7 @@ from datetime import timedelta
 from . import characters as ch
 from . import cleanup_passes, prog_map, progpoints, progscore
 from .db import parse_iso
+from .prog_scorer import _flat
 from .fflogs_api import FFLogsError
 from .votes import party_end
 
@@ -398,25 +399,39 @@ async def report_players(ctx, code, encounters, start, end):
     ids = {i for f in meta.get("fights") or [] if f.get("encounterID") in encounters
            and lo <= (meta.get("startTime") or 0) + (f.get("startTime") or 0) <= hi
            for i in f.get("friendlyPlayers") or []}
-    return {(a["name"].lower(), (a.get("server") or "").lower()) for a in (meta.get("masterData") or {}).get("actors") or []
+    return {(a["name"].lower(), _flat(a.get("server"))) for a in (meta.get("masterData") or {}).get("actors") or []
             if a.get("type") == "Player" and a["id"] in ids}
 
 
 def _key(name, world):
-    return ((name or "").lower(), (world or "").lower())
+    return ((name or "").lower(), _flat(world))
+
+
+def _has(players, name, world):
+    """Whether this character is among `players`; a player FFLogs gives no world for matches by name (as the scorer
+    does)."""
+    n, w = _key(name, world)
+    return (n, w) in players or (n, "") in players
+
+
+def _pf_seats(ctx, party_id):
+    """The party's PF seats that name a character who isn't one of the members' own characters (counted once)."""
+    own = {_key(c["name"], c["world"]) for m in ctx.db.party_members(party_id)
+           for c in ch.list_characters(ctx.db, m["discord_id"])}
+    return [s for s in ctx.db.party_pf(party_id) if s["char_name"] and _key(s["char_name"], s["char_world"]) not in own]
 
 
 def expected_found(ctx, party_id, players):
     """How many of the party's expected players are among `players`: a member counts once when any of their linked
     characters is there, a Party Finder seat when its character is. Returns (count, {discord_id: found})."""
-    by_member = {m["discord_id"]: any(_key(c["name"], c["world"]) in players
+    by_member = {m["discord_id"]: any(_has(players, c["name"], c["world"])
                                       for c in ch.list_characters(ctx.db, m["discord_id"]))
                  for m in ctx.db.party_members(party_id)}
-    pf = sum(1 for s in ctx.db.party_pf(party_id) if s["char_name"] and _key(s["char_name"], s["char_world"]) in players)
+    pf = sum(1 for s in _pf_seats(ctx, party_id) if _has(players, s["char_name"], s["char_world"]))
     return sum(by_member.values()) + pf, by_member
 
 
-async def _try(ctx, char, doc, fight_id, start, end, party_id):
+async def _try(ctx, char, doc, fight_id, start, end, party_id, read):
     """List one character's reports in the window, keep the ones with enough of the party's expected players
     (prog_party_min_members) and score the character on them. Returns (codes of the kept reports the character
     has pulls in, the players of the kept reports), or ([], set()) (FFLogs doesn't know the character, or nothing
@@ -430,8 +445,11 @@ async def _try(ctx, char, doc, fight_id, start, end, party_id):
         codes = []
     need = ctx.cfg.get("prog_party_min_members", 4)
     kept, players = [], set()
+    encounters = _encounters(ctx, fight_id, doc)
     for code in codes:
-        here = await report_players(ctx, code, _encounters(ctx, fight_id, doc), start, end)
+        if code not in read:                           # one read per report per search: candidates share reports
+            read[code] = await report_players(ctx, code, encounters, start, end)
+        here = read[code]
         found, _ = expected_found(ctx, party_id, here)
         if found >= need:
             kept.append(code)
@@ -467,9 +485,9 @@ async def _search_party(ctx, job):
     start, end = parse_iso(job["window_start_utc"]), parse_iso(job["window_end_utc"])
     fight_id = job["fight_id"]
     brought = _candidates(ctx, party["id"])
-    codes, found_by, players = [], None, set()
+    codes, found_by, players, read = [], None, set(), {}
     for char in brought:
-        codes, players = await _try(ctx, char, doc, fight_id, start, end, party["id"])
+        codes, players = await _try(ctx, char, doc, fight_id, start, end, party["id"], read)
         if codes:
             found_by = char
             break
@@ -478,7 +496,7 @@ async def _search_party(ctx, job):
         alts = _alts(ctx, party["id"])
         if alts and await _alts_allowed(ctx, party["id"]):
             for char in alts:
-                codes, players = await _try(ctx, char, doc, fight_id, start, end, party["id"])
+                codes, players = await _try(ctx, char, doc, fight_id, start, end, party["id"], read)
                 if codes:
                     found_by = char
                     break
@@ -487,13 +505,14 @@ async def _search_party(ctx, job):
                      "waiting parties", label, len(alts))
     if not codes:
         for pf in _pf_candidates(ctx, party["id"]):    # last: a Party Finder player whose log has the party
-            codes, players = await _try(ctx, pf, doc, fight_id, start, end, party["id"])
+            codes, players = await _try(ctx, pf, doc, fight_id, start, end, party["id"], read)
             if codes:
                 found_by = pf
                 break
     if codes:
-        ctx.db.set_pf_in_log(party["id"], {s["id"]: _key(s["char_name"], s["char_world"]) in players
-                                           for s in ctx.db.party_pf(party["id"]) if s["char_name"]})
+        ctx.db.add_party_fflogs_reports(party["id"], codes)
+        ctx.db.set_pf_in_log(party["id"], {s["id"]: _has(players, s["char_name"], s["char_world"])
+                                           for s in _pf_seats(ctx, party["id"])})
     others = [c for c in ctx.db.party_member_characters(party["id"]).values() if c is not None]
     if codes:                                          # the report has everyone in it: no listing needed for them
         log.info("party-end search of %s: found report %s through %s (window %s to %s UTC)", label, ", ".join(codes),
@@ -536,19 +555,21 @@ def finalize_party(ctx, party_id):
     if waiting:
         return None
     members = ctx.db.party_member_characters(party_id)
+    accepted = ctx.db.party_fflogs_reports(party_id)   # only the party's own reports make its result
     best = []                                          # each member's highest checkpoint inside the window
     in_log = set()                                     # members with pulls inside the window
     for did in members:
         reached = []
         for char in ch.list_characters(ctx.db, did):
             state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"])
-            reached += [i for p in _window_pulls(state, start, end).values() for i in p["reached"]] if state else []
+            reached += [i for k, p in _window_pulls(state, start, end).items() if k.split("#")[0] in accepted
+                        for i in p["reached"]] if state else []
         if reached:
             best.append(max(reached))
             in_log.add(did)
     need = min(2, len(best))
     idx = max((i for i in set(best) if sum(1 for b in best if b >= i) >= need), default=None)
-    found = len(best) + sum(1 for s in ctx.db.party_pf(party_id) if s["in_log"])
+    found = len(best) + sum(1 for s in _pf_seats(ctx, party_id) if s["in_log"])
     confidence = (None if not best else
                   "sure" if found >= ctx.cfg.get("prog_party_sure_members", 6) else "unsure")
     codes = _report_codes(ctx, party_id) if best else []
@@ -607,6 +628,7 @@ def queue_report(ctx, party_id, code, chars):
     party = ctx.db.party(party_id)
     fight_id = ctx.db.run(party["run_id"])["fight_id"]
     window = party_window(ctx, party)
+    ctx.db.add_party_fflogs_reports(party_id, [code])              # given by hand: it is the party's
     return sum(1 for c in chars if ctx.db.enqueue_prog_job(c["id"], "party_end", ctx.now(), ctx.now(),
                                                              fight_id=fight_id, party_id=party_id, window=window,
                                                              report_code=code))
@@ -623,12 +645,14 @@ def _report_codes(ctx, party_id):
     except progscore.ProgPointError:
         return []
     start, end = party_window(ctx, party)
+    accepted = ctx.db.party_fflogs_reports(party_id)
     counts = {}
     for char in ctx.db.party_member_characters(party_id).values():
         state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"]) if char else None
         for key in (_window_pulls(state, start, end) if state else {}):
             code = key.split("#")[0]
-            counts[code] = counts.get(code, 0) + 1
+            if code in accepted:
+                counts[code] = counts.get(code, 0) + 1
     return sorted(counts, key=lambda c: -counts[c])
 
 

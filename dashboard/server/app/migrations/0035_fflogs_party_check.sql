@@ -36,3 +36,11 @@ CREATE TABLE fflogs_tests (
     ended_utc   TEXT
 );
 CREATE INDEX idx_fflogs_tests_tester ON fflogs_tests(tester_id) WHERE ended_utc IS NULL;
+
+-- The reports the FFLogs check accepted as the party's (enough expected players, or given by hand): only their
+-- pulls make the party's result.
+CREATE TABLE party_fflogs_reports (
+    party_id INTEGER NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+    code     TEXT NOT NULL,
+    PRIMARY KEY (party_id, code)
+);

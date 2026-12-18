@@ -93,8 +93,10 @@ class TestSetupView(discord.ui.View):
             for fid, name in self.fights[:25]])
         fight.callback = self.pick_fight
         self.add_item(fight)
+        others = [discord.Object(id=int(did)) for did in self.members if did != self.user_id]
         people = discord.ui.UserSelect(placeholder="Who else is playing (Discord members, up to 7)", row=1,
-                                       min_values=0, max_values=MAX_OTHERS)
+                                       min_values=0, max_values=max(1, MAX_OTHERS - len(self.pf)),
+                                       default_values=others)
         people.callback = self.pick_people
         self.people = people
         self.add_item(people)

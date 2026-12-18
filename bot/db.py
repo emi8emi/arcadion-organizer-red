@@ -2117,6 +2117,9 @@ class DB:
                 "UPDATE prog_jobs SET status = 'failed', finished_utc = ?, last_error = 'party reopened' "
                 "WHERE party_id = ? AND status = 'queued'", (iso(now), party_id))
             self.conn.execute("DELETE FROM party_fflogs WHERE party_id = ?", (party_id,))
+            self.conn.execute("DELETE FROM party_fflogs_reports WHERE party_id = ?", (party_id,))
+            self.conn.execute("DELETE FROM party_fflogs_members WHERE party_id = ?", (party_id,))
+            self.conn.execute("UPDATE party_pf SET in_log = NULL WHERE party_id = ?", (party_id,))
             self.conn.execute(
                 "DELETE FROM play_log WHERE slot_id = ? AND discord_id IN "
                 "(SELECT discord_id FROM party_members WHERE party_id = ?)", (party["slot_id"], party_id))
@@ -2199,8 +2202,18 @@ class DB:
         """The character who sat in a Party Finder seat (checked on the Lodestone by the caller)."""
         with self.conn:
             self.conn.execute("UPDATE party_pf SET char_name = ?, char_world = ?, lodestone_id = ?, char_by = ?, "
-                              "char_utc = ? WHERE id = ?", (name, world, lodestone_id and str(lodestone_id), str(by),
+                              "char_utc = ?, in_log = NULL WHERE id = ?", (name, world, lodestone_id and str(lodestone_id), str(by),
                                                             iso(now), pf_id))
+
+    def add_party_fflogs_reports(self, party_id, codes):
+        """Reports accepted as the party's (the search's, or one given by hand)."""
+        with self.conn:
+            self.conn.executemany("INSERT INTO party_fflogs_reports (party_id, code) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                                  [(party_id, c) for c in codes])
+
+    def party_fflogs_reports(self, party_id):
+        return {r["code"] for r in self.conn.execute("SELECT code FROM party_fflogs_reports WHERE party_id = ?",
+                                                     (party_id,)).fetchall()}
 
     def set_pf_in_log(self, party_id, found):
         """{party_pf id: whether its character was in the party's log}."""

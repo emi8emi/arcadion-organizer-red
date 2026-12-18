@@ -155,3 +155,10 @@ def test_a_forgotten_test_ends_itself_after_four_hours(ctx, ready):
     assert run_async(fflogs_test.auto_end(ctx)) == [pid]
     assert ready.sent == ["<@1> ⏰ Your FFLogs test ran for 4 hours, so I ended it. I'll look for the log in about "
                           "15 minutes."]
+
+
+def test_members_picked_earlier_stay_ticked_in_the_member_select(ctx, ready):
+    _, view = open_setup(ctx)
+    view.set_members({"2": "Pal 2", "3": "Pal 3"})
+    view.sync()
+    assert sorted(o.id for o in view.people.default_values) == [2, 3]

@@ -132,6 +132,10 @@ the database for pair-compatibility work later, but nobody is asked for them and
       result is **sure** from `prog_party_sure_members` (6), else **unsure**; stored as `party_fflogs.confidence`,
       `expected_found` and `report_code`, with one `party_fflogs_members` row per member (in the log or not). A
       party with fewer known players than the minimum can't get a result and ends as no logs.
+      Only pulls of the accepted reports (`party_fflogs_reports`: the search's, or a link given by hand) make the
+      party's result, so pulls stored by a prog map scan or `/prog` from another group don't. Each report's players
+      are read once per search; a player FFLogs gives no world for matches by name, as in the scorer. A PF seat
+      naming a member's own character isn't counted twice.
     * **Nothing found:** searched again after 2 h and 12 h (`prog_party_retry_minutes`, logs not uploaded yet), then
       recorded as no logs. **FFLogs trouble** delays the search 10, 20, … minutes (at most 2 h) and gives up after
       `prog_job_max_errors` (12) failures in a row.
