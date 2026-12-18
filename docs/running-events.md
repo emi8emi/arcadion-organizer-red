@@ -225,6 +225,10 @@ Parties approved before per-party threads existed keep their shared slot thread.
 * **Short parties and Party Finder**: a party with fewer than 8 seats is flagged (`⚠ Short by N`) in the
   confirmation prompt and the status dashboard. Party Finder players are not Discord members, so they are stored as
   seats (`party_pf`: role, optional name, who added them) that count as filled and show in the prompt and dashboard.
+  Once a seat exists, anyone in the party can name the PF player's character with **🧾 PF player** on the party
+  message (checked on the Lodestone), so the FFLogs check can find the log through them and count them; see
+  [feedback-and-scoring.md](feedback-and-scoring.md). Players can test the FFLogs check on any group with
+  **`/fflogs test`**.
 * Edits are allowed until the slot closes. `/draft approve` stores the parties exactly as the solver made them
   (`party_originals`) and every later change goes into `party_changes`, so manual edits can be compared with the
   solver's output later (the aim is that most changes end up being just no-shows).
