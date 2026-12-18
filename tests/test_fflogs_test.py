@@ -112,7 +112,7 @@ def test_starting_makes_a_hidden_test_party(ctx, ready):
     me_alt = ctx.db.conn.execute("SELECT id FROM characters WHERE name = 'Me Alt'").fetchone()["id"]
     view.set_members({"2": "Pal 2", "3": "Pal 3", "5": "No Char"})
     view.members["1"] = me_alt                                              # playing an alt this time
-    view.pf.append(("Lord Farquaad", "Exodus", "4242"))
+    view.pf.append(("Pf Pal", "Exodus", "4242"))
     view.scenario = "alt"
     pid = fflogs_test.begin(ctx, view, NOW)
     party = ctx.db.party(pid)
@@ -122,7 +122,7 @@ def test_starting_makes_a_hidden_test_party(ctx, ready):
     assert sorted(m["discord_id"] for m in ctx.db.party_members(pid)) == ["1", "2", "3", "5"]
     chars = ctx.db.party_member_characters(pid)
     assert chars["1"]["id"] == me_alt and chars["2"]["name"] == "Pal 2" and chars["5"] is None
-    assert [(s["char_name"], s["lodestone_id"]) for s in ctx.db.party_pf(pid)] == [("Lord Farquaad", "4242")]
+    assert [(s["char_name"], s["lodestone_id"]) for s in ctx.db.party_pf(pid)] == [("Pf Pal", "4242")]
     test = ctx.db.fflogs_test(pid)
     assert (test["tester_id"], test["channel_id"], test["scenario"]) == ("1", "900", "alt")
     assert ctx.db.guild_runs(100) == []
@@ -180,22 +180,22 @@ def test_a_pf_player_who_is_a_members_character_is_refused(ctx, ready):
 
 def test_the_same_pf_player_twice_is_refused(ctx, ready):
     _, view = open_setup(ctx)
-    ctx.lodestone = FakeLodestone(Profile("4242", "Lord Farquaad", "Duloc", ""))
-    assert run_async(fflogs_test.add_pf_player(ctx, view, "Lord Farquaad@Duloc")) == "Added Lord Farquaad@Duloc."
-    assert run_async(fflogs_test.add_pf_player(ctx, view, "Lord Farquaad@Duloc")) == (
-        "Lord Farquaad@Duloc is already in this party.")
-    assert view.pf == [("Lord Farquaad", "Duloc", "4242")]
+    ctx.lodestone = FakeLodestone(Profile("4242", "Pf Pal", "Exodus", ""))
+    assert run_async(fflogs_test.add_pf_player(ctx, view, "Pf Pal@Exodus")) == "Added Pf Pal@Exodus."
+    assert run_async(fflogs_test.add_pf_player(ctx, view, "Pf Pal@Exodus")) == (
+        "Pf Pal@Exodus is already in this party.")
+    assert view.pf == [("Pf Pal", "Exodus", "4242")]
 
 
 def test_pf_players_can_be_removed(ctx, ready):
     _, view = open_setup(ctx)
     labels = lambda: [getattr(c, "label", None) for c in view.children]      # noqa: E731
     assert "➖ PF player" not in labels()
-    view.pf += [("Lord Farquaad", "Duloc", "4242"), ("Pf Two", "Duloc", "4343")]
+    view.pf += [("Pf Pal", "Exodus", "4242"), ("Pf Two", "Exodus", "4343")]
     view.sync()
     assert "➖ PF player" in labels()
-    assert fflogs_test.remove_pf_players(view, ["0"]) == "Removed Lord Farquaad@Duloc."
-    assert view.pf == [("Pf Two", "Duloc", "4343")]
+    assert fflogs_test.remove_pf_players(view, ["0"]) == "Removed Pf Pal@Exodus."
+    assert view.pf == [("Pf Two", "Exodus", "4343")]
 
 
 def test_a_member_added_after_their_pf_entry_stops_the_start(ctx, ready):
