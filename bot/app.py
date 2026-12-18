@@ -21,6 +21,7 @@ from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs, watch_
 from .snapshots import take_due_snapshots
 from .panel import PanelButton
 from .views import RatePartyButton
+from .fflogs_test import TestDoneButton
 from .parties import auto_end_parties
 from .party_views import (PartyEditButton, PartyEndedButton, PartyFinishedButton, PartyHelpButton, PartyPfButton, PartyStartedButton,
                           WhySwappedButton)
@@ -91,7 +92,7 @@ class RaidBot(discord.Client):
             log.warning("ORGANIZER_ROLE_ID / REMINDER_CHANNEL_ID / PARTIES_CHANNEL_ID are set but GUILD_ID is not, so "
                         "they belong to no server and are ignored. Set GUILD_ID (your home server) or configure "
                         "each server with /settings.")
-        self.add_dynamic_items(AnnounceButton, RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, PartyPfButton, WhySwappedButton,
+        self.add_dynamic_items(AnnounceButton, RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, PartyPfButton, TestDoneButton, WhySwappedButton,
                                PartyStartedButton, PartyFinishedButton,
                                FFLogsCorrectButton, FFLogsWrongButton, FFLogsLinkButton,
                                ConfirmButton, CancelButton, PanelButton)           # the thread buttons keep working after a restart
@@ -158,6 +159,11 @@ class RaidBot(discord.Client):
             await auto_end_parties(self.ctx)                                     # slots that ran out of time
         except Exception:
             log.exception("auto-ending parties failed")
+        try:
+            from .fflogs_test import auto_end
+            await auto_end(self.ctx)                                             # /fflogs tests nobody ended
+        except Exception:
+            log.exception("auto-ending FFLogs tests failed")
         try:
             await post_rating_prompts(self.ctx)                                  # slots that just ended
         except Exception:

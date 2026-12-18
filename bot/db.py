@@ -2244,6 +2244,19 @@ class DB:
                     return row["id"]
                 local += timedelta(minutes=1)
 
+    def add_pf_seat(self, party_id, role, by, now):
+        """A Party Finder seat with no label (the FFLogs test's PF players); returns its id."""
+        with self.conn:
+            return self.conn.execute("INSERT INTO party_pf (party_id, role, name, added_utc, added_by) "
+                                     "VALUES (?, ?, NULL, ?, ?) RETURNING id", (party_id, role, iso(now), str(by))
+                                     ).fetchone()["id"]
+
+    def end_test_party(self, party_id, now, by):
+        """A test party is over: done, without play time (a test is not an event)."""
+        with self.conn:
+            return self.conn.execute("UPDATE parties SET status = 'done', ended_utc = ?, ended_by = ? "
+                                     "WHERE id = ? AND ended_utc IS NULL", (iso(now), str(by), party_id)).rowcount == 1
+
     def add_fflogs_test(self, party_id, guild_id, channel_id, tester_id, scenario, now):
         with self.conn:
             self.conn.execute("INSERT INTO fflogs_tests (party_id, guild_id, channel_id, tester_id, scenario, created_utc) "
