@@ -1849,17 +1849,26 @@ class DB:
         claims = self.conn.execute(
             "SELECT DISTINCT ON (s.run_id, s.discord_id) s.run_id, r.fight_id, s.discord_id, s.day, s.prog_index, "
             "s.taken_utc, s.character_id FROM day_snapshots s JOIN runs r ON r.id = s.run_id "
-            "WHERE s.discord_id = ANY(?) AND s.taken_utc < ? ORDER BY s.run_id, s.discord_id, s.day DESC",
+            "WHERE s.discord_id = ANY(?) AND s.taken_utc < ? AND r.is_test = 0 "
+            "ORDER BY s.run_id, s.discord_id, s.day DESC",
             (ids, before)).fetchall()
         parties = self.conn.execute(
             "SELECT p.run_id, r.fight_id, m.discord_id, p.target_idx, f.reached_idx, p.ended_utc, "
             "substr(sl.slot_key, 1, 10) AS day FROM parties p JOIN runs r ON r.id = p.run_id "
             "JOIN slots sl ON sl.id = p.slot_id JOIN party_members m ON m.party_id = p.id "
             "JOIN party_fflogs f ON f.party_id = p.id WHERE m.discord_id = ANY(?) AND p.ended_utc IS NOT NULL "
-            "AND p.ended_utc < ? AND f.reached_idx IS NOT NULL ORDER BY p.ended_utc, p.id", (ids, before)).fetchall()
+            "AND p.ended_utc < ? AND f.reached_idx IS NOT NULL AND r.is_test = 0 "
+            # a no-show the log doesn't have gets nothing from the party (no member rows: checked before they existed)
+            "AND NOT EXISTS (SELECT 1 FROM party_fflogs_members fm WHERE fm.party_id = p.id "
+            "                AND fm.discord_id = m.discord_id AND fm.in_log = 0 "
+            "                AND EXISTS (SELECT 1 FROM party_holdbacks h WHERE h.party_id = p.id "
+            "                            AND h.target_id = m.discord_id AND h.reason = 'late_noshow' "
+            "                            AND h.dismissed_utc IS NULL)) "
+            "ORDER BY p.ended_utc, p.id", (ids, before)).fetchall()
         holdbacks = self.conn.execute(
             "SELECT h.run_id, r.fight_id, h.target_id, h.reason FROM party_holdbacks h JOIN runs r ON r.id = h.run_id "
-            "WHERE h.target_id = ANY(?) AND h.dismissed_utc IS NULL AND h.created_utc < ? ORDER BY h.created_utc, h.id",
+            "WHERE h.target_id = ANY(?) AND h.dismissed_utc IS NULL AND h.created_utc < ? AND r.is_test = 0 "
+            "ORDER BY h.created_utc, h.id",
             (ids, before)).fetchall()
         return {"claims": claims, "parties": parties, "holdbacks": holdbacks}
 
