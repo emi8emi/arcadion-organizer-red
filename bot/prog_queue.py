@@ -632,20 +632,46 @@ def _report_codes(ctx, party_id):
     return sorted(counts, key=lambda c: -counts[c])
 
 
+def expected_total(ctx, party_id):
+    """How many players the party's log should show: its members and the Party Finder seats that name a character."""
+    return (len(ctx.db.party_members(party_id))
+            + sum(1 for s in ctx.db.party_pf(party_id) if s["char_name"]))
+
+
+SCENARIOS = {"normal": "Normal run",
+             "alt": "I'm playing a different character than the one I picked",
+             "no_char": "A member with no linked character",
+             "pf": "A PF player typed by hand",
+             "late": "Logs uploaded late"}
+
+
 def notice_text(ctx, party_id):
     """The organizers' message about a party's FFLogs result, with who checked it or added a log by hand."""
-    from .services import day_label, key_clock
+    from .services import day_label, et_msg, key_clock
     party, row = ctx.db.party(party_id), ctx.db.party_fflogs(party_id)
     run = ctx.db.run(party["run_id"])
     what = (f"**{run['name']}** party {party['party_index'] + 1}, {day_label(party['slot_key'][:10])} "
             f"{key_clock(party['slot_key'])}")
     again = " (searched again after 🏁 Ended now)" if party["finished_utc"] else ""
+    test = ctx.db.fflogs_test(party_id)
+    if test:
+        what = f"the test party of <@{test['tester_id']}>, {et_msg(parse_iso(party['start_utc']))}"
     if row["status"] == "checked":
         points = {c["idx"]: c["name"] for c in ctx.db.checkpoints(run["fight_id"])}
         reached = points.get(row["reached_idx"], f"checkpoint {row['reached_idx']}")
         links = " · ".join(f"<https://www.fflogs.com/reports/{c}>" for c in _report_codes(ctx, party_id)[:5])
-        lines = [f"📜 FFLogs for {what}{again}: reached **{reached}** ({row['members_checked']}/{row['members_total']} "
-                 "members with logs). Is that right?", f"Logs: {links or 'none'}"]
+        expected = expected_total(ctx, party_id)
+        if row["confidence"] == "unsure":
+            head = (f"📜 FFLogs for {what}{again}: reached **{reached}**, but only {row['expected_found']} of "
+                    f"{expected} expected players are in the log, so I'm not sure it's this party's. "
+                    "Add the right log link if you have one.")
+        elif row["expected_found"] is not None:
+            head = (f"📜 FFLogs for {what}{again}: reached **{reached}** ({row['expected_found']} of {expected} "
+                    "expected players in the log). Is that right?")
+        else:                                          # checked before confidence existed
+            head = (f"📜 FFLogs for {what}{again}: reached **{reached}** ({row['members_checked']}/"
+                    f"{row['members_total']} members with logs). Is that right?")
+        lines = [head, f"Logs: {links or 'none'}"]
     else:
         lines = [f"🔎 FFLogs found no logs for {what}{again} ({row['members_total']} members; logs may be private, "
                  "not uploaded, or nobody has a linked character). Add a log link if you have one."]
@@ -676,12 +702,27 @@ async def post_notices(ctx):
         if party is None:
             continue
         guild_id = ctx.db.run(party["run_id"])["guild_id"]
+        text, view = notice_text(ctx, r["party_id"]), notice_view(ctx.db.party_fflogs(r["party_id"]))
+        test = ctx.db.fflogs_test(r["party_id"])
+        if test:                                      # a /fflogs test: the tester gets it where they ran it
+            mine = await find_channel(ctx, test["channel_id"], warn=False)
+            scenario = SCENARIOS.get(test["scenario"] or "")
+            body = (f"<@{test['tester_id']}> 🧪 Your FFLogs test is in." + (f" You were testing: {scenario}." if scenario
+                                                                             else "") + "\n" + text)
+            if mine is not None:
+                try:
+                    await mine.send(body[:1990], view=view, suppress_embeds=True,
+                                    allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=int(test["tester_id"]))],
+                                                                             roles=False, everyone=False))
+                    posted += 1
+                except Exception:
+                    log.warning("could not post the FFLogs test result of party %s", r["party_id"], exc_info=True)
+            text = f"🧪 Test by <@{test['tester_id']}>: {text}"[:1990]
         channel = await find_channel(ctx, server_setting(ctx, guild_id, "reminder_channel_id"), warn=False)
         if channel is None:
             continue
         try:
-            await channel.send(notice_text(ctx, r["party_id"]), view=notice_view(ctx.db.party_fflogs(r["party_id"])),
-                               allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+            await channel.send(text, view=view, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
             posted += 1
         except Exception:
             log.warning("could not post the FFLogs result of party %s", r["party_id"], exc_info=True)

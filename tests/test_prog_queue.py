@@ -1172,3 +1172,56 @@ def test_a_pf_character_is_tried_after_members_and_alts(ctx, make_run, clock, pu
     assert (row["status"], row["reached_idx"], row["confidence"], row["expected_found"]) == ("checked", 5, "sure", 6)
     assert ctx.db.party_pf(pa)[0]["in_log"] == 1
     assert progscore.get_scores(ctx.db, char_named(ctx, "Char 1")["id"], 1074)["confirmed_idx"] == 5
+
+
+def test_a_sure_notice_says_how_many_expected_players_were_found(ctx, make_run, clock, pulls, notices):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 7):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    _search(ctx, clock, pa)
+    run_async(prog_queue.run_jobs(ctx))
+    text = notices.sent[0]["content"]
+    assert "(6 of 8 expected players in the log)" in text and "Is that right?" in text
+
+
+def test_an_unsure_notice_asks_for_the_right_log(ctx, make_run, clock, pulls, notices):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_pf(ctx, pa, "Pf Pal")
+    for i in range(1, 6):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    _search(ctx, clock, pa)
+    run_async(prog_queue.run_jobs(ctx))
+    post = notices.sent[0]
+    assert ("but only 5 of 9 expected players are in the log, so I'm not sure it's this party's. "
+            "Add the right log link if you have one.") in post["content"]
+    assert f"fflink:{pa}" in notice_buttons(post)
+
+
+def test_a_test_partys_result_goes_to_the_tester_and_a_copy_to_organizers(ctx, make_run, clock, pulls, notices):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    tester_chan = Notices()
+    chans = {77: notices, 555: tester_chan}
+
+    async def get_channel(cid):
+        return chans.get(int(cid))
+    ctx.get_channel = get_channel
+    ctx.db.add_fflogs_test(pa, 100, 555, 3, "alt", NOW)
+    for i in range(1, 7):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    _search(ctx, clock, pa)
+    run_async(prog_queue.run_jobs(ctx))
+    mine = tester_chan.sent[0]
+    assert mine["content"].startswith("<@3> 🧪 Your FFLogs test")
+    assert "I'm playing a different character than the one I picked" in mine["content"]
+    assert [u.id for u in mine["allowed_mentions"].users] == [3]
+    assert notices.sent[0]["content"].startswith("🧪 Test by <@3>:")
+    assert notices.sent[0]["allowed_mentions"].users is False
+
+
+def test_the_tester_can_check_their_own_test(ctx, make_run, clock, pulls):
+    from bot import fflogs_views
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ctx.db.add_fflogs_test(pa, 100, 555, 3, None, NOW)
+    tester = type("U", (), {"id": 3, "roles": [], "guild_permissions": None})()
+    stranger = type("U", (), {"id": 4, "roles": [], "guild_permissions": None})()
+    assert fflogs_views.may_check(ctx, tester, pa) and not fflogs_views.may_check(ctx, stranger, pa)
