@@ -10,7 +10,7 @@ from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, su
                     time_reason, run_cleanup_days)
 from .snapshots import freeze_closed_days
 from .services import (et_dated, et_msg, key_clock, checkpoint_label, clip_message, day_accepts_signups, day_label, day_state, cutoff_of,
-                       profile_text, signup_open, snapshot_note, tick_lines, slot_option, local_clock,
+                       profile_text, signup_open, snapshot_note, tick_lines, slot_option, local_clock, tz_display,
                        user_tz, SHARED_TZ,
                        validate_limits)
 
@@ -73,6 +73,13 @@ class AvailabilityView(discord.ui.View):
         if not self.simple:
             self.roles_button.label = f"Roles ({len(roles)})" if roles else "Roles ⚠ none"
             self.roles_button.style = discord.ButtonStyle.success if roles else discord.ButtonStyle.danger
+            if prog is None:                                   # the lowest checkpoint is relative to the prog
+                self.limits_button.label, self.limits_button.disabled = "⚙ Limits (pick prog first)", True
+                self.limits_button.style = discord.ButtonStyle.secondary
+            else:
+                per_day = db.get_limits(self.run_id, self.user_id, self.ctx.cfg)["max_per_day"]
+                self.limits_button.label, self.limits_button.disabled = f"⚙ Limits: {per_day}/day", False
+                self.limits_button.style = discord.ButtonStyle.success
             self.prog_select.options = [
                 discord.SelectOption(label=checkpoint_label(self.checkpoints, c["idx"])[:100], value=str(c["idx"]),
                                      default=(c["idx"] == prog)) for c in self.checkpoints[:25]]
@@ -95,7 +102,8 @@ class AvailabilityView(discord.ui.View):
         self.slot_select.max_values = max(1, len(day_slots))
         day_open = day_accepts_signups(self.ctx, run, rows[self.day])
         self.slot_select.disabled = not day_open                  # a closed day keeps its ticks, read-only
-        self.slot_select.placeholder = (f"Tick every slot you can make on {day_label(self.day)}"[:150]
+        yours = "" if tz_name == SHARED_TZ else f", your time ({tz_display(tz_name)}) under each"
+        self.slot_select.placeholder = (f"Tick every slot you can make on {day_label(self.day)} · ET{yours}"[:150]
                                         if day_open
                                         else f"{day_label(self.day)} (locked)")
         if not self.simple:

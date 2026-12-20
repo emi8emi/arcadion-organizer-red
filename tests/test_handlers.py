@@ -680,7 +680,7 @@ def test_an_empty_signup_says_so_in_the_menu(ctx, make_run):
         await handlers.availability(ctx, it)
         text, view = it.response.sent[0]["content"], it.response.sent[0]["view"]
         assert text.startswith(NO_SLOTS_WARNING + "\n⚠ **No roles selected yet.**")      # slots first
-        assert view.slot_select.placeholder == "Tick every slot you can make on Sun 01 Nov"
+        assert view.slot_select.placeholder == "Tick every slot you can make on Sun 01 Nov · ET"
         assert "Editing **Sun 01 Nov** (" in text and ") · 0 ticked" in text
 
         view.day = "2026-11-02"
@@ -691,7 +691,7 @@ def test_an_empty_signup_says_so_in_the_menu(ctx, make_run):
         await view.refresh(shown)
         text = shown.response.edits[-1]["content"]
         assert NO_SLOTS_WARNING not in text and ") · 0 ticked" in text
-        assert view.slot_select.placeholder == "Tick every slot you can make on Tue 03 Nov"
+        assert view.slot_select.placeholder == "Tick every slot you can make on Tue 03 Nov · ET"
         view.day = "2026-11-02"
         await view.refresh(shown)
         assert ") · 1 ticked" in shown.response.edits[-1]["content"]
@@ -705,3 +705,21 @@ def test_an_empty_signup_says_so_in_the_menu(ctx, make_run):
         await handlers.availability(ctx, it)
         assert it.response.sent[0]["content"].startswith(NO_SLOTS_WARNING)
     run_async(simple())
+
+
+def test_limits_button_shows_what_is_set(ctx, make_run):
+    run = make_run()
+
+    async def scenario():
+        it = player(5, "Ann")
+        await handlers.availability(ctx, it)
+        view = it.response.sent[0]["view"]
+        b = view.limits_button
+        assert (b.label, b.style, b.disabled) == ("⚙ Limits (pick prog first)", discord.ButtonStyle.secondary, True)
+        view.prog_select._values = ["5"]
+        await view.prog_select.callback(player(5))
+        assert (b.label, b.style, b.disabled) == ("⚙ Limits: 2/day", discord.ButtonStyle.success, False)
+        ctx.db.set_limits(run["id"], 5, ctx.cfg, max_per_day=3)
+        await view.refresh(player(5))
+        assert b.label == "⚙ Limits: 3/day"
+    run_async(scenario())
