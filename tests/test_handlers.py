@@ -358,7 +358,7 @@ def test_a_new_player_has_no_roles_and_is_warned_until_they_pick_some(ctx, make_
         await handlers.availability(ctx, it)
         view = it.response.sent[0]["view"]
         assert ctx.db.get_player(7)["roles"] == ""                                  # nothing is selected for them
-        assert it.response.sent[0]["content"].startswith("⚠ **No roles selected yet.**")
+        assert "\n⚠ **No roles selected yet.**" in it.response.sent[0]["content"]      # under the slots warning
         assert "will not be placed in any party" in it.response.sent[0]["content"]
         modal_roles = player(7)
         await view.roles_button.callback(modal_roles)
@@ -669,3 +669,39 @@ def test_a_schedule_too_long_for_one_message_is_trimmed_not_dropped(ctx, make_ru
     cards = it.response.sent[0]["embeds"]
     assert len(cards) == 1 and 0 < len(cards[0].fields) < 25 and len(cards[0]) <= 6000
     assert "more days" in (cards[0].footer.text or "")
+
+
+def test_an_empty_signup_says_so_in_the_menu(ctx, make_run):
+    from bot.views import NO_SLOTS_WARNING
+    run = make_run()
+
+    async def scenario():
+        it = player(5, "Ann")
+        await handlers.availability(ctx, it)
+        text, view = it.response.sent[0]["content"], it.response.sent[0]["view"]
+        assert text.startswith(NO_SLOTS_WARNING + "\n⚠ **No roles selected yet.**")      # slots first
+        assert view.slot_select.placeholder == "Tick every slot you can make on Sun 01 Nov"
+        assert "Editing **Sun 01 Nov** (" in text and ") · 0 ticked" in text
+
+        view.day = "2026-11-02"
+        view.slot_select._values = [SLOT]
+        await view.slot_select.callback(player(5))
+        view.day = "2026-11-03"                                  # ticks elsewhere: no warning, this day still empty
+        shown = player(5)
+        await view.refresh(shown)
+        text = shown.response.edits[-1]["content"]
+        assert NO_SLOTS_WARNING not in text and ") · 0 ticked" in text
+        assert view.slot_select.placeholder == "Tick every slot you can make on Tue 03 Nov"
+        view.day = "2026-11-02"
+        await view.refresh(shown)
+        assert ") · 1 ticked" in shown.response.edits[-1]["content"]
+    run_async(scenario())
+
+    ctx.db.conn.execute("UPDATE runs SET mode = 'availability' WHERE id = ?", (run["id"],))
+    ctx.db.conn.commit()
+
+    async def simple():
+        it = player(6, "Bo")
+        await handlers.availability(ctx, it)
+        assert it.response.sent[0]["content"].startswith(NO_SLOTS_WARNING)
+    run_async(simple())

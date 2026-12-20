@@ -218,8 +218,8 @@ def test_the_header_says_a_closed_day_is_closed(ctx, make_run, clock, availabili
                     else datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc))                 # past its cutoff
     view = AvailabilityView(ctx, ctx.db.run(run["id"]), 1, "P1")
     view.day = "2026-11-02"
-    head = view.render().split("\n")[1 if not availability_only and "⚠" in view.render().split("\n")[0] else 0]
-    assert "Editing **Mon 02 Nov** (closed)" in head
+    head = next(line for line in view.render().split("\n") if "Editing" in line)
+    assert "Editing **Mon 02 Nov** (closed) · 0 ticked" in head
 
 
 # ---------------------------------------------------------------- bare bones: no cutoffs, no snapshots
