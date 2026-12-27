@@ -728,8 +728,9 @@ async def post_notices(ctx):
         guild_id = ctx.db.run(party["run_id"])["guild_id"]
         text, view = notice_text(ctx, r["party_id"]), notice_view(ctx.db.party_fflogs(r["party_id"]))
         test = ctx.db.fflogs_test(r["party_id"])
-        if test:                                      # a /fflogs test: the tester gets it where they ran it
-            mine = await find_channel(ctx, test["channel_id"], warn=False)
+        if test:                                      # a /fflogs test: the tester gets it in the parties channel
+            from .fflogs_test import results_channel
+            mine = await find_channel(ctx, results_channel(ctx, guild_id), warn=False)
             scenario = SCENARIOS.get(test["scenario"] or "")
             body = (f"<@{test['tester_id']}> 🧪 Your FFLogs test is in." + (f" You were testing: {scenario}." if scenario
                                                                              else "") + "\n" + text)

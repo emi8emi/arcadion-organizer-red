@@ -3,7 +3,7 @@
 They pick the fight, who's playing (Discord members and the character each brings, plus PF players typed as
 Name@World) and what they mean to try, press ▶ Starting now, then 🏁 We're done. The party lives in the server's
 hidden test event for that fight (`runs.is_test`), so the real search, confidence check and notice run on it; the
-result is posted where the command ran (bot/prog_queue.post_notices). Test parties never count as play, ratings or
+result is posted in the server's parties channel (bot/prog_queue.post_notices). Test parties never count as play, ratings or
 trust.
 """
 import logging
@@ -296,14 +296,15 @@ def running_text(ctx, party_id):
 
 
 async def auto_end(ctx):
-    """Minute loop: end tests that ran TEST_MINUTES and tell the tester where they ran it. Returns the party ids."""
+    """Minute loop: end tests that ran TEST_MINUTES and tell the tester in the parties channel. Returns the party
+    ids."""
     from .services import find_channel
     ended = []
     for test in ctx.db.fflogs_tests_to_end(ctx.now() - timedelta(minutes=TEST_MINUTES)):
         if not finish(ctx, test["party_id"], ctx.now()):
             continue
         ended.append(test["party_id"])
-        channel = await find_channel(ctx, test["channel_id"], warn=False)
+        channel = await find_channel(ctx, results_channel(ctx, test["guild_id"]), warn=False)
         if channel is None:
             continue
         try:
@@ -353,6 +354,16 @@ class RunningView(discord.ui.View):
 
 # ---------------------------------------------------------------- the command
 
+NO_CHANNEL = ("Test results go to the parties channel, and this server doesn't have one. Ask an organizer to set it "
+              "with /settings.")
+
+
+def results_channel(ctx, guild_id):
+    """Where a test's result and its ⏰ go: the server's parties channel (never where the command was typed)."""
+    from .services import server_setting
+    return server_setting(ctx, guild_id, "parties_channel_id")
+
+
 def test_fights(ctx):
     """[(fight id, name)] of the fights the FFLogs check can read."""
     ids = {t.fight_id for t in prog_map.load_targets(ctx)}
@@ -365,6 +376,8 @@ async def start(ctx, interaction):
     if ctx.db.open_fflogs_test(interaction.user.id):
         return await interaction.response.send_message(
             "You already have a test running. Press 🏁 We're done on it first.", ephemeral=True)
+    if not results_channel(ctx, interaction.guild_id):
+        return await interaction.response.send_message(NO_CHANNEL, ephemeral=True)
     fights = test_fights(ctx)
     if not fights:
         return await interaction.response.send_message("No fight has FFLogs data yet.", ephemeral=True)

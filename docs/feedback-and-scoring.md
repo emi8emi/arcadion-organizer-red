@@ -166,9 +166,11 @@ the database for pair-compatibility work later, but nobody is asked for them and
     added is refused, and a member picked after their own PF entry stops ▶ Starting now) and optionally what you're testing, then **▶ Starting now** and
     **🏁 We're done** (a test ends by itself after 4 hours). The party is a real one in the server's hidden test event
     for the fight (`runs.is_test`; left out of event lists, `/myschedule`, auto-end, rating prompts, trust and the
-    dashboard; no play time), so the same search, confidence check and notice run. The result is posted in the
-    channel the command ran in, mentioning the tester (who may use ✅ / ❌ / 📎 on it), with a "🧪 Test by" copy in
-    the organizers' channel. Members' reached prog can rise from a test: it is real play. One running test per player.
+    dashboard; no play time), so the same search, confidence check and notice run. The result (and the ⏰ of a
+    test that ended itself) is posted in the server's parties channel, never where the command was typed, mentioning
+    the tester (who may use ✅ / ❌ / 📎 on it), with a "🧪 Test by" copy in the organizers' channel; without a parties
+    channel the command refuses to start. Members' reached prog can rise from a test, a 📎 link included: it is real
+    play, and checking that is part of the test. One running test per player.
   * **Undo** of an ended party drops its waiting lookups and its result; the next end looks everyone up again. An
     automatic end can't be undone (it would end again at once): 🏁 is the way to record a later end. It is shown on the dashboard party page next to the players' answers, with
     "⚠ players said more than FFLogs shows" when they overshoot (the misuse signal), and in `/feedback prog`.
