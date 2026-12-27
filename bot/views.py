@@ -15,6 +15,8 @@ from .services import (et_dated, et_msg, key_clock, checkpoint_label, clip_messa
                        validate_limits)
 
 
+NO_SLOTS_WARNING = ("⚠ **No time slots ticked yet.** Open the slots list below and tick every time you can make. "
+                    "With none ticked, you won't be placed in any party.")
 NO_ROLES_WARNING = ("⚠ **No roles selected yet.** Press **Roles** and pick every role you can play. "
                     "Until you do, you will not be placed in any party.")
 
@@ -71,6 +73,13 @@ class AvailabilityView(discord.ui.View):
         if not self.simple:
             self.roles_button.label = f"Roles ({len(roles)})" if roles else "Roles ⚠ none"
             self.roles_button.style = discord.ButtonStyle.success if roles else discord.ButtonStyle.danger
+            if prog is None:                                   # the lowest checkpoint is relative to the prog
+                self.limits_button.label, self.limits_button.disabled = "⚙ Limits (pick prog first)", True
+                self.limits_button.style = discord.ButtonStyle.secondary
+            else:
+                per_day = db.get_limits(self.run_id, self.user_id, self.ctx.cfg)["max_per_day"]
+                self.limits_button.label, self.limits_button.disabled = f"⚙ Limits: {per_day}/day", False
+                self.limits_button.style = discord.ButtonStyle.success
             self.prog_select.options = [
                 discord.SelectOption(label=checkpoint_label(self.checkpoints, c["idx"])[:100], value=str(c["idx"]),
                                      default=(c["idx"] == prog)) for c in self.checkpoints[:25]]
@@ -94,7 +103,7 @@ class AvailabilityView(discord.ui.View):
         day_open = day_accepts_signups(self.ctx, run, rows[self.day])
         self.slot_select.disabled = not day_open                  # a closed day keeps its ticks, read-only
         yours = "" if tz_name == SHARED_TZ else f", your time ({tz_display(tz_name)}) under each"
-        self.slot_select.placeholder = (f"Slots: {day_label(self.day)}, in ET{yours}"[:150]
+        self.slot_select.placeholder = (f"Tick every slot you can make on {day_label(self.day)} · ET{yours}"[:150]
                                         if day_open
                                         else f"{day_label(self.day)} (locked)")
         if not self.simple:
@@ -165,17 +174,20 @@ class AvailabilityView(discord.ui.View):
                 day_lines.append(f"{day_label(r['day'])}: closed")
         closes = (f"closes {discord.utils.format_dt(cutoff_of(picked), 'R')}"
                   if day_accepts_signups(self.ctx, run, picked) else "closed")
+        closes += f") · {sum(k[:10] == self.day for k in keys)} ticked"
         if self.simple:
-            parts = [f"**{run['name']}** | Editing **{day_label(self.day)}** ({closes})",
+            parts = [f"**{run['name']}** | Editing **{day_label(self.day)}** ({closes}",
                      f"Tick every slot you can make. Looking for groups of {run['party_size']}.",
                      f"Ticked: {len(keys)} slots | Cutoffs: " + " | ".join(day_lines)]
         else:
             parts = [] if split_roles(player["roles"] if player else "") else [NO_ROLES_WARNING]
             parts += [
-                f"**{run['name']}** | Editing **{day_label(self.day)}** ({closes})",
+                f"**{run['name']}** | Editing **{day_label(self.day)}** ({closes}",
                 f"Prog: **{checkpoint_label(self.checkpoints, prog)}** | {self._character_line()}",
                 f"Ticked: {len(keys)} slots | Cutoffs: " + " | ".join(day_lines)
             ]
+        if not keys:
+            parts.insert(0, NO_SLOTS_WARNING)
         parts += double_booking_lines(db.double_bookings(self.run_id, self.user_id, self.ctx.now()))
         parts += tick_lines(self.ctx, run, keys, limit=18) or ["• none"]
         return clip_message("\n".join(parts), limit)
