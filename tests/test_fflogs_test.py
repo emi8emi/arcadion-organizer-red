@@ -46,7 +46,7 @@ from test_progscore import add_char, synced                                 # no
 
 class Channel:
     def __init__(self):
-        self.sent = []
+        self.sent, self.ids = [], []
 
     async def send(self, content=None, **kw):
         self.sent.append(content)
@@ -61,9 +61,11 @@ def ready(ctx):
     for uid in (2, 3, 4):
         add_char(ctx, uid=uid, name=f"Pal {uid}", fflogs_id=20 + uid)
     ctx.db.upsert_player(5, "No Char", now=NOW)
+    ctx.cfg["home_guild_id"], ctx.cfg["parties_channel_id"] = 100, 600
     chan = Channel()
 
     async def get_channel(cid):
+        chan.ids.append(int(cid))
         return chan
     ctx.get_channel = get_channel
     return chan
@@ -83,6 +85,7 @@ def test_nothing_without_fflogs(ctx):
 
 def test_nothing_without_a_fight_with_fflogs_data(ctx, monkeypatch):
     ctx.fflogs = object()
+    ctx.cfg["home_guild_id"], ctx.cfg["parties_channel_id"] = 100, 600
     monkeypatch.setattr(prog_map, "load_targets", lambda ctx: [])
     it = player(1)
     run_async(fflogs_test.start(ctx, it))
@@ -153,6 +156,7 @@ def test_a_forgotten_test_ends_itself_after_four_hours(ctx, ready):
     assert run_async(fflogs_test.auto_end(ctx)) == []
     ctx.now = lambda: NOW + timedelta(hours=4, minutes=1)
     assert run_async(fflogs_test.auto_end(ctx)) == [pid]
+    assert ready.ids == [600]                                               # the parties channel, not where it was typed
     assert ready.sent == ["<@1> ⏰ Your FFLogs test ran for 4 hours, so I ended it. I'll look for the log in about "
                           "15 minutes."]
 
@@ -225,3 +229,11 @@ def test_picking_someone_in_a_running_test_warns_but_still_starts(ctx, ready):
     assert "⚠ You're already in <@1>'s running test." in mine.render()
     mine.set_members({"3": "Pal 3"})
     assert "⚠ You and <@3> are already in <@1>'s running test." in mine.render()
+
+
+def test_no_parties_channel_no_test(ctx, ready):
+    ctx.cfg["parties_channel_id"] = None
+    it = player(1, channel_id=900)
+    run_async(fflogs_test.start(ctx, it))
+    assert it.response.sent[0]["content"] == ("Test results go to the parties channel, and this server doesn't have "
+                                              "one. Ask an organizer to set it with /settings.")

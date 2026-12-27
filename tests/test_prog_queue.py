@@ -1203,15 +1203,17 @@ def test_an_unsure_notice_asks_for_the_right_log(ctx, make_run, clock, pulls, no
     assert f"fflink:{pa}" in notice_buttons(post)
 
 
-def test_a_test_partys_result_goes_to_the_tester_and_a_copy_to_organizers(ctx, make_run, clock, pulls, notices):
+def test_a_test_partys_result_goes_to_the_parties_channel_and_a_copy_to_organizers(ctx, make_run, clock, pulls,
+                                                                                   notices):
     run, pa, _ = setup_party(ctx, make_run, clock)
     tester_chan = Notices()
-    chans = {77: notices, 555: tester_chan}
+    ctx.cfg["parties_channel_id"] = 555
+    chans = {77: notices, 555: tester_chan, 999: Notices()}
 
     async def get_channel(cid):
         return chans.get(int(cid))
     ctx.get_channel = get_channel
-    ctx.db.add_fflogs_test(pa, 100, 555, 3, "alt", NOW)
+    ctx.db.add_fflogs_test(pa, 100, 999, 3, "alt", NOW)                   # typed in 999: not where it goes
     for i in range(1, 7):
         pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
     _search(ctx, clock, pa)
