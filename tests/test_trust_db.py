@@ -60,3 +60,39 @@ def test_grace_inputs_skip_helper_seats_self_reports_and_other_reasons(ctx, make
     ctx.db.replace_holdbacks(ctx.db.party(pa), "5", [("5", "not_ready", ""), ("6", "tired", "")], ctx.now())
     got = ctx.db.grace_inputs(["4", "5", "6"], run["fight_id"], iso(ctx.now()) + "z", ["not_ready"], 1)
     assert "4" not in got and got["5"]["reported"] is False and got["6"]["reported"] is False
+
+
+def _party_ids(ctx):
+    return {p["discord_id"] for p in ctx.db.trust_inputs(["1", "2", "4", "5"], iso(ctx.now()) + "z")["parties"]}
+
+
+def test_a_no_show_missing_from_the_log_gets_no_party_credit(ctx, make_run, clock):
+    run, pa = setup(ctx, make_run, clock)
+    party = ctx.db.party(pa)
+    ctx.db.replace_holdbacks(party, "6", [("4", "late_noshow", ""), ("5", "late_noshow", "")], ctx.now())
+    ctx.db.set_party_fflogs_members(pa, {"1": True, "2": False, "4": False, "5": True})
+    # 4: reported and not in the log → left out; 5: reported but the log has them; 2: not in the log, nobody reported
+    assert _party_ids(ctx) == {"1", "2", "5"}
+
+
+def test_a_dismissed_no_show_report_does_not_count(ctx, make_run, clock):
+    run, pa = setup(ctx, make_run, clock)
+    ctx.db.replace_holdbacks(ctx.db.party(pa), "6", [("4", "late_noshow", "")], ctx.now())
+    hid = ctx.db.conn.execute("SELECT id FROM party_holdbacks WHERE target_id = '4'").fetchone()["id"]
+    ctx.db.dismiss_holdback(hid, "500", ctx.now())
+    ctx.db.set_party_fflogs_members(pa, {"4": False})
+    assert "4" in _party_ids(ctx)
+
+
+def test_parties_checked_before_members_were_stored_keep_their_credit(ctx, make_run, clock):
+    run, pa = setup(ctx, make_run, clock)
+    ctx.db.replace_holdbacks(ctx.db.party(pa), "6", [("4", "late_noshow", "")], ctx.now())
+    assert "4" in _party_ids(ctx)
+
+
+def test_test_parties_give_no_trust(ctx, make_run, clock):
+    run, pa = setup(ctx, make_run, clock)
+    ctx.db.conn.execute("UPDATE runs SET is_test = 1 WHERE id = ?", (run["id"],))
+    ctx.db.conn.commit()
+    got = ctx.db.trust_inputs(["1"], iso(ctx.now()) + "z")
+    assert got["parties"] == [] and got["claims"] == [] and got["holdbacks"] == []

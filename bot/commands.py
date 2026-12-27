@@ -118,6 +118,17 @@ class PartyGroup(app_commands.Group):
         await handlers.party_dashboard(self.ctx, interaction, name, day)
 
 
+class FFLogsGroup(app_commands.Group):
+    def __init__(self, ctx):
+        super().__init__(name="fflogs", description="FFLogs checks", guild_only=True)
+        self.ctx = ctx
+
+    @app_commands.command(name="test", description="Test the FFLogs check on a party you're playing with now (PF too)")
+    async def test(self, interaction: discord.Interaction):
+        from . import fflogs_test
+        await fflogs_test.start(self.ctx, interaction)
+
+
 class VotesGroup(app_commands.Group):
     def __init__(self, ctx):
         super().__init__(name="votes", description="Organizers: ratings between players", guild_only=True)
@@ -330,6 +341,7 @@ def register(tree, ctx):
         await trust_handlers.trust_command(ctx, interaction, player, content, level)
 
     tree.add_command(PartyGroup(ctx))
+    tree.add_command(FFLogsGroup(ctx))
     tree.add_command(VotesGroup(ctx))
     tree.add_command(FeedbackGroup(ctx))
     tree.add_command(SettingsGroup(ctx))

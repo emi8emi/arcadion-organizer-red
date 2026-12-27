@@ -123,6 +123,19 @@ the database for pair-compatibility work later, but nobody is asked for them and
     * **Alts:** when nobody's brought character turns anything up, the members' other characters are tried, but only
       while this hour's party budget (`prog_party_budget_share`) still covers every party waiting to be searched, at
       `prog_party_search_points` (30, a rough figure) each, on top of this one.
+    * **Party Finder players:** last, the characters named on the party's PF seats (🧾 PF player, below). They are only
+      listed to find the log; their own prog is not stored.
+    * **Is it this party's log?** Each report found is read once more (who played in its pulls of the fight inside
+      the window) and the party's **expected players** in it are counted: a member counts once when any of their
+      linked characters is there, a PF seat when its character is. Below `prog_party_min_members` (4) the report is
+      someone else's (a member playing with another group) and the search goes on to the next character. The
+      result is **sure** from `prog_party_sure_members` (6), else **unsure**; stored as `party_fflogs.confidence`,
+      `expected_found` and `report_code`, with one `party_fflogs_members` row per member (in the log or not). A
+      party with fewer known players than the minimum can't get a result and ends as no logs.
+      Only pulls of the accepted reports (`party_fflogs_reports`: the search's, or a link given by hand) make the
+      party's result, so pulls stored by a prog map scan or `/prog` from another group don't. Each report's players
+      are read once per search; a player FFLogs gives no world for matches by name, as in the scorer. A PF seat
+      naming a member's own character isn't counted twice.
     * **Nothing found:** searched again after 2 h and 12 h (`prog_party_retry_minutes`, logs not uploaded yet), then
       recorded as no logs. **FFLogs trouble** delays the search 10, 20, … minutes (at most 2 h) and gives up after
       `prog_job_max_errors` (12) failures in a row.
@@ -133,7 +146,8 @@ the database for pair-compatibility work later, but nobody is asked for them and
   * **🏁 Ended now** after the search: a waiting search gets the wider window and runs 15 minutes after the
     press (so the last pulls are uploaded); a finished one runs again. Pressed once per party.
   * **Organizers' channel** (no pings; posted by the FFLogs minute loop, once per stored result): how far the party got,
-    how many members had logs, up to 5 report links and the party's thread, with **✅ Correct** / **❌ Wrong** (the latest
+    how many expected players were in the log (an **unsure** result says it may not be this party's and asks for the
+    right log link), up to 5 report links and the party's thread, with **✅ Correct** / **❌ Wrong** (the latest
     press is stored with who and when, `party_fflogs.verdict`). When nothing was found it says so, and **📎 Add log
     link** takes a link an organizer found by hand (also offered on a found result). It is checked first with one
     FFLogs call: refused when the report can't be opened, or has no pulls of the run's fight during the party's window.
@@ -141,6 +155,20 @@ the database for pair-compatibility work later, but nobody is asked for them and
     retries) and the result is recomputed and posted again; with none of them in it the link is kept as
     **unconfirmed**. Stored: `manual_link`, `manual_by`, `manual_utc`, `manual_check` (checking / ok / unconfirmed). A new result (after 🏁) is posted again and needs a new check; a hand-added link is kept. Organizers only;
     the buttons survive restarts. Results stored before migration 0023 are not posted.
+  * **🧾 PF player** (party message, shown while the party has PF seats; party members and organizers): pick the seat,
+    type `Name Surname@World`; checked on the Lodestone and stored on the seat (`party_pf.char_name`, `char_world`,
+    `lodestone_id`, who and when), with a line in the thread. An empty name clears the seat's character. A character
+    that is any linked character of a party member, or already on another PF seat, is refused. Adding the seat stays an organizer's edit (players ask
+    with 🚩 Request help).
+  * **`/fflogs test`** (anyone): a private setup to test the check on any group, Party Finder included. Pick the
+    fight, who else is playing (Discord members; who brings which character, mains by default), PF players as
+    `Name Surname@World` (Lodestone-checked; ➖ PF player removes them; a member's character or a PF player already
+    added is refused, and a member picked after their own PF entry stops ▶ Starting now) and optionally what you're testing, then **▶ Starting now** and
+    **🏁 We're done** (a test ends by itself after 4 hours). The party is a real one in the server's hidden test event
+    for the fight (`runs.is_test`; left out of event lists, `/myschedule`, auto-end, rating prompts, trust and the
+    dashboard; no play time), so the same search, confidence check and notice run. The result is posted in the
+    channel the command ran in, mentioning the tester (who may use ✅ / ❌ / 📎 on it), with a "🧪 Test by" copy in
+    the organizers' channel. Members' reached prog can rise from a test: it is real play. One running test per player.
   * **Undo** of an ended party drops its waiting lookups and its result; the next end looks everyone up again. An
     automatic end can't be undone (it would end again at once): 🏁 is the way to record a later end. It is shown on the dashboard party page next to the players' answers, with
     "⚠ players said more than FFLogs shows" when they overshoot (the misuse signal), and in `/feedback prog`.
@@ -287,6 +315,9 @@ good events. Events, at most one per run and kind:
 - **0, unbacked claim:** 30+ days later FFLogs still does not show it, though the player has played the fight since.
 - **1, party held up:** an ended party whose party-end FFLogs check (one uploader is enough) reached the party's
   target, while the player's claim was not backed by their own logs. This is how players without logs earn trust.
+  Not for a member the party's log doesn't have when a not-dismissed "Late, left early or no-show" report names them
+  for that party (a party checked before `party_fflogs_members` existed keeps the old rule). Test parties
+  (`/fflogs test`) never count.
 - **0, held the party back:** a report that was not dismissed, `not_ready` or `early_wipes` (`needed_helpers` 0.5). A
   party that fell short does not count against anyone without a report.
 

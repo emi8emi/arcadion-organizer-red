@@ -77,9 +77,10 @@ class FakeUser(SimpleNamespace):
 
 
 class FakeInteraction:
-    def __init__(self, user_id=1, name="Tester", organizer=False, role_ids=(), guild_id=100, dm_closed=False):
+    def __init__(self, user_id=1, name="Tester", organizer=False, role_ids=(), guild_id=100, dm_closed=False,
+                 channel_id=None):
         perms = SimpleNamespace(manage_guild=organizer, administrator=False)
-        self.guild_id = guild_id
+        self.guild_id, self.channel_id = guild_id, channel_id
         self.user = FakeUser(id=user_id, display_name=name, guild_permissions=perms,
                              roles=[SimpleNamespace(id=r) for r in role_ids], dms=[], dm_closed=dm_closed,
                              guild=SimpleNamespace(id=guild_id))

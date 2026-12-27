@@ -24,7 +24,7 @@ def list_runs(
     Besides the basics, each run says which of its days are skipped and which days need checking
     (a day with a draft party that nobody has approved yet).
     """
-    where = "r.guild_id = %s"
+    where = "r.guild_id = %s AND r.is_test = 0"         # the /fflogs test event is the bot's own
     params: list = [config.DISCORD_GUILD_ID]
     if month is not None:
         if not MONTH_RE.match(month):
