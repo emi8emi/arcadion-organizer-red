@@ -525,6 +525,8 @@ async def _search_party(ctx, job):
                 ctx.db.finish_prog_job(j["id"], "done", ctx.now())
         return
     waits = ctx.cfg.get("prog_party_retry_minutes", [120, 720])          # logs not uploaded (yet), or they are private
+    if ctx.db.fflogs_test(party["id"]):                # a /fflogs test: one try, so the tester isn't left waiting
+        waits = []
     if job["attempts"] < len(waits):
         log.info("party-end search of %s: nothing in the slot window yet (%d character(s) tried); "
                  "trying again in %d minutes", label, len(brought), waits[job["attempts"]])

@@ -21,7 +21,7 @@ log = logging.getLogger("raidbot")
 TEST_MINUTES = 240             # a test not ended by then ends itself
 MAX_OTHERS = 7
 HEADER = ("🧪 **FFLogs test**: set up who's playing, press **▶ Starting now** when you pull, and **🏁 We're done** "
-          "when you stop. I'll look for the log about {delay} minutes after.")
+          "when you stop. I'll look for the log once, about {delay} minutes after, so upload it right away.")
 NOBODY = ("Nobody in this party has a linked character, so I'd have nothing to look up. Link one with /character "
           "first, or add someone who has one.")
 
@@ -332,7 +332,7 @@ async def auto_end(ctx):
             continue
         try:
             await channel.send(f"<@{test['tester_id']}> ⏰ Your FFLogs test ran for {TEST_MINUTES // 60} hours, so I "
-                               f"ended it. I'll look for the log in about {_delay(ctx)} minutes.",
+                               f"ended it. I'll look for the log once, in about {_delay(ctx)} minutes.",
                                allowed_mentions=discord.AllowedMentions(
                                    users=[discord.Object(id=int(test["tester_id"]))]))
         except Exception:
@@ -363,7 +363,8 @@ async def press_done(ctx, interaction, party_id):
     channel = results_channel(ctx, test["guild_id"])
     where = f"<#{channel}>" if channel else "the parties channel"
     await interaction.response.edit_message(
-        content=f"🏁 Done. I'll look for the log in about {_delay(ctx)} minutes and post the result in {where}.",
+        content=f"🏁 Done. Upload your log now: I'll look for it once, in about {_delay(ctx)} minutes, and post the "
+                f"result in {where}.",
         view=None)
 
 

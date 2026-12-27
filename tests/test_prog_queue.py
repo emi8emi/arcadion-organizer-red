@@ -1226,6 +1226,30 @@ def test_a_test_partys_result_goes_to_the_parties_channel_and_a_copy_to_organize
     assert notices.sent[0]["allowed_mentions"].users is False
 
 
+def test_a_test_party_is_searched_only_once(ctx, make_run, clock, pulls, notices):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ctx.db.add_fflogs_test(pa, 100, 999, 3, "no_upload", NOW)
+    row = _search(ctx, clock, pa)
+    assert row["status"] == "no_logs"                                      # no 2 h / 12 h retries
+    assert ctx.db.queued_prog_jobs_of_party(pa) == []
+
+
+def test_a_test_already_waiting_for_a_retry_still_gets_that_search(ctx, make_run, clock, pulls, notices):
+    """Queued under the old 2 h / 12 h waits: the search it waits for runs (and can find the log) before it ends."""
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    _search(ctx, clock, pa)
+    later(ctx, clock, 121)
+    run_async(prog_queue.run_jobs(ctx))
+    ctx.db.add_fflogs_test(pa, 100, 999, 3, None, NOW)
+    [job] = ctx.db.queued_prog_jobs_of_party(pa)
+    assert job["attempts"] == 2
+    for i in range(1, 7):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    later(ctx, clock, 721)
+    run_async(prog_queue.run_jobs(ctx))
+    assert ctx.db.party_fflogs(pa)["status"] == "checked"
+
+
 def test_the_tester_can_check_their_own_test(ctx, make_run, clock, pulls):
     from bot import fflogs_views
     run, pa, _ = setup_party(ctx, make_run, clock)
