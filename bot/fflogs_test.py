@@ -270,7 +270,7 @@ def begin(ctx, view, now):
     """Make the test party (started now) in the server's hidden test event for the fight. Returns its id; raises
     ValueError with the text to show when it can't start."""
     if ctx.db.open_fflogs_test(view.user_id):
-        raise ValueError("You already have a test running. Press 🏁 We're done on it first.")
+        raise ValueError("You already have a test running. Type /fflogs test to get its buttons back.")
     if view.fight_id is None:
         raise ValueError("Pick the fight first.")
     if not any(view.members.values()):
@@ -314,7 +314,8 @@ def running_text(ctx, party_id):
     party = ctx.db.party(party_id)
     ends = parse_iso(party["started_utc"]) + timedelta(minutes=TEST_MINUTES)
     return (f"🧪 Test running since <t:{int(parse_iso(party['started_utc']).timestamp())}:t>. Have a good prog!\n"
-            f"Press **🏁 We're done** when you stop. If you forget, it ends by itself <t:{int(ends.timestamp())}:R>.")
+            f"Press **🏁 We're done** when you stop. If you forget, it ends by itself <t:{int(ends.timestamp())}:R>.\n"
+            "Lost this message? Type /fflogs test again to get it back.")
 
 
 async def auto_end(ctx):
@@ -431,9 +432,10 @@ def test_fights(ctx):
 async def start(ctx, interaction):
     if not prog_queue.enabled(ctx):
         return await interaction.response.send_message("FFLogs checks are off right now.", ephemeral=True)
-    if ctx.db.open_fflogs_test(interaction.user.id):
-        return await interaction.response.send_message(
-            "You already have a test running. Press 🏁 We're done on it first.", ephemeral=True)
+    running = ctx.db.open_fflogs_test(interaction.user.id)
+    if running:                              # the private message may be dismissed or gone: show it again
+        pid = running["party_id"]
+        return await interaction.response.send_message(running_text(ctx, pid), view=RunningView(pid), ephemeral=True)
     if not results_channel(ctx, interaction.guild_id):
         return await interaction.response.send_message(NO_CHANNEL, ephemeral=True)
     fights = test_fights(ctx)
