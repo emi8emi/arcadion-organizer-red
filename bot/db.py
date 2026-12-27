@@ -2283,6 +2283,17 @@ class DB:
         return self.conn.execute("SELECT * FROM fflogs_tests WHERE tester_id = ? AND ended_utc IS NULL",
                                  (str(tester_id),)).fetchone()
 
+    def running_tests_with(self, discord_ids):
+        """Running /fflogs tests with any of these players in them: rows of discord_id, tester_id."""
+        ids = [str(d) for d in discord_ids]
+        if not ids:
+            return []
+        marks = ",".join("?" for _ in ids)
+        return self.conn.execute(
+            f"""SELECT m.discord_id, t.tester_id FROM fflogs_tests t JOIN party_members m ON m.party_id = t.party_id
+                WHERE t.ended_utc IS NULL AND m.discord_id IN ({marks}) ORDER BY t.created_utc, m.discord_id""",
+            ids).fetchall()
+
     def end_fflogs_test(self, party_id, now):
         with self.conn:
             return self.conn.execute("UPDATE fflogs_tests SET ended_utc = ? WHERE party_id = ? AND ended_utc IS NULL",
