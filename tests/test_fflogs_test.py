@@ -237,3 +237,62 @@ def test_no_parties_channel_no_test(ctx, ready):
     run_async(fflogs_test.start(ctx, it))
     assert it.response.sent[0]["content"] == ("Test results go to the parties channel, and this server doesn't have "
                                               "one. Ask an organizer to set it with /settings.")
+
+
+def test_a_cancelled_test_leaves_nothing_to_search(ctx, ready):
+    _, view = open_setup(ctx)
+    view.set_members({"2": "Pal 2", "3": "Pal 3", "4": "Pal 4"})
+    pid = fflogs_test.begin(ctx, view, NOW)
+    assert fflogs_test.cancel(ctx, pid) is True
+    assert ctx.db.party(pid) is None and ctx.db.fflogs_test(pid) is None
+    assert ctx.db.queued_prog_jobs_of_party(pid) == []
+    assert ctx.db.open_fflogs_test(1) is None                               # free to start another
+    assert ctx.db.running_tests_with(["2"]) == []
+    assert fflogs_test.cancel(ctx, pid) is False
+
+
+def test_a_finished_test_cannot_be_cancelled(ctx, ready):
+    _, view = open_setup(ctx)
+    view.set_members({"2": "Pal 2", "3": "Pal 3", "4": "Pal 4"})
+    pid = fflogs_test.begin(ctx, view, NOW)
+    fflogs_test.finish(ctx, pid, NOW + timedelta(hours=1))
+    assert fflogs_test.cancel(ctx, pid) is False
+    assert len(ctx.db.queued_prog_jobs_of_party(pid)) == 1
+
+
+def test_the_running_message_has_done_and_cancel(ctx, ready):
+    _, view = open_setup(ctx)
+    pid = fflogs_test.begin(ctx, view, NOW)
+    labels = [c.item.label for c in fflogs_test.RunningView(pid).children]
+    assert labels == ["🏁 We're done", "✖ Cancel test"]
+
+
+def test_cancelling_by_button(ctx, ready):
+    _, view = open_setup(ctx)
+    pid = fflogs_test.begin(ctx, view, NOW)
+    stranger = player(9)
+    run_async(fflogs_test.press_cancel(ctx, stranger, pid))
+    assert stranger.response.sent[0]["content"] == "Only the player who started this test can cancel it."
+    assert ctx.db.party(pid) is not None
+    it = player(1)
+    run_async(fflogs_test.press_cancel(ctx, it, pid))
+    assert it.response.edits[0]["content"] == "✖ Test cancelled. Nothing will be looked up or posted."
+    assert ctx.db.party(pid) is None
+
+
+def test_done_says_the_result_goes_to_the_parties_channel(ctx, ready):
+    _, view = open_setup(ctx)
+    pid = fflogs_test.begin(ctx, view, NOW)
+    it = player(1)
+    run_async(fflogs_test.press_done(ctx, it, pid))
+    assert it.response.edits[0]["content"] == ("🏁 Done. I'll look for the log in about 15 minutes and post the "
+                                                "result in <#600>.")
+
+
+def test_not_uploading_logs_is_a_test_option(ctx, ready):
+    from bot import prog_queue
+    assert prog_queue.SCENARIOS["no_upload"] == "Nobody uploads logs"
+    _, view = open_setup(ctx)
+    options = [o.label for c in view.children if getattr(c, "placeholder", "") == "What are you testing? (optional)"
+               for o in c.options]
+    assert "Nobody uploads logs" in options

@@ -163,8 +163,10 @@ the database for pair-compatibility work later, but nobody is asked for them and
   * **`/fflogs test`** (anyone): a private setup to test the check on any group, Party Finder included. Pick the
     fight, who else is playing (Discord members; who brings which character, mains by default), PF players as
     `Name Surname@World` (Lodestone-checked; ➖ PF player removes them; a member's character or a PF player already
-    added is refused, and a member picked after their own PF entry stops ▶ Starting now) and optionally what you're testing, then **▶ Starting now** and
-    **🏁 We're done** (a test ends by itself after 4 hours). The party is a real one in the server's hidden test event
+    added is refused, and a member picked after their own PF entry stops ▶ Starting now) and optionally what you're testing (a normal run, a different character, a member with no linked
+    character, a PF player, nobody uploading logs, logs uploaded late), then **▶ Starting now** and **🏁 We're done**
+    (a test ends by itself after 4 hours). **✖ Cancel test** (the tester or an organizer, while it runs) deletes the
+    test party: nothing is searched, posted or counted. The party is a real one in the server's hidden test event
     for the fight (`runs.is_test`; left out of event lists, `/myschedule`, auto-end, rating prompts, trust and the
     dashboard; no play time), so the same search, confidence check and notice run. The result (and the ⏰ of a
     test that ended itself) is posted in the server's parties channel, never where the command was typed, mentioning

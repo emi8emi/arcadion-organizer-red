@@ -666,6 +666,7 @@ SCENARIOS = {"normal": "Normal run",
              "alt": "I'm playing a different character than the one I picked",
              "no_char": "A member with no linked character",
              "pf": "A PF player typed by hand",
+             "no_upload": "Nobody uploads logs",
              "late": "Logs uploaded late"}
 
 
