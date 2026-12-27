@@ -171,6 +171,8 @@ the database for pair-compatibility work later, but nobody is asked for them and
     the tester (who may use ✅ / ❌ / 📎 on it), with a "🧪 Test by" copy in the organizers' channel; without a parties
     channel the command refuses to start. Members' reached prog can rise from a test, a 📎 link included: it is real
     play, and checking that is part of the test. One running test per player.
+    Picking someone already in another player's running test shows a warning in the setup (one test per group is
+    enough; two post two results for the same log) but doesn't stop the start.
   * **Undo** of an ended party drops its waiting lookups and its result; the next end looks everyone up again. An
     automatic end can't be undone (it would end again at once): 🏁 is the way to record a later end. It is shown on the dashboard party page next to the players' answers, with
     "⚠ players said more than FFLogs shows" when they overshoot (the misuse signal), and in `/feedback prog`.

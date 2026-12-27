@@ -80,9 +80,25 @@ class TestSetupView(discord.ui.View):
         if self.known() < need:
             lines.append(f"⚠ I need at least {need} of the party in the log to call it this party's, and I only know "
                          f"{self.known()} of you. Add party members or PF players.")
+        lines += self.overlap_lines()
         if self.notice:
             lines += ["", self.notice]
         return "\n".join(lines)[:1990]
+
+    def overlap_lines(self):
+        """A warning (not a block) per running test that already has some of this party in it."""
+        by_tester = {}
+        for r in self.ctx.db.running_tests_with(self.members):
+            if r["tester_id"] != self.user_id:
+                by_tester.setdefault(r["tester_id"], []).append(r["discord_id"])
+        lines = []
+        for tester, dids in by_tester.items():
+            names = ["You" if d == self.user_id else f"<@{d}>" for d in sorted(dids, key=lambda d: d != self.user_id)]
+            who = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+            verb = "'re" if who == "You" else (" is" if len(names) == 1 else " are")
+            lines.append(f"⚠ {who}{verb} already in <@{tester}>'s running test. One test per group is enough: two "
+                         "post two results for the same log.")
+        return lines
 
     # ------------------------------------------------------------ components
 

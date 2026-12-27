@@ -211,6 +211,26 @@ def test_a_member_added_after_their_pf_entry_stops_the_start(ctx, ready):
         fflogs_test.begin(ctx, view, NOW)
 
 
+def test_picking_someone_in_a_running_test_warns_but_still_starts(ctx, ready):
+    _, first = open_setup(ctx, uid=2)
+    first.set_members({"3": "Pal 3", "4": "Pal 4"})
+    fflogs_test.begin(ctx, first, NOW)
+    _, view = open_setup(ctx, uid=1)
+    assert "already in" not in view.render()
+    view.set_members({"3": "Pal 3", "4": "Pal 4"})
+    assert ("⚠ <@3> and <@4> are already in <@2>'s running test. One test per group is enough: two post two "
+            "results for the same log.") in view.render()
+    assert fflogs_test.begin(ctx, view, NOW)                                # a warning, not a block
+    fflogs_test.finish(ctx, ctx.db.open_fflogs_test(2)["party_id"], NOW)
+    _, later = open_setup(ctx, uid=5)
+    later.set_members({"3": "Pal 3"})
+    assert "⚠ <@3> is already in <@1>'s running test." in later.render()   # ended tests don't count
+    _, mine = open_setup(ctx, uid=4)
+    assert "⚠ You're already in <@1>'s running test." in mine.render()
+    mine.set_members({"3": "Pal 3"})
+    assert "⚠ You and <@3> are already in <@1>'s running test." in mine.render()
+
+
 def test_no_parties_channel_no_test(ctx, ready):
     ctx.cfg["parties_channel_id"] = None
     it = player(1, channel_id=900)
