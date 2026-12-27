@@ -96,7 +96,7 @@ def test_the_setup_starts_with_you_on_your_main(ctx, ready):
     it, view = open_setup(ctx)
     text = it.response.sent[0]["content"]
     assert text.startswith("🧪 **FFLogs test**: set up who's playing, press **▶ Starting now** when you pull, "
-                           "and **🏁 We're done** when you stop. I'll look for the log about 15 minutes after.")
+                           "and **🏁 We're done** when you stop. I'll look for the log once, about 15 minutes after, so upload it right away.")
     me_main = ctx.db.conn.execute("SELECT id FROM characters WHERE name = 'Me Main'").fetchone()["id"]
     assert view.members == {"1": me_main} and view.fight_id is not None
     assert "Me Main @ Exodus" in text
@@ -171,7 +171,7 @@ def test_a_forgotten_test_ends_itself_after_four_hours(ctx, ready):
     ctx.now = lambda: NOW + timedelta(hours=4, minutes=1)
     assert run_async(fflogs_test.auto_end(ctx)) == [pid]
     assert ready.ids == [600]                                               # the parties channel, not where it was typed
-    assert ready.sent == ["<@1> ⏰ Your FFLogs test ran for 4 hours, so I ended it. I'll look for the log in about "
+    assert ready.sent == ["<@1> ⏰ Your FFLogs test ran for 4 hours, so I ended it. I'll look for the log once, in about "
                           "15 minutes."]
 
 
@@ -299,7 +299,7 @@ def test_done_says_the_result_goes_to_the_parties_channel(ctx, ready):
     pid = fflogs_test.begin(ctx, view, NOW)
     it = player(1)
     run_async(fflogs_test.press_done(ctx, it, pid))
-    assert it.response.edits[0]["content"] == ("🏁 Done. I'll look for the log in about 15 minutes and post the "
+    assert it.response.edits[0]["content"] == ("🏁 Done. Upload your log now: I'll look for it once, in about 15 minutes, and post the "
                                                 "result in <#600>.")
 
 

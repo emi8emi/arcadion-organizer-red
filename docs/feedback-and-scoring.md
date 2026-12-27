@@ -172,7 +172,8 @@ the database for pair-compatibility work later, but nobody is asked for them and
     test that ended itself) is posted in the server's parties channel, never where the command was typed, mentioning
     the tester (who may use ✅ / ❌ / 📎 on it), with a "🧪 Test by" copy in the organizers' channel; without a parties
     channel the command refuses to start. Members' reached prog can rise from a test, a 📎 link included: it is real
-    play, and checking that is part of the test. One running test per player:
+    play, and checking that is part of the test. The log is
+    searched for once (no 2 h and 12 h retries); one uploaded later goes in with 📎. One running test per player:
     typing the command again while it runs brings its message and buttons back (private messages can be dismissed or lost).
     Picking someone already in another player's running test shows a warning in the setup (one test per group is
     enough; two post two results for the same log) but doesn't stop the start.
