@@ -1,7 +1,8 @@
 """/fflogs test: a player checks the FFLogs party check on whatever group they play with (Party Finder included).
 
 They pick the fight, who's playing (Discord members and the character each brings, plus PF players typed as
-Name@World) and what they mean to try, press ▶ Starting now, then 🏁 We're done. The party lives in the server's
+Name@World) and what they mean to try, press ▶ Starting now, then 🏁 We're done (or ✖ Cancel test,
+which throws the test party away). The party lives in the server's
 hidden test event for that fight (`runs.is_test`), so the real search, confidence check and notice run on it; the
 result is posted in the server's parties channel (bot/prog_queue.post_notices). Test parties never count as play, ratings or
 trust.
@@ -304,6 +305,11 @@ def finish(ctx, party_id, now):
     return True
 
 
+def cancel(ctx, party_id):
+    """Throw a running test away: nothing is searched, posted or counted. False when it isn't running."""
+    return ctx.db.delete_running_test(party_id)
+
+
 def running_text(ctx, party_id):
     party = ctx.db.party(party_id)
     ends = parse_iso(party["started_utc"]) + timedelta(minutes=TEST_MINUTES)
@@ -333,19 +339,40 @@ async def auto_end(ctx):
     return ended
 
 
-async def press_done(ctx, interaction, party_id):
+async def _may_press(ctx, interaction, party_id, verb):
+    """The test row when the presser started the test (or organizes); else answers them and returns None."""
     from .handlers import is_organizer
     test = ctx.db.fflogs_test(party_id)
     if test is None:
-        return await interaction.response.send_message("That test is gone.", ephemeral=True)
+        await interaction.response.send_message("That test is gone.", ephemeral=True)
+        return None
     if str(interaction.user.id) != test["tester_id"] and not is_organizer(ctx, interaction.user):
-        return await interaction.response.send_message("Only the player who started this test can end it.",
-                                                       ephemeral=True)
+        await interaction.response.send_message(f"Only the player who started this test can {verb} it.",
+                                                ephemeral=True)
+        return None
+    return test
+
+
+async def press_done(ctx, interaction, party_id):
+    test = await _may_press(ctx, interaction, party_id, "end")
+    if test is None:
+        return
     if not finish(ctx, party_id, ctx.now()):
         return await interaction.response.edit_message(content="This test already ended.", view=None)
+    channel = results_channel(ctx, test["guild_id"])
+    where = f"<#{channel}>" if channel else "the parties channel"
     await interaction.response.edit_message(
-        content=f"🏁 Done. I'll look for the log in about {_delay(ctx)} minutes and post the result in this channel.",
+        content=f"🏁 Done. I'll look for the log in about {_delay(ctx)} minutes and post the result in {where}.",
         view=None)
+
+
+async def press_cancel(ctx, interaction, party_id):
+    if await _may_press(ctx, interaction, party_id, "cancel") is None:
+        return
+    if not cancel(ctx, party_id):
+        return await interaction.response.edit_message(content="This test already ended.", view=None)
+    await interaction.response.edit_message(content="✖ Test cancelled. Nothing will be looked up or posted.",
+                                            view=None)
 
 
 class TestDoneButton(discord.ui.DynamicItem[discord.ui.Button], template=r"fftdone:(?P<party>[0-9]+)"):
@@ -362,10 +389,25 @@ class TestDoneButton(discord.ui.DynamicItem[discord.ui.Button], template=r"fftdo
         await press_done(interaction.client.ctx, interaction, self.party_id)
 
 
+class TestCancelButton(discord.ui.DynamicItem[discord.ui.Button], template=r"fftcancel:(?P<party>[0-9]+)"):
+    def __init__(self, party_id):
+        super().__init__(discord.ui.Button(label="✖ Cancel test", style=discord.ButtonStyle.danger,
+                                           custom_id=f"fftcancel:{party_id}"))
+        self.party_id = int(party_id)
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["party"]))
+
+    async def callback(self, interaction):
+        await press_cancel(interaction.client.ctx, interaction, self.party_id)
+
+
 class RunningView(discord.ui.View):
     def __init__(self, party_id):
         super().__init__(timeout=None)
         self.add_item(TestDoneButton(party_id))
+        self.add_item(TestCancelButton(party_id))
 
 
 # ---------------------------------------------------------------- the command

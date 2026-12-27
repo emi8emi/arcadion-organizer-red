@@ -2299,6 +2299,20 @@ class DB:
             return self.conn.execute("UPDATE fflogs_tests SET ended_utc = ? WHERE party_id = ? AND ended_utc IS NULL",
                                      (iso(now), party_id)).rowcount == 1
 
+    def delete_running_test(self, party_id):
+        """Throw away a /fflogs test still running: its party (the test row, members, PF seats and any queued search
+        go with it) and its slot. False when there is no running test for the party."""
+        with self.conn:
+            row = self.conn.execute(
+                "SELECT p.slot_id FROM fflogs_tests t JOIN parties p ON p.id = t.party_id "
+                "WHERE t.party_id = ? AND t.ended_utc IS NULL", (party_id,)).fetchone()
+            if row is None:
+                return False
+            self.conn.execute("DELETE FROM parties WHERE id = ?", (party_id,))
+            self.conn.execute("DELETE FROM slots WHERE id = ? AND NOT EXISTS (SELECT 1 FROM parties WHERE slot_id = ?)",
+                              (row["slot_id"], row["slot_id"]))
+            return True
+
     def fflogs_tests_to_end(self, before):
         """Tests still running that started before `before`."""
         return self.conn.execute("SELECT * FROM fflogs_tests WHERE ended_utc IS NULL AND created_utc < ? "
