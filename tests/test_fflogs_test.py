@@ -102,12 +102,26 @@ def test_the_setup_starts_with_you_on_your_main(ctx, ready):
     assert "Me Main @ Exodus" in text
 
 
-def test_a_running_test_is_finished_first(ctx, ready):
+def test_the_command_brings_back_a_running_test(ctx, ready):
+    """Private messages get dismissed or lost; typing the command again shows the running test and its buttons."""
     _, view = open_setup(ctx)
-    fflogs_test.begin(ctx, view, NOW)
+    pid = fflogs_test.begin(ctx, view, NOW)
     it = player(1)
     run_async(fflogs_test.start(ctx, it))
-    assert it.response.sent[0]["content"] == "You already have a test running. Press 🏁 We're done on it first."
+    sent = it.response.sent[0]
+    assert sent["content"] == fflogs_test.running_text(ctx, pid) and sent["ephemeral"] is True
+    assert [c.item.custom_id for c in sent["view"].children] == [f"fftdone:{pid}", f"fftcancel:{pid}"]
+    run_async(fflogs_test.press_done(ctx, player(1), pid))
+    _, again = open_setup(ctx)
+    assert isinstance(again, fflogs_test.TestSetupView)                     # ended: a new setup
+
+
+def test_a_leftover_setup_cannot_start_a_second_test(ctx, ready):
+    _, view = open_setup(ctx)
+    _, leftover = open_setup(ctx)
+    fflogs_test.begin(ctx, view, NOW)
+    with pytest.raises(ValueError, match="You already have a test running. Type /fflogs test to get its buttons back."):
+        fflogs_test.begin(ctx, leftover, NOW)
 
 
 def test_starting_makes_a_hidden_test_party(ctx, ready):
