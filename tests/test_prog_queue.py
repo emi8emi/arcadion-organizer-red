@@ -1461,3 +1461,12 @@ def test_queueing_a_search_is_logged(ctx, make_run, clock, pulls, caplog):
     with caplog.at_level(logging.INFO, logger="raidbot"):
         prog_queue.enqueue_party_end(ctx, pa)
     assert any(f"party {pa} " in s and "queued, due " in s and s.endswith(" UTC") for s in search_log(caplog))
+
+
+def test_the_result_names_the_phase_of_the_point(ctx, make_run, clock, pulls, notices):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 7):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(1))]
+    _search(ctx, clock, pa)
+    run_async(prog_queue.run_jobs(ctx))
+    assert "reached **1: P1 Cleanse** (6 of 8" in notices.sent[0]["content"]        # as in the signup menus
