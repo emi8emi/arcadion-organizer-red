@@ -769,7 +769,7 @@ def _maybe_lines(ctx, party_id, maybe, what, test):
 
 def notice_text(ctx, party_id):
     """The organizers' message about a party's FFLogs result, with who checked it or added a log by hand."""
-    from .services import day_label, et_msg, key_clock
+    from .services import checkpoint_label, day_label, et_msg, key_clock
     party, row = ctx.db.party(party_id), ctx.db.party_fflogs(party_id)
     run = ctx.db.run(party["run_id"])
     what = (f"**{run['name']}** party {party['party_index'] + 1}, {day_label(party['slot_key'][:10])} "
@@ -780,8 +780,7 @@ def notice_text(ctx, party_id):
         what = f"the test party of <@{test['tester_id']}>, {et_msg(parse_iso(party['start_utc']))}"
     maybe = ctx.db.party_fflogs_maybe(party_id)
     if row["status"] == "checked":
-        points = {c["idx"]: c["name"] for c in ctx.db.checkpoints(run["fight_id"])}
-        reached = points.get(row["reached_idx"], f"checkpoint {row['reached_idx']}")
+        reached = checkpoint_label(ctx.db.checkpoints(run["fight_id"]), row["reached_idx"])
         links = " · ".join(f"<https://www.fflogs.com/reports/{c}>" for c in _report_codes(ctx, party_id)[:5])
         expected = expected_total(ctx, party_id)
         given = bool(row["report_code"]) and (                     # a person said it is the party's: don't doubt it
