@@ -130,8 +130,11 @@ the database for pair-compatibility work later, but nobody is asked for them and
       linked characters is there, a PF seat when its character is. Below `prog_party_min_members` (4) the report is
       someone else's (a member playing with another group) and the search goes on to the next character. The
       result is **sure** from `prog_party_sure_members` (6), else **unsure**; stored as `party_fflogs.confidence`,
-      `expected_found` and `report_code`, with one `party_fflogs_members` row per member (in the log or not). A
-      party with fewer known players than the minimum can't get a result and ends as no logs.
+      `expected_found` and `report_code`, with one `party_fflogs_members` row per member (in the log or not). When the
+      last try finds no such report, the one with the most of the party in it (at least 2 known players, one of them a
+      member) is **asked about** instead (`party_fflogs_maybe`, migration 0036): the notice lists who of the party is in
+      it, who isn't, who has no linked character, and who else is, with **✅ Yes, it's ours** (it is read like a link
+      given by hand) / **❌ Not ours** (not offered again). Nothing is read from it before ✅; the first answer counts.
       Only pulls of the accepted reports (`party_fflogs_reports`: the search's, or a link given by hand) make the
       party's result, so pulls stored by a prog map scan or `/prog` from another group don't. Each report's players
       are read once per search; a player FFLogs gives no world for matches by name, as in the scorer. A PF seat
@@ -165,7 +168,8 @@ the database for pair-compatibility work later, but nobody is asked for them and
     `Name Surname@World` (Lodestone-checked; ➖ PF player removes them; a member's character or a PF player already
     added is refused, and a member picked after their own PF entry stops ▶ Starting now) and optionally what you're testing (a normal run, a different character, a member with no linked
     character, a PF player, nobody uploading logs, logs uploaded late), then **▶ Starting now** and **🏁 We're done**
-    (a test ends by itself after 4 hours). **✖ Cancel test** (the tester or an organizer, while it runs) deletes the
+    (a test ends by itself after 4 hours). Members without a linked character are named in the setup, and starting
+    with fewer than `prog_party_min_members` known players asks "Start anyway?" once. **✖ Cancel test** (the tester or an organizer, while it runs) deletes the
     test party: nothing is searched, posted or counted. The party is a real one in the server's hidden test event
     for the fight (`runs.is_test`; left out of event lists, `/myschedule`, auto-end, rating prompts, trust and the
     dashboard; no play time), so the same search, confidence check and notice run. The result (and the ⏰ of a
@@ -173,7 +177,7 @@ the database for pair-compatibility work later, but nobody is asked for them and
     the tester (who may use ✅ / ❌ / 📎 on it), with a "🧪 Test by" copy in the organizers' channel; without a parties
     channel the command refuses to start. Members' reached prog can rise from a test, a 📎 link included: it is real
     play, and checking that is part of the test. The log is
-    searched for once (no 2 h and 12 h retries); one uploaded later goes in with 📎. One running test per player:
+    searched for once (no 2 h and 12 h retries), 15 minutes after the end or right after **🔎 Look now**; one uploaded later goes in with 📎. One running test per player:
     typing the command again while it runs brings its message and buttons back (private messages can be dismissed or lost).
     Picking someone already in another player's running test shows a warning in the setup (one test per group is
     enough; two post two results for the same log) but doesn't stop the start.

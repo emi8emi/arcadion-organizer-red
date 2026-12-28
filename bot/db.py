@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 35
+REQUIRED_SCHEMA_VERSION = 36
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -1284,6 +1284,12 @@ class DB:
             self.conn.execute(f"UPDATE prog_jobs SET {bump}due_utc = ?, last_error = ? WHERE id = ?",
                               (iso(due), (error or "")[:300] or None, job_id))
 
+    def rush_party_search(self, party_id, now):
+        """Make the party's waiting FFLogs search due now. False when none is waiting."""
+        with self.conn:
+            return self.conn.execute("UPDATE prog_jobs SET due_utc = ? WHERE party_id = ? AND status = 'queued' "
+                                     "AND report_code IS NULL", (iso(now), party_id)).rowcount > 0
+
     def count_fflogs_find(self, lodestone_id, found, now):
         """A party search listed this character's reports: did they have the party's pulls?"""
         with self.conn:
@@ -2118,6 +2124,7 @@ class DB:
                 "WHERE party_id = ? AND status = 'queued'", (iso(now), party_id))
             self.conn.execute("DELETE FROM party_fflogs WHERE party_id = ?", (party_id,))
             self.conn.execute("DELETE FROM party_fflogs_reports WHERE party_id = ?", (party_id,))
+            self.conn.execute("DELETE FROM party_fflogs_maybe WHERE party_id = ?", (party_id,))
             self.conn.execute("DELETE FROM party_fflogs_members WHERE party_id = ?", (party_id,))
             self.conn.execute("UPDATE party_pf SET in_log = NULL WHERE party_id = ?", (party_id,))
             self.conn.execute(
@@ -2214,6 +2221,29 @@ class DB:
     def party_fflogs_reports(self, party_id):
         return {r["code"] for r in self.conn.execute("SELECT code FROM party_fflogs_reports WHERE party_id = ?",
                                                      (party_id,)).fetchall()}
+
+    def set_party_fflogs_maybe(self, party_id, code, players):
+        """A log to ask about: maybe the party's, with too few known players in it. `players`: [[name, world], ...]."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO party_fflogs_maybe (party_id, code, players) VALUES (?, ?, ?) ON CONFLICT (party_id) "
+                "DO UPDATE SET code = EXCLUDED.code, players = EXCLUDED.players, answer = NULL, answered_by = NULL, "
+                "answered_utc = NULL", (party_id, code, json.dumps(players)))
+
+    def party_fflogs_maybe(self, party_id):
+        return self.conn.execute("SELECT * FROM party_fflogs_maybe WHERE party_id = ?", (party_id,)).fetchone()
+
+    def answer_party_fflogs_maybe(self, party_id, answer, by, now):
+        """'yes' / 'no': is the log the party's? False when it was answered already (the first press counts)."""
+        with self.conn:
+            return self.conn.execute(
+                "UPDATE party_fflogs_maybe SET answer = ?, answered_by = ?, answered_utc = ? "
+                "WHERE party_id = ? AND answer IS NULL", (answer, str(by), iso(now), party_id)).rowcount == 1
+
+    def drop_open_fflogs_maybe(self, party_id):
+        """Stop asking (another log was given, or a new search found the party's)."""
+        with self.conn:
+            self.conn.execute("DELETE FROM party_fflogs_maybe WHERE party_id = ? AND answer IS NULL", (party_id,))
 
     def set_pf_in_log(self, party_id, found):
         """{party_pf id: whether its character was in the party's log}."""
