@@ -172,7 +172,7 @@ def test_a_forgotten_test_ends_itself_after_four_hours(ctx, ready):
     assert run_async(fflogs_test.auto_end(ctx)) == [pid]
     assert ready.ids == [600]                                               # the parties channel, not where it was typed
     assert ready.sent == ["<@1> ⏰ Your FFLogs test ran for 4 hours, so I ended it. I'll look for the log once, in about "
-                          "15 minutes."]
+                          "15 minutes. Already uploaded? Press **🔎 Look now**."]
 
 
 def test_members_picked_earlier_stay_ticked_in_the_member_select(ctx, ready):
@@ -300,7 +300,7 @@ def test_done_says_the_result_goes_to_the_parties_channel(ctx, ready):
     it = player(1)
     run_async(fflogs_test.press_done(ctx, it, pid))
     assert it.response.edits[0]["content"] == ("🏁 Done. Upload your log now: I'll look for it once, in about 15 minutes, and post the "
-                                                "result in <#600>.")
+                                                "result in <#600>. Already uploaded? Press **🔎 Look now**.")
 
 
 def test_not_uploading_logs_is_a_test_option(ctx, ready):
@@ -310,3 +310,85 @@ def test_not_uploading_logs_is_a_test_option(ctx, ready):
     options = [o.label for c in view.children if getattr(c, "placeholder", "") == "What are you testing? (optional)"
                for o in c.options]
     assert "Nobody uploads logs" in options
+
+
+def test_a_member_without_a_character_gets_their_own_warning(ctx, ready):
+    _, view = open_setup(ctx)
+    view.set_members({"2": "Pal 2", "5": "No Char"})
+    assert "⚠ <@5> has no linked character, so I can't find them in the log." in view.render()
+    _, mine = open_setup(ctx, uid=5)
+    assert "⚠ You have no linked character, so I can't find you in the log." in mine.render()
+
+
+def test_starting_with_too_few_known_players_asks_once(ctx, ready):
+    _, view = open_setup(ctx)
+    view.fight_id = view.fights[0][0]
+    view.set_members({"2": "Pal 2", "5": "No Char"})
+    labels = lambda: [getattr(c, "label", None) for c in view.children]      # noqa: E731
+    run_async(view.go(player(1)))
+    assert ctx.db.open_fflogs_test(1) is None
+    assert "**Start anyway?**" in view.render() and "▶ Start anyway" in labels()
+    view.set_members({"2": "Pal 2", "3": "Pal 3"})                           # changed: asks again
+    view.sync()
+    assert "▶ Starting now" in labels() and "Start anyway?" not in view.render()
+    run_async(view.go(player(1)))
+    run_async(view.go(player(1)))
+    assert ctx.db.open_fflogs_test(1) is not None
+
+
+def test_enough_known_players_start_right_away(ctx, ready):
+    _, view = open_setup(ctx)
+    view.fight_id = view.fights[0][0]
+    view.set_members({"2": "Pal 2", "3": "Pal 3", "4": "Pal 4"})
+    run_async(view.go(player(1)))
+    assert ctx.db.open_fflogs_test(1) is not None
+
+
+def test_tests_are_logged(ctx, ready, caplog):
+    import logging
+    _, view = open_setup(ctx)
+    view.set_members({"2": "Pal 2", "5": "No Char"})
+    with caplog.at_level(logging.INFO, logger="raidbot"):
+        pid = fflogs_test.begin(ctx, view, NOW)
+        fflogs_test.cancel(ctx, pid)
+        pid2 = fflogs_test.begin(ctx, view, NOW)
+        ctx.now = lambda: NOW + timedelta(hours=4, minutes=1)
+        run_async(fflogs_test.auto_end(ctx))
+    lines = [r.getMessage() for r in caplog.records]
+    assert any(s.startswith(f"FFLogs test party {pid} started by 1:") and s.endswith("3 players, 2 known") for s in lines)
+    assert f"FFLogs test party {pid} cancelled" in lines
+    assert f"FFLogs test party {pid2} ended by itself after 4 hours" in lines
+
+
+def _custom_ids(view):
+    return [c.item.custom_id for c in view.children]
+
+
+def test_look_now_runs_the_search_right_away(ctx, ready):
+    from bot.db import iso
+    _, view = open_setup(ctx)
+    pid = fflogs_test.begin(ctx, view, NOW)
+    it = player(1)
+    run_async(fflogs_test.press_done(ctx, it, pid))
+    assert it.response.edits[0]["content"].endswith("Already uploaded? Press **🔎 Look now**.")
+    assert _custom_ids(it.response.edits[0]["view"]) == [f"fftnow:{pid}"]
+    stranger = player(9)
+    run_async(fflogs_test.press_look_now(ctx, stranger, pid))
+    assert stranger.response.sent[0]["content"] == "Only the player who started this test can rush it."
+    assert ctx.db.prog_job(ctx.db.queued_prog_jobs_of_party(pid)[0]["id"])["due_utc"] > iso(ctx.now())
+    it = player(1)
+    run_async(fflogs_test.press_look_now(ctx, it, pid))
+    assert it.response.edits[0]["content"] == "🔎 Looking for your log now. I'll post the result in <#600> in a minute or two."
+    assert it.response.edits[0]["view"] is None
+    assert ctx.db.prog_job(ctx.db.queued_prog_jobs_of_party(pid)[0]["id"])["due_utc"] == iso(ctx.now())
+
+
+def test_look_now_after_the_search_says_so(ctx, ready):
+    _, view = open_setup(ctx)
+    pid = fflogs_test.begin(ctx, view, NOW)
+    fflogs_test.finish(ctx, pid, NOW)
+    job = ctx.db.queued_prog_jobs_of_party(pid)[0]
+    ctx.db.finish_prog_job(job["id"], "no_logs", NOW)
+    it = player(1)
+    run_async(fflogs_test.press_look_now(ctx, it, pid))
+    assert it.response.edits[0]["content"] == "I already looked for this log. The result is in <#600>."

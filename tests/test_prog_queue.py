@@ -59,7 +59,7 @@ def pulls(monkeypatch):
     async def players(ctx, code, encounters, start, end):
         table.reads.append(code)
         names = table.players if table.players is not None else list(table)
-        return {(n.lower(), "exodus") for n in names}
+        return {(n.lower(), "" if n == "Limit Break" else "exodus"): n for n in names}      # as FFLogs has it
     monkeypatch.setattr(prog_queue, "report_players", players)
 
     async def fake(async_query, doc, state, name, encounter, **kw):
@@ -1335,3 +1335,129 @@ def test_report_players_match_worlds_like_the_scorer(ctx, make_run, clock, monke
     players = run_async(prog_queue.report_players(ctx, "X", {1074}, start, start + timedelta(hours=2)))
     found, by = prog_queue.expected_found(ctx, pa, players)
     assert found == 2 and by["1"] and by["2"]
+
+
+# ---------------------------------------------------------------- a log with too few known players is asked about
+
+def _three_in_the_log(ctx, make_run, clock, pulls, test=True):
+    """Party A's log has three of its players and a stranger; member 8 has no linked character."""
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ctx.db.conn.execute("DELETE FROM characters WHERE discord_id = '8'")
+    ctx.db.conn.commit()
+    if test:
+        ctx.db.add_fflogs_test(pa, 100, 999, 3, "normal", NOW)
+    ctx.cfg["parties_channel_id"] = 555
+    for i in range(1, 4):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    pulls.players = ["Char 1", "Char 2", "Char 3", "Tah'kho Stranger", "Limit Break"]
+    return pa
+
+
+def _press(ctx, button, pa, uid=3):
+    from types import SimpleNamespace
+
+    from conftest import player
+    it = player(uid)
+    it.client = SimpleNamespace(ctx=ctx)
+    run_async(button(pa).callback(it))
+    return it
+
+
+def test_a_log_with_too_few_known_players_is_asked_about(ctx, make_run, clock, pulls, notices):
+    pa = _three_in_the_log(ctx, make_run, clock, pulls)
+    assert _search(ctx, clock, pa)["status"] == "no_logs"
+    run_async(prog_queue.run_jobs(ctx))
+    post = notices.sent[0]
+    text = post["content"]
+    assert ("I found a log that might be yours, but I only recognize 3 of your party in it, and I need 4 to be "
+            "sure.") in text
+    assert "https://www.fflogs.com/reports/R" in text and "found no logs" not in text
+    assert "✅ Char 1 @ Exodus" in text and "➖ Char 4 @ Exodus: not in it" in text
+    assert "❔ <@8>: no linked character, so I can't look for them" in text
+    assert "**Also in the log:** Tah'kho Stranger\n" in text                # Limit Break isn't a player
+    assert notice_buttons(post) == [f"ffyes:{pa}", f"ffno:{pa}", f"fflink:{pa}"]
+    assert progscore.get_scores(ctx.db, char_named(ctx, "Char 1")["id"], 1074) is None        # nothing read yet
+
+
+def test_yes_reads_the_log_as_the_partys(ctx, make_run, clock, pulls, notices):
+    from bot.fflogs_views import FFLogsNoButton, FFLogsYesButton
+    pa = _three_in_the_log(ctx, make_run, clock, pulls)
+    pf = add_pf(ctx, pa, "Pf Pal")
+    pulls.players = ["Char 1", "Char 2", "Pf Pal"]
+    del pulls["Char 3"]
+    _search(ctx, clock, pa)
+    run_async(prog_queue.run_jobs(ctx))                                     # the question is posted
+    stranger = _press(ctx, FFLogsYesButton, pa, uid=5)
+    assert "Only organizers" in stranger.response.sent[0]["content"]
+    it = _press(ctx, FFLogsYesButton, pa)
+    assert "✅ <@3> says this is the party's log. I'm reading it now" in it.response.edits[0]["content"]
+    assert [c.item.custom_id for c in it.response.edits[0]["view"].children] == [f"fflink:{pa}"]
+    again = _press(ctx, FFLogsNoButton, pa)                                 # on the other copy of the message
+    assert "✅ <@3> says" in again.response.edits[0]["content"]
+    notices.sent.clear()
+    run_async(prog_queue.run_jobs(ctx))
+    run_async(prog_queue.run_jobs(ctx))
+    row = ctx.db.party_fflogs(pa)
+    assert (row["status"], row["reached_idx"], row["expected_found"]) == ("checked", 5, 3)
+    assert ctx.db.party_pf(pa)[0]["id"] == pf and ctx.db.party_pf(pa)[0]["in_log"] == 1
+    text = notices.sent[0]["content"]
+    assert "(3 of 9 expected players in the log)" in text and "I'm not sure" not in text
+
+
+def test_no_drops_the_log(ctx, make_run, clock, pulls, notices):
+    from bot.fflogs_views import FFLogsNoButton
+    pa = _three_in_the_log(ctx, make_run, clock, pulls)
+    _search(ctx, clock, pa)
+    it = _press(ctx, FFLogsNoButton, pa)
+    assert "❌ <@3> says the log I found isn't this party's." in it.response.edits[0]["content"]
+    assert ctx.db.queued_prog_jobs_of_party(pa) == [] and ctx.db.party_fflogs_reports(pa) == set()
+    prog_queue.enqueue_party_end(ctx, pa)                                   # searched again: not offered twice
+    later(ctx, clock, 16)
+    run_async(prog_queue.run_jobs(ctx))
+    assert ctx.db.party_fflogs_maybe(pa)["answer"] == "no"
+
+
+def test_one_known_player_is_not_worth_asking(ctx, make_run, clock, pulls, notices):
+    pa = _three_in_the_log(ctx, make_run, clock, pulls)
+    pulls.players = ["Char 1", "Some One"]
+    _search(ctx, clock, pa)
+    assert ctx.db.party_fflogs_maybe(pa) is None
+    run_async(prog_queue.run_jobs(ctx))
+    assert "found no logs" in notices.sent[0]["content"]
+
+
+def test_an_event_partys_log_is_asked_about_after_the_retries(ctx, make_run, clock, pulls, notices):
+    pa = _three_in_the_log(ctx, make_run, clock, pulls, test=False)
+    assert _search(ctx, clock, pa) is None and ctx.db.party_fflogs_maybe(pa) is None
+    for minutes in (121, 721):
+        due(ctx, clock, minutes)
+    run_async(prog_queue.run_jobs(ctx))
+    text = notices.sent[0]["content"]
+    assert "I found a log that might be this party's, but I only recognize 3 of its players in it" in text
+    assert "📜 FFLogs for **" in text and "party 1" in text
+
+
+def test_reopening_a_party_forgets_the_log_asked_about(ctx, make_run, clock, pulls):
+    pa = _three_in_the_log(ctx, make_run, clock, pulls, test=False)
+    ctx.db.set_party_fflogs_maybe(pa, "R", [["Char 1", "Exodus"]])
+    end(ctx, pa)
+    assert ctx.db.undo_end_party(pa, NOW, 1)
+    assert ctx.db.party_fflogs_maybe(pa) is None
+
+
+def test_a_link_given_by_hand_counts_pf_players_and_alts(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_pf(ctx, pa, "Pf Pal")
+    alt = add_alt(ctx, 2, "Alt Two", 3002)
+    players = {("char 1", ""): "Char 1", ("alt two", ""): "Alt Two", ("pf pal", ""): "Pf Pal"}
+    present = prog_queue.mark_present(ctx, pa, players)
+    assert sorted(c["name"] for c in present) == ["Alt Two", "Char 1"]
+    assert ctx.db.party_pf(pa)[0]["in_log"] == 1
+
+
+def test_queueing_a_search_is_logged(ctx, make_run, clock, pulls, caplog):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    end(ctx, pa)
+    with caplog.at_level(logging.INFO, logger="raidbot"):
+        prog_queue.enqueue_party_end(ctx, pa)
+    assert any(f"party {pa} " in s and "queued, due " in s and s.endswith(" UTC") for s in search_log(caplog))

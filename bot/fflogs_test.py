@@ -22,6 +22,7 @@ TEST_MINUTES = 240             # a test not ended by then ends itself
 MAX_OTHERS = 7
 HEADER = ("🧪 **FFLogs test**: set up who's playing, press **▶ Starting now** when you pull, and **🏁 We're done** "
           "when you stop. I'll look for the log once, about {delay} minutes after, so upload it right away.")
+LOOK_NOW = "Already uploaded? Press **🔎 Look now**."
 NOBODY = ("Nobody in this party has a linked character, so I'd have nothing to look up. Link one with /character "
           "first, or add someone who has one.")
 
@@ -49,6 +50,7 @@ class TestSetupView(discord.ui.View):
         self.pf = []
         self.scenario = None
         self.notice = ""
+        self.asked = None                                       # the party "Start anyway?" was asked about
         self.sync()
 
     async def interaction_check(self, interaction):
@@ -64,6 +66,13 @@ class TestSetupView(discord.ui.View):
 
     def known(self):
         return sum(1 for c in self.members.values() if c is not None) + len(self.pf)
+
+    def asking(self):
+        """Whether ▶ was pressed with this very party while too few of it are known (a changed party asks again)."""
+        return self.asked == self._party()
+
+    def _party(self):
+        return dict(self.members), list(self.pf)
 
     def render(self):
         ctx = self.ctx
@@ -81,9 +90,17 @@ class TestSetupView(discord.ui.View):
         if self.known() < need:
             lines.append(f"⚠ I need at least {need} of the party in the log to call it this party's, and I only know "
                          f"{self.known()} of you. Add party members or PF players.")
+        unlinked = [did for did, cid in self.members.items() if cid is None]
+        if self.user_id in unlinked:
+            lines.append("⚠ You have no linked character, so I can't find you in the log. Link one with /character.")
+        lines += [f"⚠ <@{did}> has no linked character, so I can't find them in the log." for did in unlinked
+                  if did != self.user_id]
         lines += self.overlap_lines()
         if self.notice:
             lines += ["", self.notice]
+        if self.asking():
+            lines += ["", f"**Start anyway?** With only {self.known()} of you known I can't be sure which log is yours"
+                      + (", so I'd show you the one I find and ask." if self.known() >= prog_queue.MAYBE_MIN else ".")]
         return "\n".join(lines)[:1990]
 
     def overlap_lines(self):
@@ -142,7 +159,7 @@ class TestSetupView(discord.ui.View):
             drop = discord.ui.Button(label="➖ PF player", style=discord.ButtonStyle.secondary, row=4)
             drop.callback = self.drop_pf
             self.add_item(drop)
-        go = discord.ui.Button(label="▶ Starting now", style=discord.ButtonStyle.success, row=4,
+        go = discord.ui.Button(label="▶ Start anyway" if self.asking() else "▶ Starting now", style=discord.ButtonStyle.success, row=4,
                                disabled=self.fight_id is None)
         go.callback = self.go
         self.add_item(go)
@@ -187,6 +204,10 @@ class TestSetupView(discord.ui.View):
         await interaction.response.edit_message(content="Cancelled. Nothing was started.", view=None)
 
     async def go(self, interaction):
+        if (self.known() < self.ctx.cfg.get("prog_party_min_members", 4) and any(self.members.values())
+                and not self.asking()):
+            self.asked = self._party()
+            return await self.redraw(interaction)
         try:
             pid = begin(self.ctx, self, self.ctx.now())
         except ValueError as e:
@@ -292,6 +313,9 @@ def begin(ctx, view, now):
         ctx.db.set_pf_character(seat, name, world, lodestone_id, view.user_id, now)
     ctx.db.set_party_started(pid, now)
     ctx.db.add_fflogs_test(pid, view.guild_id, view.channel_id, view.user_id, view.scenario, now)
+    log.info("FFLogs test party %s started by %s: %s, %d players, %d known", pid, view.user_id,
+             next((name for fid, name in view.fights if fid == view.fight_id), "?"),
+             len(view.members) + len(view.pf), view.known())
     return pid
 
 
@@ -307,7 +331,10 @@ def finish(ctx, party_id, now):
 
 def cancel(ctx, party_id):
     """Throw a running test away: nothing is searched, posted or counted. False when it isn't running."""
-    return ctx.db.delete_running_test(party_id)
+    gone = ctx.db.delete_running_test(party_id)
+    if gone:
+        log.info("FFLogs test party %s cancelled", party_id)
+    return gone
 
 
 def running_text(ctx, party_id):
@@ -327,17 +354,23 @@ async def auto_end(ctx):
         if not finish(ctx, test["party_id"], ctx.now()):
             continue
         ended.append(test["party_id"])
+        log.info("FFLogs test party %s ended by itself after %d hours", test["party_id"], TEST_MINUTES // 60)
         channel = await find_channel(ctx, results_channel(ctx, test["guild_id"]), warn=False)
         if channel is None:
             continue
         try:
             await channel.send(f"<@{test['tester_id']}> ⏰ Your FFLogs test ran for {TEST_MINUTES // 60} hours, so I "
-                               f"ended it. I'll look for the log once, in about {_delay(ctx)} minutes.",
-                               allowed_mentions=discord.AllowedMentions(
+                               f"ended it. I'll look for the log once, in about {_delay(ctx)} minutes. {LOOK_NOW}",
+                               view=LookNowView(test["party_id"]), allowed_mentions=discord.AllowedMentions(
                                    users=[discord.Object(id=int(test["tester_id"]))]))
         except Exception:
             log.warning("could not tell the tester that FFLogs test %s ended", test["party_id"], exc_info=True)
     return ended
+
+
+def _where(ctx, test):
+    channel = results_channel(ctx, test["guild_id"])
+    return f"<#{channel}>" if channel else "the parties channel"
 
 
 async def _may_press(ctx, interaction, party_id, verb):
@@ -360,12 +393,22 @@ async def press_done(ctx, interaction, party_id):
         return
     if not finish(ctx, party_id, ctx.now()):
         return await interaction.response.edit_message(content="This test already ended.", view=None)
-    channel = results_channel(ctx, test["guild_id"])
-    where = f"<#{channel}>" if channel else "the parties channel"
     await interaction.response.edit_message(
         content=f"🏁 Done. Upload your log now: I'll look for it once, in about {_delay(ctx)} minutes, and post the "
-                f"result in {where}.",
-        view=None)
+                f"result in {_where(ctx, test)}. {LOOK_NOW}",
+        view=LookNowView(party_id))
+
+
+async def press_look_now(ctx, interaction, party_id):
+    """The log is up already: search on the next minute instead of waiting."""
+    test = await _may_press(ctx, interaction, party_id, "rush")
+    if test is None:
+        return
+    if ctx.db.rush_party_search(party_id, ctx.now()):
+        text = f"🔎 Looking for your log now. I'll post the result in {_where(ctx, test)} in a minute or two."
+    else:
+        text = f"I already looked for this log. The result is in {_where(ctx, test)}."
+    await interaction.response.edit_message(content=text, view=None)
 
 
 async def press_cancel(ctx, interaction, party_id):
@@ -403,6 +446,26 @@ class TestCancelButton(discord.ui.DynamicItem[discord.ui.Button], template=r"fft
 
     async def callback(self, interaction):
         await press_cancel(interaction.client.ctx, interaction, self.party_id)
+
+
+class LookNowButton(discord.ui.DynamicItem[discord.ui.Button], template=r"fftnow:(?P<party>[0-9]+)"):
+    def __init__(self, party_id):
+        super().__init__(discord.ui.Button(label="🔎 Look now", style=discord.ButtonStyle.primary,
+                                           custom_id=f"fftnow:{party_id}"))
+        self.party_id = int(party_id)
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(int(match["party"]))
+
+    async def callback(self, interaction):
+        await press_look_now(interaction.client.ctx, interaction, self.party_id)
+
+
+class LookNowView(discord.ui.View):
+    def __init__(self, party_id):
+        super().__init__(timeout=None)
+        self.add_item(LookNowButton(party_id))
 
 
 class RunningView(discord.ui.View):

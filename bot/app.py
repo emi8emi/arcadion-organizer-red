@@ -21,12 +21,13 @@ from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs, watch_
 from .snapshots import take_due_snapshots
 from .panel import PanelButton
 from .views import RatePartyButton
-from .fflogs_test import TestCancelButton, TestDoneButton
+from .fflogs_test import LookNowButton, TestCancelButton, TestDoneButton
 from .parties import auto_end_parties
 from .party_views import (PartyEditButton, PartyEndedButton, PartyFinishedButton, PartyHelpButton, PartyPfButton, PartyStartedButton,
                           WhySwappedButton)
 from .confirm_views import CancelButton, ConfirmButton
-from .fflogs_views import FFLogsCorrectButton, FFLogsLinkButton, FFLogsWrongButton
+from .fflogs_views import (FFLogsCorrectButton, FFLogsLinkButton, FFLogsNoButton, FFLogsWrongButton,
+                           FFLogsYesButton)
 from .confirmations import send_confirmation_reminders
 from .threads_cleanup import cleanup_threads
 from .retries import run_due
@@ -92,9 +93,10 @@ class RaidBot(discord.Client):
             log.warning("ORGANIZER_ROLE_ID / REMINDER_CHANNEL_ID / PARTIES_CHANNEL_ID are set but GUILD_ID is not, so "
                         "they belong to no server and are ignored. Set GUILD_ID (your home server) or configure "
                         "each server with /settings.")
-        self.add_dynamic_items(AnnounceButton, RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, PartyPfButton, TestDoneButton, TestCancelButton, WhySwappedButton,
+        self.add_dynamic_items(AnnounceButton, RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, PartyPfButton, TestDoneButton, TestCancelButton, LookNowButton, WhySwappedButton,
                                PartyStartedButton, PartyFinishedButton,
-                               FFLogsCorrectButton, FFLogsWrongButton, FFLogsLinkButton,
+                               FFLogsCorrectButton, FFLogsWrongButton, FFLogsLinkButton, FFLogsYesButton,
+                               FFLogsNoButton,
                                ConfirmButton, CancelButton, PanelButton)           # the thread buttons keep working after a restart
         self.reminder_loop.start()
         self.prog_loop.start()

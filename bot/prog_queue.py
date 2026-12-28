@@ -9,6 +9,7 @@ each time, and gives up after prog_job_max_errors. Hand-given logs are one job p
 The reached prog only ever goes up, and is stored apart from the prog a player selected, which is never changed here.
 """
 import asyncio
+import json
 import logging
 from datetime import timedelta
 
@@ -22,6 +23,7 @@ from .votes import party_end
 log = logging.getLogger("raidbot")
 
 BACKOFF_FFLOGS = timedelta(minutes=10)
+MAYBE_MIN = 2                                 # known players a too-small log needs to be asked about
 RATE_LIMIT_WAIT = timedelta(minutes=15)       # FFLogs points come back over the hour
 
 
@@ -208,8 +210,11 @@ def _queue_search(ctx, party):
         return 0
     fight_id = ctx.db.run(party["run_id"])["fight_id"]
     due = ctx.now() + timedelta(minutes=ctx.cfg.get("prog_party_delay_minutes", 15))
-    return int(bool(ctx.db.enqueue_prog_job(lead["id"], "party_end", due, ctx.now(), fight_id=fight_id,
-                                            party_id=party_id, window=party_window(ctx, party))))
+    queued = ctx.db.enqueue_prog_job(lead["id"], "party_end", due, ctx.now(), fight_id=fight_id, party_id=party_id,
+                                     window=party_window(ctx, party))
+    if queued:
+        log.info("party-end search of %s: queued, due %s UTC", _party_label(ctx, party), due.strftime("%H:%M"))
+    return int(bool(queued))
 
 
 def _candidates(ctx, party_id):
@@ -388,18 +393,18 @@ def _encounters(ctx, fight_id, doc):
 
 
 async def report_players(ctx, code, encounters, start, end):
-    """{(name, world)} (lower case) of the players in the report's pulls of these encounters that started inside
-    [start, end]. One FFLogs call."""
+    """{(name, world) in lower case: name as written} of the players in the report's pulls of these encounters that
+    started inside [start, end]. One FFLogs call."""
     from .prog_scorer import PLAYER_META_QUERY
     meta = ((await ctx.fflogs.query(PLAYER_META_QUERY % " server", {"code": code})) or {}).get("reportData") or {}
     meta = meta.get("report")
     if not meta:
-        return set()
+        return {}
     lo, hi = start.timestamp() * 1000, end.timestamp() * 1000
     ids = {i for f in meta.get("fights") or [] if f.get("encounterID") in encounters
            and lo <= (meta.get("startTime") or 0) + (f.get("startTime") or 0) <= hi
            for i in f.get("friendlyPlayers") or []}
-    return {(a["name"].lower(), _flat(a.get("server"))) for a in (meta.get("masterData") or {}).get("actors") or []
+    return {(a["name"].lower(), _flat(a.get("server"))): a["name"] for a in (meta.get("masterData") or {}).get("actors") or []
             if a.get("type") == "Player" and a["id"] in ids}
 
 
@@ -453,7 +458,7 @@ async def _try(ctx, char, doc, fight_id, start, end, party_id, read):
         found, _ = expected_found(ctx, party_id, here)
         if found >= need:
             kept.append(code)
-            players |= here
+            players |= set(here)
         else:
             log.info("party-end search of party %s: report %s (through %s) has %d of the party's expected players; "
                      "not this party's", party_id, code, char["name"], found)
@@ -511,6 +516,7 @@ async def _search_party(ctx, job):
                 break
     if codes:
         ctx.db.add_party_fflogs_reports(party["id"], codes)
+        ctx.db.drop_open_fflogs_maybe(party["id"])
         ctx.db.set_pf_in_log(party["id"], {s["id"]: _has(players, s["char_name"], s["char_world"])
                                            for s in _pf_seats(ctx, party["id"])})
     others = [c for c in ctx.db.party_member_characters(party["id"]).values() if c is not None]
@@ -533,10 +539,65 @@ async def _search_party(ctx, job):
         ctx.db.retry_prog_job(job["id"], ctx.now() + timedelta(minutes=waits[job["attempts"]]),
                               "no pulls in the slot yet")
         return
-    log.info("party-end search of %s: no logs found after %d tries; giving up", label, job["attempts"] + 1)
+    maybe = _suggest(ctx, party["id"], read)
+    if maybe:
+        log.info("party-end search of %s: no sure log after %d tries; asking about report %s", label,
+                 job["attempts"] + 1, maybe)
+    else:
+        log.info("party-end search of %s: no logs found after %d tries; giving up", label, job["attempts"] + 1)
     for j in ctx.db.queued_prog_jobs_of_party(party["id"]):
         if j["report_code"] is None:
             ctx.db.finish_prog_job(j["id"], "no_logs", ctx.now())
+
+
+NOT_PLAYERS = {("multiple players", ""), ("limit break", "")}         # FFLogs lists these as players
+
+
+def _suggest(ctx, party_id, read):
+    """No report had enough of the party in it: keep the one with the most (at least two known players, one of them a
+    member whose prog can be read) to ask about. Never one already accepted or turned down. Returns its code or
+    None."""
+    before = ctx.db.party_fflogs_maybe(party_id)
+    skip = ctx.db.party_fflogs_reports(party_id) | ({before["code"]} if before and before["answer"] else set())
+    best, best_found = None, MAYBE_MIN - 1
+    for code, players in read.items():
+        found, by_member = expected_found(ctx, party_id, players)
+        if code not in skip and any(by_member.values()) and found > best_found:
+            best, best_found = code, found
+    if best is None:
+        ctx.db.drop_open_fflogs_maybe(party_id)
+        return None
+    ctx.db.set_party_fflogs_maybe(party_id, best, [[name, key[1]] for key, name in read[best].items()
+                                                   if key not in NOT_PLAYERS])
+    return best
+
+
+def maybe_players(row):
+    """The players of a party_fflogs_maybe row, shaped like report_players."""
+    return {(name.lower(), world): name for name, world in json.loads(row["players"])}
+
+
+def mark_present(ctx, party_id, players):
+    """The members' characters among `players` (the one they brought first, else another linked one) for a log that a
+    person says is the party's. Its Party Finder players are marked as in the log."""
+    present = []
+    for did, brought in ctx.db.party_member_characters(party_id).items():
+        chars = ([brought] if brought else []) + ch.list_characters(ctx.db, did)
+        here = next((c for c in chars if _has(players, c["name"], c["world"])), None)
+        if here:
+            present.append(here)
+    ctx.db.set_pf_in_log(party_id, {s["id"]: True for s in _pf_seats(ctx, party_id)
+                                    if _has(players, s["char_name"], s["char_world"])})
+    return present
+
+
+def accept_maybe(ctx, party_id, by):
+    """✅ on the log asked about: it is the party's. Queues reading it; False when it was answered already."""
+    if not ctx.db.answer_party_fflogs_maybe(party_id, "yes", by, ctx.now()):
+        return False
+    row = ctx.db.party_fflogs_maybe(party_id)
+    queue_report(ctx, party_id, row["code"], mark_present(ctx, party_id, maybe_players(row)))
+    return True
 
 
 def finalize_party(ctx, party_id):
@@ -620,9 +681,9 @@ async def check_report(ctx, party_id, code):
         return (f"Its pulls of {fight['name']} are not during this party (between <t:{int(lo.timestamp())}:f> and "
                 f"<t:{int(hi.timestamp())}:t>)."), []
     ids = {i for f in inside for i in f.get("friendlyPlayers") or []}
-    names = {a["name"].lower() for a in meta["masterData"]["actors"] if a.get("type") == "Player" and a["id"] in ids}
-    present = [c for c in ctx.db.party_member_characters(party_id).values() if c and c["name"].lower() in names]
-    return None, present
+    players = {(a["name"].lower(), ""): a["name"] for a in meta["masterData"]["actors"]
+               if a.get("type") == "Player" and a["id"] in ids}
+    return None, mark_present(ctx, party_id, players)
 
 
 def queue_report(ctx, party_id, code, chars):
@@ -672,6 +733,40 @@ SCENARIOS = {"normal": "Normal run",
              "late": "Logs uploaded late"}
 
 
+def _maybe_lines(ctx, party_id, maybe, what, test):
+    """The question about a log with too few known players: who of the party is in it, and who else."""
+    players = maybe_players(maybe)
+    found, _ = expected_found(ctx, party_id, players)
+    need = ctx.cfg.get("prog_party_min_members", 4)
+    lines = [("📜 I found a log that might be yours, but I only recognize "
+              f"{found} of your party in it, and I need {need} to be sure." if test else
+              f"📜 FFLogs for {what}: I found a log that might be this party's, but I only recognize {found} of its "
+              f"players in it, and I need {need} to be sure."),
+             f"Log: <https://www.fflogs.com/reports/{maybe['code']}>", "",
+             "**Your party**" if test else "**The party**"]
+    known = set()
+    for did, brought in ctx.db.party_member_characters(party_id).items():
+        chars = ([brought] if brought else []) + ch.list_characters(ctx.db, did)
+        here = next((c for c in chars if _has(players, c["name"], c["world"])), None)
+        known |= {c["name"].lower() for c in chars}
+        if here:
+            lines.append(f"✅ {ch.label(here)}")
+        elif chars:
+            lines.append(f"➖ {ch.label(chars[0])}: not in it")
+        else:
+            lines.append(f"❔ <@{did}>: no linked character, so I can't look for them")
+    for s in _pf_seats(ctx, party_id):
+        known.add(s["char_name"].lower())
+        there = _has(players, s["char_name"], s["char_world"])
+        lines.append(f"{'✅' if there else '➖'} {s['char_name']} @ {s['char_world']} (PF)" + ("" if there else ": not in it"))
+    others = [name for (low, _), name in players.items() if low not in known]
+    if others:
+        more = f" and {len(others) - 10} more" if len(others) > 10 else ""
+        lines.append("\n**Also in the log:** " + ", ".join(others[:10]) + more)
+    lines.append("\nIs this your party's log?" if test else "\nIs this the party's log?")
+    return lines
+
+
 def notice_text(ctx, party_id):
     """The organizers' message about a party's FFLogs result, with who checked it or added a log by hand."""
     from .services import day_label, et_msg, key_clock
@@ -683,12 +778,16 @@ def notice_text(ctx, party_id):
     test = ctx.db.fflogs_test(party_id)
     if test:
         what = f"the test party of <@{test['tester_id']}>, {et_msg(parse_iso(party['start_utc']))}"
+    maybe = ctx.db.party_fflogs_maybe(party_id)
     if row["status"] == "checked":
         points = {c["idx"]: c["name"] for c in ctx.db.checkpoints(run["fight_id"])}
         reached = points.get(row["reached_idx"], f"checkpoint {row['reached_idx']}")
         links = " · ".join(f"<https://www.fflogs.com/reports/{c}>" for c in _report_codes(ctx, party_id)[:5])
         expected = expected_total(ctx, party_id)
-        if row["confidence"] == "unsure":
+        given = bool(row["report_code"]) and (                     # a person said it is the party's: don't doubt it
+            (maybe and maybe["answer"] == "yes" and maybe["code"] == row["report_code"])
+            or f"/reports/{row['report_code']}" in (row["manual_link"] or ""))
+        if row["confidence"] == "unsure" and not given:
             head = (f"📜 FFLogs for {what}{again}: reached **{reached}**, but only {row['expected_found']} of "
                     f"{expected} expected players are in the log, so I'm not sure it's this party's. "
                     "Add the right log link if you have one.")
@@ -699,6 +798,17 @@ def notice_text(ctx, party_id):
             head = (f"📜 FFLogs for {what}{again}: reached **{reached}** ({row['members_checked']}/"
                     f"{row['members_total']} members with logs). Is that right?")
         lines = [head, f"Logs: {links or 'none'}"]
+    elif maybe and maybe["answer"] is None:
+        lines = _maybe_lines(ctx, party_id, maybe, what, test)
+    elif maybe and maybe["answer"] == "yes":
+        reading = bool(ctx.db.queued_prog_jobs_of_party(party_id))
+        lines = [f"📜 FFLogs for {what}: ✅ <@{maybe['answered_by']}> says this is the party's log. "
+                 + ("I'm reading it now and will post the result here." if reading else
+                    "I couldn't read any pulls of the party's linked characters in it. Add another log link if you "
+                    "have one."), f"Log: <https://www.fflogs.com/reports/{maybe['code']}>"]
+    elif maybe:
+        lines = [f"🔎 FFLogs for {what}: ❌ <@{maybe['answered_by']}> says the log I found isn't this party's. Add the "
+                 "right log link if you have one."]
     else:
         lines = [f"🔎 FFLogs found no logs for {what}{again} ({row['members_total']} members; logs may be private, "
                  "not uploaded, or nobody has a linked character). Add a log link if you have one."]
@@ -720,7 +830,7 @@ async def post_notices(ctx):
     """Post each new FFLogs result to its server's organizers' channel (no pings: it is not urgent). A server without
     a usable channel just doesn't get it. Returns how many were posted."""
     import discord
-    from .fflogs_views import notice_view
+    from .fflogs_views import party_view
     from .services import find_channel, server_setting
     posted = 0
     for r in ctx.db.party_fflogs_to_post():
@@ -729,7 +839,7 @@ async def post_notices(ctx):
         if party is None:
             continue
         guild_id = ctx.db.run(party["run_id"])["guild_id"]
-        text, view = notice_text(ctx, r["party_id"]), notice_view(ctx.db.party_fflogs(r["party_id"]))
+        text, view = notice_text(ctx, r["party_id"]), party_view(ctx, r["party_id"])
         test = ctx.db.fflogs_test(r["party_id"])
         if test:                                      # a /fflogs test: the tester gets it in the parties channel
             from .fflogs_test import results_channel

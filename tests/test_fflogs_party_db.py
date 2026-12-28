@@ -1,4 +1,4 @@
-"""Schema 35: who the log showed, how sure, PF characters and FFLogs test parties."""
+"""Schema 35 and 36: who the log showed, how sure, PF characters and FFLogs test parties."""
 from datetime import timedelta
 
 from bot import db as dbmod
@@ -11,8 +11,8 @@ def _party(ctx, make_run):
     return run, ctx.db.create_manual_party(slot["id"], 1, NOW, None)
 
 
-def test_the_schema_is_35():
-    assert dbmod.REQUIRED_SCHEMA_VERSION == 35
+def test_the_schema_is_36():
+    assert dbmod.REQUIRED_SCHEMA_VERSION == 36
 
 
 def test_a_result_without_confidence_keeps_it_empty(ctx, make_run):
