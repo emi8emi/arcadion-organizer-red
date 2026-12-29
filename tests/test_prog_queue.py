@@ -48,6 +48,7 @@ class Table(dict):
     def __init__(self):
         super().__init__()
         self.reads = []                                # report codes whose players were read
+        self.running = []                              # starts (epoch ms) of pulls FFLogs still marks as going
 
 
 @pytest.fixture
@@ -59,7 +60,8 @@ def pulls(monkeypatch):
     async def players(ctx, code, encounters, start, end):
         table.reads.append(code)
         names = table.players if table.players is not None else list(table)
-        return {(n.lower(), "" if n == "Limit Break" else "exodus"): n for n in names}      # as FFLogs has it
+        return ({(n.lower(), "" if n == "Limit Break" else "exodus"): n for n in names},     # as FFLogs has it
+                list(table.running))
     monkeypatch.setattr(prog_queue, "report_players", players)
 
     async def fake(async_query, doc, state, name, encounter, **kw):
@@ -1332,7 +1334,7 @@ def test_report_players_match_worlds_like_the_scorer(ctx, make_run, clock, monke
                 "masterData": {"actors": [{"id": 1, "name": "Char 1", "type": "Player", "server": None},
                                           {"id": 2, "name": "Char 2", "type": "Player", "server": "Exodus "}]}}}}
     ctx.fflogs = Meta()
-    players = run_async(prog_queue.report_players(ctx, "X", {1074}, start, start + timedelta(hours=2)))
+    players, _ = run_async(prog_queue.report_players(ctx, "X", {1074}, start, start + timedelta(hours=2)))
     found, by = prog_queue.expected_found(ctx, pa, players)
     assert found == 2 and by["1"] and by["2"]
 
@@ -1470,3 +1472,92 @@ def test_the_result_names_the_phase_of_the_point(ctx, make_run, clock, pulls, no
     _search(ctx, clock, pa)
     run_async(prog_queue.run_jobs(ctx))
     assert "reached **1: P1 Cleanse** (6 of 8" in notices.sent[0]["content"]        # as in the signup menus
+
+
+# ---------------------------------------------------------------- whichever linked character is in the log
+
+def test_a_member_on_another_linked_character_is_read_and_counted(ctx, make_run, clock, pulls, notices):
+    """The party's log has members 3 and 4 on alts they did not pick: both are read, counted and get the prog."""
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_char(ctx, uid=3, name="Alt Three", fflogs_id=3003)
+    add_char(ctx, uid=4, name="Alt Four", fflogs_id=3004)
+    names = ["Char 1", "Char 2", "Alt Three", "Alt Four", "Char 5", "Char 6"]
+    for name in names:
+        pulls[name] = [(_inside(ctx, pa), UP_TO(5))]
+    row = _search(ctx, clock, pa)
+    assert (row["expected_found"], row["members_checked"], row["confidence"]) == (6, 6, "sure")
+    for name in ("Alt Three", "Alt Four"):
+        assert progscore.get_scores(ctx.db, char_named(ctx, name)["id"], 1074)["confirmed_idx"] == 5
+
+
+def test_a_result_resting_on_alts_still_links_its_log(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_char(ctx, uid=1, name="Alt One", fflogs_id=3001)
+    end(ctx, pa)
+    ctx.db.add_party_fflogs_reports(pa, ["R"])
+    _save_pulls(ctx, "Alt One", "R", _inside(ctx, pa), UP_TO(5))
+    assert prog_queue._report_codes(ctx, pa) == ["R"]
+
+
+def test_a_member_who_played_two_characters_has_both_read(ctx, make_run, clock, pulls):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    add_char(ctx, uid=2, name="Alt Two", fflogs_id=3002)
+    present = prog_queue.mark_present(ctx, pa, {("char 2", ""): "Char 2", ("alt two", ""): "Alt Two"})
+    assert [c["name"] for c in present] == ["Char 2", "Alt Two"]
+
+
+# ---------------------------------------------------------------- a log that is still being uploaded
+
+def test_a_search_waits_for_a_pull_that_is_still_going(ctx, make_run, clock, pulls, caplog):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 7):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    end(ctx, pa)
+    prog_queue.enqueue_party_end(ctx, pa)
+    later(ctx, clock, 16)
+    pulls.running = [ms(ctx.now() - timedelta(minutes=5))]
+    with caplog.at_level(logging.INFO, logger="raidbot"):
+        run_async(prog_queue.run_jobs(ctx))
+    assert ctx.db.party_fflogs(pa) is None                               # no result from half a pull
+    job = next(j for j in ctx.db.queued_prog_jobs_of_party(pa))
+    assert job["attempts"] == 0                                          # not one of the "nothing uploaded" tries
+    assert any("still going" in s for s in search_log(caplog))
+    pulls.running = []
+    later(ctx, clock, 10)
+    run_async(prog_queue.run_jobs(ctx))
+    assert ctx.db.party_fflogs(pa)["reached_idx"] == 5
+
+
+def test_report_players_tells_which_pulls_are_still_going(ctx, make_run, clock):
+    """Only this fight's; one from over 30 minutes ago had its upload cut off and must not hold the result."""
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    start = parse_iso(ctx.db.party(pa)["start_utc"])
+    ctx.now = lambda: start + timedelta(minutes=50)
+
+    class Meta:
+        async def query(self, q, v):
+            return {"reportData": {"report": {
+                "startTime": ms(start), "masterData": {"actors": []},
+                "fights": [{"encounterID": 1074, "startTime": 1000, "inProgress": True},
+                           {"encounterID": 1074, "startTime": 2_400_000, "inProgress": False},
+                           {"encounterID": 1074, "startTime": 2_700_000, "inProgress": True},
+                           {"encounterID": 9, "startTime": 2_700_000, "inProgress": True}]}}}
+    ctx.fflogs = Meta()
+    _, going = run_async(prog_queue.report_players(ctx, "X", {1074}, start, start + timedelta(hours=2)))
+    assert going == [ms(start) + 2_700_000]
+
+
+# ---------------------------------------------------------------- the same pull uploaded twice
+
+def test_a_pull_in_two_logs_is_one_cleanup_pass(ctx, make_run, clock, pulls):
+    from bot import cleanup_passes
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    char, t = char_named(ctx, "Char 1"), int(_inside(ctx, pa))
+    doc = progscore.load_doc(ctx.cfg, ctx.db.fight(1))
+    pull = {"highest": 10, "kill": False}
+    state = {"pulls": {"A#1": {**pull, "at": t}, "B#4": {**pull, "at": t + 2000},      # two uploads of one pull
+                       "A#2": {**pull, "at": t + 900_000}}}
+    ctx.db.upsert_progress(char["lodestone_id"], 1, {"checkpoint_idx": 10}, NOW)
+    ctx.db.save_cleanup_passes(char["lodestone_id"], 1, cleanup_passes.with_times(cleanup_passes.from_state(doc, state),
+                                                                                  state), "h", full=True)
+    assert ctx.db.cleanup_passes([char["lodestone_id"]], 1, "h")[char["lodestone_id"]][5] == 2

@@ -187,3 +187,18 @@ def test_an_already_scored_pull_is_not_scored_again(ctx, tmp_path, full):
     got = run_async(cp.count(prog_map.CostMeter(logs), ctx, ann(ctx), uwu, [("R1", 1000, fpull(1, 1074, 2, 20.0))],
                              {5: 3}, {}, {}, scored={("R1", 1): 6}))
     assert got == {5: [("R1", 1)]} and scored_count(calls) == 0
+
+
+TWICE = [("R1", 1000, fpull(1, 1074, 3, 50.0)), ("R2", 3000, fpull(1, 1074, 3, 50.0))]       # one pull, two uploads
+
+
+def test_the_same_pull_in_another_log_is_not_a_second_pass(ctx, tmp_path):
+    cands = TWICE + [("R1", 900_000, fpull(2, 1074, 3, 50.0))]
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN, "R2": ANN}), real(ctx, tmp_path, "UWU"), cands, {5: 3})
+    assert len(got[5]) == 2
+
+
+def test_another_upload_of_a_known_pull_is_not_a_pass(ctx, tmp_path):
+    got = do_count(ctx, ScriptedLogs(actors={"R1": ANN, "R2": ANN}), real(ctx, tmp_path, "UWU"), TWICE, {5: 3},
+                   known={5: {("R1", 1)}})
+    assert got == {5: []}

@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 36
+REQUIRED_SCHEMA_VERSION = 37
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -1483,8 +1483,31 @@ class DB:
             out.setdefault(p["checkpoint_idx"], set()).add((p["report_code"], p["fight_no"]))
         return (r["passes_hash"] if r else None), out
 
+    def pass_times(self, lodestone_id, fight_id):
+        """{cleanup idx: [(report code, start ms)]} of the stored passes whose start is known."""
+        out = {}
+        for p in self.conn.execute("SELECT checkpoint_idx, report_code, pulled_ms FROM cleanup_passes WHERE "
+                                   "lodestone_id = ? AND fight_id = ? AND pulled_ms IS NOT NULL", (lodestone_id, fight_id)):
+            out.setdefault(p["checkpoint_idx"], []).append((p["report_code"], p["pulled_ms"]))
+        return out
+
+    def pass_counts(self, lodestone_ids, fight_id):
+        """{lodestone: {cleanup idx: passes}}, whatever prog points they were counted with. The same pull uploaded in
+        two logs starts at the same moment in both and counts once."""
+        from .cleanup_passes import SAME_PULL_MS
+        out = {}
+        for r in self.conn.execute(
+                "SELECT lodestone_id, checkpoint_idx, COUNT(*) AS n FROM (SELECT lodestone_id, checkpoint_idx, "
+                "report_code, LAG(report_code) OVER w AS before, pulled_ms - LAG(pulled_ms) OVER w AS gap "
+                "FROM cleanup_passes WHERE fight_id = ? AND lodestone_id = ANY(?) "
+                "WINDOW w AS (PARTITION BY lodestone_id, checkpoint_idx ORDER BY pulled_ms, report_code)) p "
+                "WHERE gap IS NULL OR gap > ? OR before = report_code GROUP BY lodestone_id, checkpoint_idx", (fight_id, list(lodestone_ids), SAME_PULL_MS)):
+            out.setdefault(r["lodestone_id"], {})[r["checkpoint_idx"]] = r["n"]
+        return out
+
     def save_cleanup_passes(self, lodestone_id, fight_id, passes, points_hash, full):
-        """Add pulls that got past cleanup points ({idx: [(code, fight no)]}); a pull is stored once. A `full` read
+        """Add pulls that got past cleanup points ({idx: [(code, fight no)]}, or with the pull's
+        start in ms as a third item); a pull is stored once per report. A `full` read
         marks the fight counted with `points_hash`, starting over when the stored counts were made with other points."""
         with self.conn:
             if full:
@@ -1494,10 +1517,13 @@ class DB:
                     self.conn.execute("DELETE FROM cleanup_passes WHERE lodestone_id = ? AND fight_id = ?",
                                       (lodestone_id, fight_id))
             for idx, pulls in passes.items():
-                for code, fight_no in pulls:
+                for code, fight_no, *at in pulls:
                     self.conn.execute("INSERT INTO cleanup_passes (lodestone_id, fight_id, checkpoint_idx, report_code, "
-                                      "fight_no) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                                      (lodestone_id, fight_id, idx, code, fight_no))
+                                      "fight_no, pulled_ms) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (lodestone_id, "
+                                      "fight_id, checkpoint_idx, report_code, fight_no) DO UPDATE SET "
+                                      "pulled_ms = COALESCE(cleanup_passes.pulled_ms, EXCLUDED.pulled_ms)",
+                                      (lodestone_id, fight_id, idx, code, fight_no,
+                                       int(at[0]) if at and at[0] else None))
             if full:
                 self.conn.execute("UPDATE character_progress SET passes_hash = ? WHERE lodestone_id = ? AND fight_id = ?",
                                   (points_hash, lodestone_id, fight_id))
@@ -1510,11 +1536,9 @@ class DB:
         out = {r["lodestone_id"]: {} for r in self.conn.execute(
             "SELECT lodestone_id FROM character_progress WHERE fight_id = ? AND lodestone_id = ANY(?) "
             "AND passes_hash = ?", (fight_id, list(lodestone_ids), points_hash))}
-        for r in self.conn.execute("SELECT lodestone_id, checkpoint_idx, COUNT(*) AS n FROM cleanup_passes "
-                                   "WHERE fight_id = ? AND lodestone_id = ANY(?) GROUP BY lodestone_id, checkpoint_idx",
-                                   (fight_id, list(lodestone_ids))):
-            if r["lodestone_id"] in out:
-                out[r["lodestone_id"]][r["checkpoint_idx"]] = r["n"]
+        for lodestone_id, counts in self.pass_counts(lodestone_ids, fight_id).items():
+            if lodestone_id in out:
+                out[lodestone_id] = counts
         return out
 
     def fight_dates(self, lodestone_ids, fight_id):

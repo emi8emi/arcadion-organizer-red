@@ -24,6 +24,7 @@ only. Needs fflogs_api.py and progpoints.py next to it.
 import asyncio
 import copy
 import re
+import time
 
 try:
     from . import progpoints as pp
@@ -61,7 +62,8 @@ PLAYER_META_QUERY = """
 query ($code: String!) {
   reportData { report(code: $code) {
     startTime
-    fights { id name startTime endTime kill fightPercentage bossPercentage encounterID difficulty friendlyPlayers }
+    fights { id name startTime endTime kill fightPercentage bossPercentage encounterID difficulty friendlyPlayers
+             inProgress }
     masterData { actors { id name type subType%s } abilities { gameID name } }
   } }
 }"""
@@ -139,10 +141,21 @@ def _flat(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
+RUNNING_MAX_MS = 30 * 60 * 1000       # no pull lasts longer: one still marked as going then had its upload cut off
+
+
+def still_going(report_start, fight, now_ms=None):
+    """Is this pull of a live log still being fought or uploaded? Scoring it now would keep half a pull for good."""
+    now_ms = time.time() * 1000 if now_ms is None else now_ms
+    at = (report_start or 0) + (fight.get("startTime") or 0)
+    return bool(fight.get("inProgress")) and now_ms - at < RUNNING_MAX_MS
+
+
 def player_pulls(client, code, name, encounter, server=None, difficulty=None):
     """-> (meta, [fights]): the pulls of `encounter` in this report that the player was in.
     With `server` (name or slug), same-name players from other worlds are told apart when FFLogs reports a world.
-    With `difficulty` (the file's `fflogs.difficulty`), only pulls of it: normal mode shares the savage encounter id."""
+    With `difficulty` (the file's `fflogs.difficulty`), only pulls of it: normal mode shares the savage encounter id.
+    A pull that is still going (a live log) is left out: it is read once it is over."""
     meta = None
     if server:
         try:
@@ -155,7 +168,8 @@ def player_pulls(client, code, name, encounter, server=None, difficulty=None):
            if a.get("type") == "Player" and a["name"].lower() == name.lower()
            and (not server or not a.get("server") or _flat(a["server"]) == _flat(server))}
     fights = [f for f in meta["fights"] if f.get("encounterID") == encounter and ids & set(f.get("friendlyPlayers") or [])
-              and (not difficulty or f.get("difficulty") == difficulty)]
+              and (not difficulty or f.get("difficulty") == difficulty)
+              and not still_going(meta.get("startTime"), f)]
     return meta, fights
 
 

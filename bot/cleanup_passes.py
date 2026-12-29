@@ -2,6 +2,8 @@
 reliably), counted from the pulls a scan already has. Seating (`trust.place`) holds a player at the first cleanup
 they have not proven. Design: docs/superpowers/specs/2026-12-10-cleanup-passes-design.md."""
 TAG = "cleanup"
+SAME_PULL_MS = 60_000       # two logs' pulls of one character starting this close are one pull uploaded twice: nobody
+#                             gets past a cleanup and pulls again within a minute
 
 
 def counted_with(doc):
@@ -60,14 +62,20 @@ def _summary_decides(doc, idx):
             and not any(p["phase"] == phase and not _summary_sees(doc, p) for p in after))
 
 
-async def count(meter, ctx, char, target, cands, need, known, cache, scored=None):
+def _seen(code, at, times):
+    """Is this pull in another log already counted?"""
+    return any(c != code and abs(at - t) <= SAME_PULL_MS for c, t in times)
+
+
+async def count(meter, ctx, char, target, cands, need, known, cache, scored=None, known_ms=None):
     """{cleanup idx: [(code, fight id)]}: up to need[idx] pulls the character was in that got past it, leaving out
     the pulls already stored for it (`known`: {idx: {(code, fight id)}}). Pulls whose summary is already past it count free; then pulls that ended in the cleanup's own phase
     (or that the summary cannot place) are scored, furthest first, until enough passed, one did not (the rest got less far), or `cleanup_score_cap`
     pulls were scored in this call (one fight of a scan; `scored`: {(code, fight id): idx} of pulls already scored,
     such as the scan's best pull, which cost nothing again). A cleanup whose next point starts a new phase is never
     scored: the summary already shows whether a pull got there. New player-list lookups stop at
-    `prog_best_pull_candidates` reports, as for the best pull."""
+    `prog_best_pull_candidates` reports, as for the best pull. A pull that starts with one already counted (`known_ms`:
+    {idx: [(code, start ms)]}, or `known` ones among `cands`) is the same pull in another log and is skipped."""
     from . import prog_map
     budget = ctx.cfg.get("cleanup_score_cap", 10)
     lookups = ctx.cfg.get("prog_best_pull_candidates", 25)
@@ -93,17 +101,24 @@ async def count(meter, ctx, char, target, cands, need, known, cache, scored=None
             inside[k] = bool(await prog_map._actor_ids(meter, code, char, cache) & set(f.get("friendlyPlayers") or []))
         return inside[k]
 
+    def start(p):
+        return p[1] + (p[2].get("startTime") or 0)
+
     out = {}
     for c in sorted(need):
         got = []
         mine = known.get(c, set())
+        times = list((known_ms or {}).get(c, ())) + [(p[0], start(p)) for p in cands
+                                                    if (p[0], p[2]["id"]) in mine]
         free = sorted((p for p in cands if summary(p[2]) > c and (p[0], p[2]["id"]) not in mine),
-                      key=lambda p: p[1] + (p[2].get("startTime") or 0), reverse=True)
-        for code, _, f in free:
+                      key=start, reverse=True)
+        for p in free:
+            code, _, f = p
             if len(got) >= need[c]:
                 break
-            if await was_in(code, f):
+            if not _seen(code, start(p), times) and await was_in(code, f):
                 got.append((code, f["id"]))
+                times.append((code, start(p)))
         if _summary_decides(target.doc, c):
             out[c] = got
             continue
@@ -111,10 +126,11 @@ async def count(meter, ctx, char, target, cands, need, known, cache, scored=None
         # ended after the last point a summary shows before the cleanup, or the summary cannot place the pull
         same = sorted((p for p in cands if (p[0], p[2]["id"]) not in mine and summary(p[2]) in (base, -1)),
                       key=lambda p: prog_map.rank_key(p[2], target), reverse=True)
-        for code, _, f in same:
+        for p in same:
+            code, _, f = p
             if len(got) >= need[c]:
                 break
-            if not await was_in(code, f):
+            if _seen(code, start(p), times) or not await was_in(code, f):
                 continue
             k = (code, f["id"])
             if k not in scored:
@@ -125,6 +141,7 @@ async def count(meter, ctx, char, target, cands, need, known, cache, scored=None
             if scored[k] is None or scored[k] <= c:
                 break
             got.append(k)
+            times.append((code, start(p)))
         out[c] = got
     return out
 
@@ -142,3 +159,10 @@ def from_state(doc, state):
             if pull.get("kill") or (pull.get("highest") is not None and pull["highest"] > c):
                 out.setdefault(c, []).append((code, int(fid)))
     return out
+
+
+def with_times(passes, state):
+    """from_state's passes with each pull's start: {cleanup idx: [(code, fight id, start ms or None)]}, as stored."""
+    pulls = state.get("pulls", {})
+    return {c: [(code, fid, pulls[f"{code}#{fid}"].get("at") or None) for code, fid in got]
+            for c, got in passes.items()}

@@ -183,10 +183,13 @@ class TestSetupView(discord.ui.View):
         await self.redraw(interaction)
 
     async def pick_chars(self, interaction):
+        picked = {}
         for value in interaction.data["values"]:
             did, cid = value.split(":")
-            if did in self.members:
-                self.members[did] = int(cid)
+            picked.setdefault(did, []).append(int(cid))
+        for did, cids in picked.items():
+            if did in self.members:                    # the one ticked before is still ticked: the new one wins
+                self.members[did] = next((c for c in cids if c != self.members[did]), cids[0])
         await self.redraw(interaction)
 
     async def pick_scenario(self, interaction):

@@ -119,7 +119,7 @@ the database for pair-compatibility work later, but nobody is asked for them and
     * **Who is looked up:** the characters the members brought, the one FFLogs found most often before first
       (`fflogs_find_stats`, by Lodestone id; someone never tried counts as even). The first whose reports have the
       party's pulls ends the listing: that report has everyone in it, so the other members are scored from it without
-      a listing of their own. A character FFLogs doesn't know (or hides) is passed over, not retried.
+      a listing of their own, on whichever of their linked characters are in it (not only the one they picked). A character FFLogs doesn't know (or hides) is passed over, not retried.
     * **Alts:** when nobody's brought character turns anything up, the members' other characters are tried, but only
       while this hour's party budget (`prog_party_budget_share`) still covers every party waiting to be searched, at
       `prog_party_search_points` (30, a rough figure) each, on top of this one.
@@ -139,6 +139,11 @@ the database for pair-compatibility work later, but nobody is asked for them and
       party's result, so pulls stored by a prog map scan or `/prog` from another group don't. Each report's players
       are read once per search; a player FFLogs gives no world for matches by name, as in the scorer. A PF seat
       naming a member's own character isn't counted twice.
+    * **Live logs:** a pull FFLogs still marks as going (`inProgress`) is not scored, by any read: half a pull would be
+      kept for good. When the party's log has one, the search runs again 10 minutes later and posts nothing until then.
+      One that started over 30 minutes ago had its upload cut off, and is scored as far as it goes.
+    * **Several logs** (a break, or two uploaders): every report with enough of the party in it counts, and the furthest
+      point over all of them is the result. One uploaded after the search is not looked for; 📎 adds it.
     * **Nothing found:** searched again after 2 h and 12 h (`prog_party_retry_minutes`, logs not uploaded yet), then
       recorded as no logs. **FFLogs trouble** delays the search 10, 20, … minutes (at most 2 h) and gives up after
       `prog_job_max_errors` (12) failures in a row.
@@ -154,7 +159,7 @@ the database for pair-compatibility work later, but nobody is asked for them and
     press is stored with who and when, `party_fflogs.verdict`). When nothing was found it says so, and **📎 Add log
     link** takes a link an organizer found by hand (also offered on a found result). It is checked first with one
     FFLogs call: refused when the report can't be opened, or has no pulls of the run's fight during the party's window.
-    The party's linked characters in those pulls are then read from that report only (`prog_jobs.report_code`, no
+    All of the party's linked characters in those pulls are then read from that report only (`prog_jobs.report_code`, no
     retries) and the result is recomputed and posted again; with none of them in it the link is kept as
     **unconfirmed**. Stored: `manual_link`, `manual_by`, `manual_utc`, `manual_check` (checking / ok / unconfirmed). A new result (after 🏁) is posted again and needs a new check; a hand-added link is kept. Organizers only;
     the buttons survive restarts. Results stored before migration 0023 are not posted.
@@ -299,7 +304,8 @@ ended in the cleanup's own phase are scored (casts), furthest first, until enoug
 `cleanup_score_cap` (10) were scored for the fight; a cleanup right before a phase change is never scored (the
 summary already shows it), and new player-list lookups stop at `prog_best_pull_candidates` reports. A read that found
 no pull of the character leaves the counts as they were (not counted). The party-end lookup adds passes from the pulls it scores. A pull is stored once
-(`cleanup_passes` table). Counts are valid for one version of the prog point file and its cleanup tags: until a full
+per report (`cleanup_passes` table), and pulls starting within a minute of each other are one pull uploaded in two
+logs: they count once (`pulled_ms`, migration 0037). Counts are valid for one version of the prog point file and its cleanup tags: until a full
 read has counted them (a signup recheck), or after the file changes, the player is seated as without counts. The scan
 reads at most 500 reports, so older passes are not seen.
 
