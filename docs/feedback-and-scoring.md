@@ -184,6 +184,10 @@ the database for pair-compatibility work later, but nobody is asked for them and
     play, and checking that is part of the test. The log is
     searched for once (no 2 h and 12 h retries), 15 minutes after the end or right after **🔎 Look now**; one uploaded later goes in with 📎. One running test per player:
     typing the command again while it runs brings its message and buttons back (private messages can be dismissed or lost).
+    **🕘 Already played** tests a party from the last 7 days whose players forgot the command: a log link gives the
+    fight, start and end (`bot/fflogs_past.py`: the linked pull's party, else the last one in the log; the tester must
+    be in it), the players are still picked by hand, and **▶ Look it up** searches right away. The search doesn't use
+    the link; the result says whether it found that log (`fflogs_tests.given_code`, migration 0038).
     Picking someone already in another player's running test shows a warning in the setup (one test per group is
     enough; two post two results for the same log) but doesn't stop the start.
   * **Undo** of an ended party drops its waiting lookups and its result; the next end looks everyone up again. An

@@ -19,7 +19,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 37
+REQUIRED_SCHEMA_VERSION = 38
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -2324,11 +2324,12 @@ class DB:
             return self.conn.execute("UPDATE parties SET status = 'done', ended_utc = ?, ended_by = ? "
                                      "WHERE id = ? AND ended_utc IS NULL", (iso(now), str(by), party_id)).rowcount == 1
 
-    def add_fflogs_test(self, party_id, guild_id, channel_id, tester_id, scenario, now):
+    def add_fflogs_test(self, party_id, guild_id, channel_id, tester_id, scenario, now, given_code=None):
+        """`given_code`: the log its tester linked for an already played party."""
         with self.conn:
-            self.conn.execute("INSERT INTO fflogs_tests (party_id, guild_id, channel_id, tester_id, scenario, created_utc) "
-                              "VALUES (?, ?, ?, ?, ?, ?)", (party_id, str(guild_id), str(channel_id), str(tester_id),
-                                                            scenario, iso(now)))
+            self.conn.execute("INSERT INTO fflogs_tests (party_id, guild_id, channel_id, tester_id, scenario, created_utc, "
+                              "given_code) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                              (party_id, str(guild_id), str(channel_id), str(tester_id), scenario, iso(now), given_code))
 
     def fflogs_test(self, party_id):
         return self.conn.execute("SELECT * FROM fflogs_tests WHERE party_id = ?", (party_id,)).fetchone()

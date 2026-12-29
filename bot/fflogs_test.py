@@ -2,7 +2,8 @@
 
 They pick the fight, who's playing (Discord members and the character each brings, plus PF players typed as
 Name@World) and what they mean to try, press ▶ Starting now, then 🏁 We're done (or ✖ Cancel test,
-which throws the test party away). The party lives in the server's
+which throws the test party away). A party that already played is tested with 🕘 Already played: a log link gives the
+fight and the times (bot/fflogs_past.py), and the search runs at once. The party lives in the server's
 hidden test event for that fight (`runs.is_test`), so the real search, confidence check and notice run on it; the
 result is posted in the server's parties channel (bot/prog_queue.post_notices). Test parties never count as play, ratings or
 trust.
@@ -15,6 +16,7 @@ import discord
 from . import characters as ch
 from . import prog_map, prog_queue
 from .db import parse_iso
+from .fflogs_past import read_past
 
 log = logging.getLogger("raidbot")
 
@@ -22,6 +24,9 @@ TEST_MINUTES = 240             # a test not ended by then ends itself
 MAX_OTHERS = 7
 HEADER = ("🧪 **FFLogs test**: set up who's playing, press **▶ Starting now** when you pull, and **🏁 We're done** "
           "when you stop. I'll look for the log once, about {delay} minutes after, so upload it right away.")
+PAST_HEADER = ("🕘 **FFLogs test of a party you already played**: **{fight}**, <t:{start}:f> to <t:{end}:t>.\n"
+               "Add everyone who was in it and press **▶ Look it up**. I only take the fight and the times from your "
+               "link and search for the log myself, to see if I'd have found it.")
 LOOK_NOW = "Already uploaded? Press **🔎 Look now**."
 NOBODY = ("Nobody in this party has a linked character, so I'd have nothing to look up. Link one with /character "
           "first, or add someone who has one.")
@@ -49,6 +54,7 @@ class TestSetupView(discord.ui.View):
         self.names = {}
         self.pf = []
         self.scenario = None
+        self.past = None                                        # the already played party (fflogs_past.Past)
         self.notice = ""
         self.asked = None                                       # the party "Start anyway?" was asked about
         self.sync()
@@ -76,9 +82,12 @@ class TestSetupView(discord.ui.View):
 
     def render(self):
         ctx = self.ctx
-        lines = [HEADER.format(delay=_delay(ctx)), ""]
         fight = next((name for fid, name in self.fights if fid == self.fight_id), None)
-        lines.append(f"Fight: **{fight}**" if fight else "Fight: pick one below.")
+        if self.past:
+            lines = [PAST_HEADER.format(fight=fight, start=int(self.past.start.timestamp()),
+                                        end=int(self.past.end.timestamp())), ""]
+        else:
+            lines = [HEADER.format(delay=_delay(ctx)), "", f"Fight: **{fight}**" if fight else "Fight: pick one below."]
         lines.append(f"Party ({len(self.members) + len(self.pf)}):")
         for did, cid in self.members.items():
             char = ctx.db.character(cid) if cid else None
@@ -105,6 +114,8 @@ class TestSetupView(discord.ui.View):
 
     def overlap_lines(self):
         """A warning (not a block) per running test that already has some of this party in it."""
+        if self.past:
+            return []
         by_tester = {}
         for r in self.ctx.db.running_tests_with(self.members):
             if r["tester_id"] != self.user_id:
@@ -126,7 +137,8 @@ class TestSetupView(discord.ui.View):
             discord.SelectOption(label=name[:100], value=str(fid), default=fid == self.fight_id)
             for fid, name in self.fights[:25]])
         fight.callback = self.pick_fight
-        self.add_item(fight)
+        if not self.past:                              # else the log says which
+            self.add_item(fight)
         others = [discord.Object(id=int(did)) for did in self.members if did != self.user_id]
         people = discord.ui.UserSelect(placeholder="Who else is playing (Discord members, up to 7)", row=1,
                                        min_values=0, max_values=max(1, MAX_OTHERS - len(self.pf)),
@@ -159,10 +171,15 @@ class TestSetupView(discord.ui.View):
             drop = discord.ui.Button(label="➖ PF player", style=discord.ButtonStyle.secondary, row=4)
             drop.callback = self.drop_pf
             self.add_item(drop)
-        go = discord.ui.Button(label="▶ Start anyway" if self.asking() else "▶ Starting now", style=discord.ButtonStyle.success, row=4,
+        ready = "▶ Look it up" if self.past else "▶ Starting now"
+        go = discord.ui.Button(label="▶ Start anyway" if self.asking() else ready, style=discord.ButtonStyle.success, row=4,
                                disabled=self.fight_id is None)
         go.callback = self.go
         self.add_item(go)
+        past = discord.ui.Button(label="↩ Not played yet" if self.past else "🕘 Already played",
+                                 style=discord.ButtonStyle.secondary, row=4)
+        past.callback = self.toggle_past
+        self.add_item(past)
         cancel = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.secondary, row=4)
         cancel.callback = self.cancel
         self.add_item(cancel)
@@ -202,6 +219,12 @@ class TestSetupView(discord.ui.View):
     async def drop_pf(self, interaction):
         await interaction.response.send_modal(RemovePfModal(self))
 
+    async def toggle_past(self, interaction):
+        if self.past is None:
+            return await interaction.response.send_modal(PastModal(self))
+        self.past, self.notice = None, ""
+        await self.redraw(interaction)
+
     async def cancel(self, interaction):
         self.stop()
         await interaction.response.edit_message(content="Cancelled. Nothing was started.", view=None)
@@ -217,7 +240,31 @@ class TestSetupView(discord.ui.View):
             self.notice = str(e)
             return await self.redraw(interaction)
         self.stop()
+        if self.past:
+            look_up_past(self.ctx, pid, self.past)
+            where = _where(self.ctx, self.ctx.db.fflogs_test(pid))
+            return await interaction.response.edit_message(
+                content=f"🔎 Looking for the log now. I'll post the result in {where} in a few minutes.", view=None)
         await interaction.response.edit_message(content=running_text(self.ctx, pid), view=RunningView(pid))
+
+
+class PastModal(discord.ui.Modal):
+    def __init__(self, setup):
+        super().__init__(title="A party you already played")
+        self.setup = setup
+        self.link = discord.ui.TextInput(placeholder="https://www.fflogs.com/reports/AbC123", max_length=300)
+        self.add_item(discord.ui.Label(text="Its log link", component=self.link,
+                                       description="From the last 7 days. If the log has more than one party, link one "
+                                                   "of your pulls."))
+
+    async def on_submit(self, interaction):
+        v = self.setup
+        await interaction.response.defer()
+        past, problem = await read_past(v.ctx, v.user_id, self.link.value)
+        if past:
+            v.past, v.fight_id = past, past.fight_id
+        v.notice = problem or ""
+        await v.redraw(interaction)
 
 
 class PfPlayerModal(discord.ui.Modal):
@@ -291,7 +338,7 @@ async def add_pf_player(ctx, view, text):
 # ---------------------------------------------------------------- starting and ending
 
 def begin(ctx, view, now):
-    """Make the test party (started now) in the server's hidden test event for the fight. Returns its id; raises
+    """Make the test party (started now, or when the already played one did) in the server's hidden test event for the fight. Returns its id; raises
     ValueError with the text to show when it can't start."""
     if ctx.db.open_fflogs_test(view.user_id):
         raise ValueError("You already have a test running. Type /fflogs test to get its buttons back.")
@@ -304,7 +351,8 @@ def begin(ctx, view, now):
         if clash:
             raise ValueError(f"{clash} Remove the PF player (➖ PF player).")
     run_id = ctx.db.create_test_run(view.guild_id, view.fight_id, now)
-    slot_id = ctx.db.add_test_slot(run_id, now, TEST_MINUTES)
+    started = view.past.start if view.past else now
+    slot_id = ctx.db.add_test_slot(run_id, started, TEST_MINUTES)
     pid = ctx.db.create_manual_party(slot_id, view.user_id, now, None)
     ctx.db.add_party_members(pid, [(did, "melee") for did in view.members])          # seats don't matter to a test
     day = ctx.db.party(pid)["slot_key"][:10]
@@ -314,22 +362,31 @@ def begin(ctx, view, now):
     for name, world, lodestone_id in view.pf:
         seat = ctx.db.add_pf_seat(pid, "melee", view.user_id, now)
         ctx.db.set_pf_character(seat, name, world, lodestone_id, view.user_id, now)
-    ctx.db.set_party_started(pid, now)
-    ctx.db.add_fflogs_test(pid, view.guild_id, view.channel_id, view.user_id, view.scenario, now)
-    log.info("FFLogs test party %s started by %s: %s, %d players, %d known", pid, view.user_id,
+    ctx.db.set_party_started(pid, started)
+    ctx.db.add_fflogs_test(pid, view.guild_id, view.channel_id, view.user_id, view.scenario, now,
+                           given_code=view.past.code if view.past else None)
+    log.info("FFLogs test party %s %s by %s: %s, %d players, %d known", pid,
+             f"(already played, log {view.past.code}) added" if view.past else "started", view.user_id,
              next((name for fid, name in view.fights if fid == view.fight_id), "?"),
              len(view.members) + len(view.pf), view.known())
     return pid
 
 
-def finish(ctx, party_id, now):
-    """The test is over: end the party (no play time) and queue its FFLogs search like any party's."""
+def finish(ctx, party_id, now, ended=None):
+    """The test is over: end the party (no play time; at `ended` when that was earlier) and queue its FFLogs search
+    like any party's."""
     test = ctx.db.fflogs_test(party_id)
     if test is None or not ctx.db.end_fflogs_test(party_id, now):
         return False
-    ctx.db.end_test_party(party_id, now, test["tester_id"])
+    ctx.db.end_test_party(party_id, ended or now, test["tester_id"])
     prog_queue.enqueue_party_end(ctx, party_id)
     return True
+
+
+def look_up_past(ctx, party_id, past):
+    """A party that already played: it ended when its log did, and is searched for right away."""
+    finish(ctx, party_id, ctx.now(), ended=past.end)
+    ctx.db.rush_party_search(party_id, ctx.now())
 
 
 def cancel(ctx, party_id):
