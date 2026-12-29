@@ -577,15 +577,10 @@ class DB:
                 """DELETE FROM availability WHERE run_id = ? AND discord_id = ?
                    AND slot_id IN (SELECT id FROM slots WHERE run_id = ? AND substr(slot_key, 1, 10) = ?)""",
                 (run_id, did, run_id, day))
-            for key in keys:
-                if key[:10] != day:
-                    continue
-                row = self.conn.execute(
-                    "SELECT id FROM slots WHERE run_id = ? AND slot_key = ?", (run_id, key)).fetchone()
-                if row:
-                    self.conn.execute(
-                        "INSERT INTO availability (run_id, discord_id, slot_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-                        (run_id, did, row["id"]))
+            self.conn.execute(                                  # one statement however many slots: the bot waits for it
+                "INSERT INTO availability (run_id, discord_id, slot_id) SELECT run_id, ?, id FROM slots "
+                "WHERE run_id = ? AND slot_key = ANY(?) ORDER BY slot_key ON CONFLICT DO NOTHING",
+                (did, run_id, [key for key in keys if key[:10] == day]))
 
     def tick_rows(self, run_id, snapshots=True):
         """One row per (slot, player) tick, with the player's roles and prog.
