@@ -25,6 +25,7 @@ log = logging.getLogger("raidbot")
 BACKOFF_FFLOGS = timedelta(minutes=10)
 MAYBE_MIN = 2                                 # known players a too-small log needs to be asked about
 RATE_LIMIT_WAIT = timedelta(minutes=15)       # FFLogs points come back over the hour
+GOING_WAIT = timedelta(minutes=10)            # a live log's last pull is still going when the party is searched
 
 
 def enabled(ctx):
@@ -370,7 +371,8 @@ async def _score(ctx, char, doc, fight_id, codes):
     if row is not None and row["confirmed_idx"] is not None:              # keep the prog map in step
         ctx.db.upsert_progress(char["lodestone_id"], fight_id, {"checkpoint_idx": row["confirmed_idx"]}, ctx.now())
     if char["lodestone_id"]:                                              # scored pulls past cleanup points
-        ctx.db.save_cleanup_passes(char["lodestone_id"], fight_id, cleanup_passes.from_state(doc, state), None,
+        ctx.db.save_cleanup_passes(char["lodestone_id"], fight_id, cleanup_passes.with_times(
+            cleanup_passes.from_state(doc, state), state), None,
                                    full=False)
     return state
 
@@ -393,19 +395,23 @@ def _encounters(ctx, fight_id, doc):
 
 
 async def report_players(ctx, code, encounters, start, end):
-    """{(name, world) in lower case: name as written} of the players in the report's pulls of these encounters that
-    started inside [start, end]. One FFLogs call."""
-    from .prog_scorer import PLAYER_META_QUERY
+    """({(name, world) in lower case: name as written}, [start ms]): the players in the report's pulls of these
+    encounters that started inside [start, end], and the ones of those pulls that are still going (a live log). One
+    FFLogs call."""
+    from .prog_scorer import PLAYER_META_QUERY, still_going
     meta = ((await ctx.fflogs.query(PLAYER_META_QUERY % " server", {"code": code})) or {}).get("reportData") or {}
     meta = meta.get("report")
     if not meta:
-        return {}
+        return {}, []
     lo, hi = start.timestamp() * 1000, end.timestamp() * 1000
-    ids = {i for f in meta.get("fights") or [] if f.get("encounterID") in encounters
-           and lo <= (meta.get("startTime") or 0) + (f.get("startTime") or 0) <= hi
-           for i in f.get("friendlyPlayers") or []}
-    return {(a["name"].lower(), _flat(a.get("server"))): a["name"] for a in (meta.get("masterData") or {}).get("actors") or []
-            if a.get("type") == "Player" and a["id"] in ids}
+    at = lambda f: (meta.get("startTime") or 0) + (f.get("startTime") or 0)            # noqa: E731
+    fights = [f for f in meta.get("fights") or [] if f.get("encounterID") in encounters and lo <= at(f) <= hi]
+    ids = {i for f in fights for i in f.get("friendlyPlayers") or []}
+    players = {(a["name"].lower(), _flat(a.get("server"))): a["name"]
+               for a in (meta.get("masterData") or {}).get("actors") or []
+               if a.get("type") == "Player" and a["id"] in ids}
+    now = ctx.now().timestamp() * 1000
+    return players, [at(f) for f in fights if still_going(meta.get("startTime"), f, now)]
 
 
 def _key(name, world):
@@ -436,11 +442,12 @@ def expected_found(ctx, party_id, players):
     return sum(by_member.values()) + pf, by_member
 
 
-async def _try(ctx, char, doc, fight_id, start, end, party_id, read):
+async def _try(ctx, char, doc, fight_id, start, end, party_id, read, going):
     """List one character's reports in the window, keep the ones with enough of the party's expected players
     (prog_party_min_members) and score the character on them. Returns (codes of the kept reports the character
     has pulls in, the players of the kept reports), or ([], set()) (FFLogs doesn't know the character, or nothing
-    of this party's there). A Party Finder character (id None) is only listed, never refreshed or scored."""
+    of this party's there). A Party Finder character (id None) is only listed, never refreshed or scored. `going`
+    collects the starts of the kept reports' pulls that are still going."""
     own = char["id"] is not None
     if own:
         char, _ = await ch.refresh(ctx.db, ctx.fflogs, char, ctx.now())
@@ -449,15 +456,16 @@ async def _try(ctx, char, doc, fight_id, start, end, party_id, read):
     except progscore.CharacterNotFound:
         codes = []
     need = ctx.cfg.get("prog_party_min_members", 4)
-    kept, players = [], set()
+    kept, players, running = [], set(), {}
     encounters = _encounters(ctx, fight_id, doc)
     for code in codes:
         if code not in read:                           # one read per report per search: candidates share reports
-            read[code] = await report_players(ctx, code, encounters, start, end)
+            read[code], running[code] = await report_players(ctx, code, encounters, start, end)
         here = read[code]
         found, _ = expected_found(ctx, party_id, here)
         if found >= need:
             kept.append(code)
+            going.update(running.get(code, ()))
             players |= set(here)
         else:
             log.info("party-end search of party %s: report %s (through %s) has %d of the party's expected players; "
@@ -490,40 +498,44 @@ async def _search_party(ctx, job):
     start, end = parse_iso(job["window_start_utc"]), parse_iso(job["window_end_utc"])
     fight_id = job["fight_id"]
     brought = _candidates(ctx, party["id"])
-    codes, found_by, players, read = [], None, set(), {}
+    codes, found_by, players, read, going = [], None, set(), {}, set()
     for char in brought:
-        codes, players = await _try(ctx, char, doc, fight_id, start, end, party["id"], read)
-        if codes:
+        codes, players = await _try(ctx, char, doc, fight_id, start, end, party["id"], read, going)
+        if codes or going:
             found_by = char
             break
     label = _party_label(ctx, party)
-    if not codes:
+    if not codes and not going:
         alts = _alts(ctx, party["id"])
         if alts and await _alts_allowed(ctx, party["id"]):
             for char in alts:
-                codes, players = await _try(ctx, char, doc, fight_id, start, end, party["id"], read)
-                if codes:
+                codes, players = await _try(ctx, char, doc, fight_id, start, end, party["id"], read, going)
+                if codes or going:
                     found_by = char
                     break
         elif alts:
             log.info("party-end search of %s: %d alt(s) skipped, the hourly FFLogs budget is needed for other "
                      "waiting parties", label, len(alts))
-    if not codes:
+    if not codes and not going:
         for pf in _pf_candidates(ctx, party["id"]):    # last: a Party Finder player whose log has the party
-            codes, players = await _try(ctx, pf, doc, fight_id, start, end, party["id"], read)
-            if codes:
+            codes, players = await _try(ctx, pf, doc, fight_id, start, end, party["id"], read, going)
+            if codes or going:
                 found_by = pf
                 break
+    if going:                                          # a live log, mid-pull: that pull may be their best one
+        log.info("party-end search of %s: a pull is still going in the live log; looking again in %d minutes", label,
+                 GOING_WAIT.seconds // 60)
+        ctx.db.retry_prog_job(job["id"], ctx.now() + GOING_WAIT, "a pull is still going", counted=False)
+        return
     if codes:
         ctx.db.add_party_fflogs_reports(party["id"], codes)
         ctx.db.drop_open_fflogs_maybe(party["id"])
         ctx.db.set_pf_in_log(party["id"], {s["id"]: _has(players, s["char_name"], s["char_world"])
                                            for s in _pf_seats(ctx, party["id"])})
-    others = [c for c in ctx.db.party_member_characters(party["id"]).values() if c is not None]
     if codes:                                          # the report has everyone in it: no listing needed for them
         log.info("party-end search of %s: found report %s through %s (window %s to %s UTC)", label, ", ".join(codes),
                  found_by["name"], start.strftime("%m-%d %H:%M"), end.strftime("%m-%d %H:%M"))
-        for char in others:
+        for char in _present(ctx, party["id"], players):     # whichever linked character they played
             if char["id"] != found_by["id"]:
                 await _score(ctx, char, doc, fight_id, codes)
         for j in ctx.db.queued_prog_jobs_of_party(party["id"]):
@@ -577,15 +589,17 @@ def maybe_players(row):
     return {(name.lower(), world): name for name, world in json.loads(row["players"])}
 
 
+def _present(ctx, party_id, players):
+    """Every linked character of the party's members that is among `players`: people don't always play the one they
+    picked."""
+    return [c for m in ctx.db.party_members(party_id) for c in ch.list_characters(ctx.db, m["discord_id"])
+            if _has(players, c["name"], c["world"])]
+
+
 def mark_present(ctx, party_id, players):
-    """The members' characters among `players` (the one they brought first, else another linked one) for a log that a
-    person says is the party's. Its Party Finder players are marked as in the log."""
-    present = []
-    for did, brought in ctx.db.party_member_characters(party_id).items():
-        chars = ([brought] if brought else []) + ch.list_characters(ctx.db, did)
-        here = next((c for c in chars if _has(players, c["name"], c["world"])), None)
-        if here:
-            present.append(here)
+    """The members' linked characters among `players` for a log that a person says is the party's. Its Party Finder
+    players are marked as in the log."""
+    present = _present(ctx, party_id, players)
     ctx.db.set_pf_in_log(party_id, {s["id"]: True for s in _pf_seats(ctx, party_id)
                                     if _has(players, s["char_name"], s["char_world"])})
     return present
@@ -710,8 +724,8 @@ def _report_codes(ctx, party_id):
     start, end = party_window(ctx, party)
     accepted = ctx.db.party_fflogs_reports(party_id)
     counts = {}
-    for char in ctx.db.party_member_characters(party_id).values():
-        state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"]) if char else None
+    for char in (c for m in ctx.db.party_members(party_id) for c in ch.list_characters(ctx.db, m["discord_id"])):
+        state = progscore.load_state(ctx.db, char["id"], doc["encounter_id"])
         for key in (_window_pulls(state, start, end) if state else {}):
             code = key.split("#")[0]
             if code in accepted:
@@ -767,6 +781,18 @@ def _maybe_lines(ctx, party_id, maybe, what, test):
     return lines
 
 
+def _not_found(ctx, party_id):
+    """Who of the party's expected players is not in its log, and why, as one line; None when everyone is."""
+    in_log, out = ctx.db.party_fflogs_members(party_id), []
+    for m in ctx.db.party_members(party_id):
+        if not in_log.get(m["discord_id"]):
+            linked = ch.list_characters(ctx.db, m["discord_id"])
+            out.append(f"<@{m['discord_id']}> " + ("(none of their linked characters are in the log)" if linked else
+                                                   "(no linked character)"))
+    out += [f"{s['char_name']} @ {s['char_world']} (PF player)" for s in _pf_seats(ctx, party_id) if not s["in_log"]]
+    return "Not found: " + ", ".join(out) if out else None
+
+
 def notice_text(ctx, party_id):
     """The organizers' message about a party's FFLogs result, with who checked it or added a log by hand."""
     from .services import checkpoint_label, day_label, et_msg, key_clock
@@ -796,7 +822,8 @@ def notice_text(ctx, party_id):
         else:                                          # checked before confidence existed
             head = (f"📜 FFLogs for {what}{again}: reached **{reached}** ({row['members_checked']}/"
                     f"{row['members_total']} members with logs). Is that right?")
-        lines = [head, f"Logs: {links or 'none'}"]
+        missing = _not_found(ctx, party_id) if row["expected_found"] is not None else None
+        lines = [head, *([missing] if missing else []), f"Logs: {links or 'none'}"]
     elif maybe and maybe["answer"] is None:
         lines = _maybe_lines(ctx, party_id, maybe, what, test)
     elif maybe and maybe["answer"] == "yes":

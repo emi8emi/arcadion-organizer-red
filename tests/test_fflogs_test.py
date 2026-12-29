@@ -392,3 +392,16 @@ def test_look_now_after_the_search_says_so(ctx, ready):
     it = player(1)
     run_async(fflogs_test.press_look_now(ctx, it, pid))
     assert it.response.edits[0]["content"] == "I already looked for this log. The result is in <#600>."
+
+
+def test_picking_another_character_replaces_the_one_ticked_before(ctx, ready):
+    """The menu starts with your main ticked, and Discord sends every ticked character, in no useful order."""
+    _, view = open_setup(ctx)
+    main = view.members["1"]
+    alt = ctx.db.conn.execute("SELECT id FROM characters WHERE name = 'Me Alt'").fetchone()["id"]
+    for values in ([main, alt], [alt, main]):
+        view.members["1"] = main
+        it = player(1)
+        it.data = {"values": [f"1:{c}" for c in values]}
+        run_async(view.pick_chars(it))
+        assert view.members["1"] == alt

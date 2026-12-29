@@ -135,7 +135,7 @@ from .db import iso
 
 MAX_PAGES = 5                    # FFLogs: recentReports page must be 1..5, limit 1..100
 READ_BATCH = 10                  # reports per query when reading their pulls (complexity limit 50,000)
-FIGHT_FIELDS = ("id encounterID difficulty kill startTime endTime lastPhase lastPhaseAsAbsoluteIndex "
+FIGHT_FIELDS = ("id inProgress encounterID difficulty kill startTime endTime lastPhase lastPhaseAsAbsoluteIndex "
                 "lastPhaseIsIntermission fightPercentage friendlyPlayers")
 
 
@@ -231,7 +231,7 @@ async def _read_chunk(meter, chunk):
     aliases = " ".join(f'r{j}: report(code: "{code}") {{ fights(killType: Encounters) {{ {FIGHT_FIELDS} }} }}'
                        for j, (code, _, _) in enumerate(chunk))
     data = (await meter.query(f"{{ reportData {{ {aliases} }} }}", {})).get("reportData") or {}
-    return {code: (start, data[f"r{j}"].get("fights") or [])
+    return {code: (start, [f for f in data[f"r{j}"].get("fights") or [] if not prog_scorer.still_going(start, f)])
             for j, (code, start, _) in enumerate(chunk) if data.get(f"r{j}") is not None}
 
 
@@ -339,7 +339,7 @@ def _mirror(ctx, char, target, idx, code, f, start, replace=False):
 
 
 async def _count_passes(meter, ctx, char, target, cands, row, incremental, cache, scored):
-    """{cleanup idx: [(code, fight id)]}: new passes of the cleanup points only passes can prove (cleanup_passes).
+    """{cleanup idx: [(code, fight id, start ms)]}: new passes of the cleanup points only passes can prove (cleanup_passes).
     `scored`: pulls this scan already scored in full ({(code, fight id): idx})."""
     stored = ctx.db.progress_of(char["lodestone_id"]).get(target.fight_id)
     if stored and not incremental and stored["points_hash"] != progpoints.fingerprint(target.doc):
@@ -350,13 +350,17 @@ async def _count_passes(meter, ctx, char, target, cands, row, incremental, cache
     if not todo:
         return {}
     have_hash, have = ctx.db.pass_pulls(char["lodestone_id"], target.fight_id)
+    have_ms = ctx.db.pass_times(char["lodestone_id"], target.fight_id)
+    counts = ctx.db.pass_counts([char["lodestone_id"]], target.fight_id).get(char["lodestone_id"], {})
     if not incremental and have_hash != cleanup_passes.counted_with(target.doc):
-        have = {}                                       # counted with other prog points: this full read starts over
+        have, have_ms, counts = {}, {}, {}              # counted with other prog points: this full read starts over
     needed = ctx.cfg.get("cleanup_passes_needed", 3)
-    need = {c: needed - len(have.get(c, ())) for c in todo if needed - len(have.get(c, ())) > 0}
+    need = {c: needed - counts.get(c, 0) for c in todo if needed - counts.get(c, 0) > 0}
     if not need:
         return {}
-    return await cleanup_passes.count(meter, ctx, char, target, cands, need, have, cache, scored)
+    found = await cleanup_passes.count(meter, ctx, char, target, cands, need, have, cache, scored, have_ms)
+    at = {(code, f["id"]): start + (f.get("startTime") or 0) for code, start, f in cands}
+    return {c: [(*k, at[k]) for k in got] for c, got in found.items()}
 
 
 async def scan_character(ctx, char, *, persist=True, incremental=False):
