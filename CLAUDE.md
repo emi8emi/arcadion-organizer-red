@@ -13,7 +13,7 @@ afterwards.
 ```bash
 uv sync                                              # Python 3.11+, one shared env (package = false, nothing installed)
 (cd dashboard/server && docker compose up -d)        # local PostgreSQL 16 for dev and tests
-uv run pytest                                        # whole suite, in parallel (-n auto; ~4 min; needs PostgreSQL)
+uv run pytest                                        # whole suite, in parallel (-n auto; ~2-4 min; needs PostgreSQL)
 uv run pytest tests/test_grid.py::test_name -q -n0   # one test (-n0: no worker start-up)
 uv run python -m bot                                 # run the bot (needs .env: DISCORD_TOKEN, DATABASE_URL, GUILD_ID)
 (cd dashboard/server && uv run python -m app.migrate)   # apply schema migrations (bot refuses to start otherwise)

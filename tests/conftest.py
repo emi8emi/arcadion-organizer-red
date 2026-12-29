@@ -168,6 +168,7 @@ def pg_admin():
         pytest.exit(f"Cannot reach the test database ({e}).\nStart one with `docker compose -f "
                     f"dashboard/server/docker-compose.yml up -d`, or point TEST_DATABASE_URL at any empty "
                     f"PostgreSQL database.", returncode=2)
+    conn.execute("SET synchronous_commit = off")       # test data: no need to wait for the disk
     yield conn
     conn.close()
 
@@ -200,19 +201,46 @@ def db_url(pg_admin):
     pg_admin.execute(f'DROP SCHEMA "{name}" CASCADE')
 
 
+def _prepare_reset(pg_admin, name):
+    """The statements that empty this schema: (lock, find used tables, find used sequences, table -> quoted name)."""
+    tables = {r[0]: f'"{name}"."{r[0]}"' for r in pg_admin.execute(
+        "SELECT tablename FROM pg_tables WHERE schemaname = %s AND tablename <> 'schema_migrations'", (name,))}
+    for t in tables.values():        # no vacuum: rows go after the deleted ones, so they come back in insert order
+        pg_admin.execute(f"ALTER TABLE {t} SET (autovacuum_enabled = false)")
+    lock = "LOCK TABLE " + ", ".join(tables.values()) + " IN ACCESS EXCLUSIVE MODE"
+    used = " UNION ALL ".join(f"SELECT '{t}' WHERE EXISTS (SELECT 1 FROM {q})" for t, q in tables.items())
+    return lock, used, tables
+
+
+def _empty(pg_admin, name, lock, used, tables):
+    """Delete the rows a test left and restart its ids. Only the tables it used are touched: TRUNCATE of all of them
+    made new files for every table and index, which took longer than most tests."""
+    with pg_admin.transaction():
+        pg_admin.execute("SET LOCAL lock_timeout = '5s'")
+        pg_admin.execute(lock)                         # waits for (or finds out about) a connection left busy
+        full = [r[0] for r in pg_admin.execute(used)]
+        if full:                                       # one statement: foreign keys are checked when all are gone
+            pg_admin.execute("WITH " + ", ".join(f"d{i} AS (DELETE FROM {tables[t]})" for i, t in enumerate(full))
+                             + " SELECT 1")
+        pg_admin.execute("SELECT setval(format('%%I.%%I', schemaname, sequencename)::regclass, start_value, false) "
+                         "FROM pg_sequences WHERE schemaname = %s AND last_value IS NOT NULL", (name,))
+
+
 @pytest.fixture(scope="session")
 def _shared_schema(pg_admin):
     """One migrated schema per test process, emptied before each test that uses it (much faster than migrating a
-    new schema per test). Holds [url, name, tables] so a stuck reset can swap in a fresh one."""
+    new schema per test). Holds [url, name, how to empty it] so a stuck reset can swap in a fresh one."""
     state = []
 
     def fresh():
-        if state:
+        if state:                                      # disconnect whoever still holds it, or the DROP waits forever
+            pg_admin.execute("SELECT pg_terminate_backend(pid) FROM (SELECT DISTINCT l.pid FROM pg_locks l "
+                             "JOIN pg_class c ON c.oid = l.relation JOIN pg_namespace n ON n.oid = c.relnamespace "
+                             "WHERE n.nspname = %s AND l.database = (SELECT oid FROM pg_database WHERE datname = "
+                             "current_database())) busy", (state[1],))
             pg_admin.execute(f'DROP SCHEMA IF EXISTS "{state[1]}" CASCADE')
         url, name = scratch_schema(pg_admin)
-        tables = [r[0] for r in pg_admin.execute(
-            "SELECT tablename FROM pg_tables WHERE schemaname = %s AND tablename <> 'schema_migrations'", (name,))]
-        state[:] = [url, name, tables]
+        state[:] = [url, name, _prepare_reset(pg_admin, name)]
     fresh()
     yield state, fresh
     pg_admin.execute(f'DROP SCHEMA IF EXISTS "{state[1]}" CASCADE')
@@ -223,14 +251,11 @@ def shared_db_url(pg_admin, _shared_schema):
     """A migrated schema with every table empty and ids restarted: the same start as a new schema. A test that
     left a connection busy (so the tables cannot be emptied within a few seconds) gets a newly migrated schema."""
     state, fresh = _shared_schema
-    url, name, tables = state
+    _, name, how = state
     try:
-        pg_admin.execute("SET lock_timeout = '5s'")
-        pg_admin.execute("TRUNCATE " + ", ".join(f'"{name}"."{t}"' for t in tables) + " RESTART IDENTITY CASCADE")
+        _empty(pg_admin, name, *how)
     except psycopg.errors.LockNotAvailable:
         fresh()
-    finally:
-        pg_admin.execute("SET lock_timeout = 0")
     return state[0]
 
 
