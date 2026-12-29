@@ -781,6 +781,18 @@ def _maybe_lines(ctx, party_id, maybe, what, test):
     return lines
 
 
+def _not_found(ctx, party_id):
+    """Who of the party's expected players is not in its log, and why, as one line; None when everyone is."""
+    in_log, out = ctx.db.party_fflogs_members(party_id), []
+    for m in ctx.db.party_members(party_id):
+        if not in_log.get(m["discord_id"]):
+            linked = ch.list_characters(ctx.db, m["discord_id"])
+            out.append(f"<@{m['discord_id']}> " + ("(none of their linked characters are in the log)" if linked else
+                                                   "(no linked character)"))
+    out += [f"{s['char_name']} @ {s['char_world']} (PF player)" for s in _pf_seats(ctx, party_id) if not s["in_log"]]
+    return "Not found: " + ", ".join(out) if out else None
+
+
 def notice_text(ctx, party_id):
     """The organizers' message about a party's FFLogs result, with who checked it or added a log by hand."""
     from .services import checkpoint_label, day_label, et_msg, key_clock
@@ -810,7 +822,8 @@ def notice_text(ctx, party_id):
         else:                                          # checked before confidence existed
             head = (f"📜 FFLogs for {what}{again}: reached **{reached}** ({row['members_checked']}/"
                     f"{row['members_total']} members with logs). Is that right?")
-        lines = [head, f"Logs: {links or 'none'}"]
+        missing = _not_found(ctx, party_id) if row["expected_found"] is not None else None
+        lines = [head, *([missing] if missing else []), f"Logs: {links or 'none'}"]
     elif maybe and maybe["answer"] is None:
         lines = _maybe_lines(ctx, party_id, maybe, what, test)
     elif maybe and maybe["answer"] == "yes":

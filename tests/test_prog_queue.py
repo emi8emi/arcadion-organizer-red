@@ -1561,3 +1561,30 @@ def test_a_pull_in_two_logs_is_one_cleanup_pass(ctx, make_run, clock, pulls):
     ctx.db.save_cleanup_passes(char["lodestone_id"], 1, cleanup_passes.with_times(cleanup_passes.from_state(doc, state),
                                                                                   state), "h", full=True)
     assert ctx.db.cleanup_passes([char["lodestone_id"]], 1, "h")[char["lodestone_id"]][5] == 2
+
+
+# ---------------------------------------------------------------- who was not in the log
+
+def test_the_result_names_who_was_not_found_and_why(ctx, make_run, clock, pulls, notices):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    ctx.db.conn.execute("DELETE FROM characters WHERE discord_id = '8'")
+    ctx.db.conn.commit()
+    add_pf(ctx, pa, "Pf Pal")
+    for i in range(1, 7):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    _search(ctx, clock, pa)
+    run_async(prog_queue.run_jobs(ctx))
+    line = next(x for x in notices.sent[0]["content"].splitlines() if x.startswith("Not found: "))
+    assert sorted(line.removeprefix("Not found: ").split(", ")) == [
+        "<@7> (none of their linked characters are in the log)", "<@8> (no linked character)",
+        "Pf Pal @ Exodus (PF player)"]
+    assert notices.sent[0]["allowed_mentions"].users is False                 # named, not pinged
+
+
+def test_a_result_with_everyone_in_the_log_names_nobody(ctx, make_run, clock, pulls, notices):
+    run, pa, _ = setup_party(ctx, make_run, clock)
+    for i in range(1, 9):
+        pulls[f"Char {i}"] = [(_inside(ctx, pa), UP_TO(5))]
+    _search(ctx, clock, pa)
+    run_async(prog_queue.run_jobs(ctx))
+    assert "(8 of 8 expected players" in notices.sent[0]["content"] and "Not found" not in notices.sent[0]["content"]

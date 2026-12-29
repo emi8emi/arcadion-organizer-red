@@ -155,7 +155,7 @@ the database for pair-compatibility work later, but nobody is asked for them and
     press (so the last pulls are uploaded); a finished one runs again. Pressed once per party.
   * **Organizers' channel** (no pings; posted by the FFLogs minute loop, once per stored result): how far the party got ("12: P5 Fresh", as in the menus),
     how many expected players were in the log (an **unsure** result says it may not be this party's and asks for the
-    right log link), up to 5 report links and the party's thread, with **✅ Correct** / **❌ Wrong** (the latest
+    right log link), who was not found and why (no linked character, or none of theirs in the log), up to 5 report links and the party's thread, with **✅ Correct** / **❌ Wrong** (the latest
     press is stored with who and when, `party_fflogs.verdict`). When nothing was found it says so, and **📎 Add log
     link** takes a link an organizer found by hand (also offered on a found result). It is checked first with one
     FFLogs call: refused when the report can't be opened, or has no pulls of the run's fight during the party's window.
