@@ -838,6 +838,12 @@ def notice_text(ctx, party_id):
     else:
         lines = [f"🔎 FFLogs found no logs for {what}{again} ({row['members_total']} members; logs may be private, "
                  "not uploaded, or nobody has a linked character). Add a log link if you have one."]
+    if test and test["given_code"]:                    # an already played party: did the search find the linked log?
+        url = f"<https://www.fflogs.com/reports/{test['given_code']}>"
+        if test["given_code"] not in ctx.db.party_fflogs_reports(party_id) | ({maybe["code"]} if maybe else set()):
+            lines.append(f"🕘 The search didn't find the log the tester linked: {url}. 📎 **Add log link** reads it.")
+        elif not row["manual_link"]:
+            lines.append("🕘 This is the log the tester linked.")
     thread = party["thread_id"] or party["slot_thread_id"]
     if thread:
         lines.append(f"Thread: <#{thread}>")
