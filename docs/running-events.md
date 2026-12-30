@@ -228,7 +228,7 @@ Parties approved before per-party threads existed keep their shared slot thread.
   Once a seat exists, anyone in the party can name the PF player's character with **🧾 PF player** on the party
   message (checked on the Lodestone; leave the name empty to clear it; a party member's own character is refused), so the FFLogs check can find the log through them and count them; see
   [feedback-and-scoring.md](feedback-and-scoring.md). Players can test the FFLogs check on any group with
-  **`/fflogs test`**.
+  **`/fflogs test`** when `FFLOGS_TEST_COMMAND=1` (off by default).
 * Edits are allowed until the slot closes. `/draft approve` stores the parties exactly as the solver made them
   (`party_originals`) and every later change goes into `party_changes`, so manual edits can be compared with the
   solver's output later (the aim is that most changes end up being just no-shows).

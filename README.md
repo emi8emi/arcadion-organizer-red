@@ -136,6 +136,7 @@ The dashboard is not in this compose file yet. It migrates the same database whe
 | `MEMBERS_INTENT` | `1` lets the bot read who holds a fight's helper role (so they count as helpers). It needs the **Server Members Intent** switched on for the bot in the Discord Developer Portal first, otherwise the bot fails to start. Off by default; granted helpers work without it |
 | `ALLOW_MAX_PER_RUN` | `1` shows the "Max parties per run" field in the Limits form (config key `enable_per_run_limit`); off by default |
 | `DEBUG_COMMANDS` | `1` registers the organizer `/debug` testing commands |
+| `FFLOGS_TEST_COMMAND` | `1` registers `/fflogs test`, for players to test the FFLogs check on any group (config key `fflogs_test_command`); off by default |
 
 **`config.json` keys:** `cutoff_time`, `cutoff_days_before`, `reminder_channel_id` (env `REMINDER_CHANNEL_ID`),
 `reminder_interval_minutes`, `organizer_role_id`, `parties_channel_id` (env `PARTIES_CHANNEL_ID`),

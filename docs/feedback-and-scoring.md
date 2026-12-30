@@ -168,7 +168,7 @@ the database for pair-compatibility work later, but nobody is asked for them and
     `lodestone_id`, who and when), with a line in the thread. An empty name clears the seat's character. A character
     that is any linked character of a party member, or already on another PF seat, is refused. Adding the seat stays an organizer's edit (players ask
     with 🚩 Request help).
-  * **`/fflogs test`** (anyone): a private setup to test the check on any group, Party Finder included. Pick the
+  * **`/fflogs test`** (anyone; only with `FFLOGS_TEST_COMMAND=1`, off by default): a private setup to test the check on any group, Party Finder included. Pick the
     fight, who else is playing (Discord members; who brings which character, mains by default), PF players as
     `Name Surname@World` (Lodestone-checked; ➖ PF player removes them; a member's character or a PF player already
     added is refused, and a member picked after their own PF entry stops ▶ Starting now) and optionally what you're testing (a normal run, a different character, a member with no linked

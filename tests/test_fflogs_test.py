@@ -405,3 +405,17 @@ def test_picking_another_character_replaces_the_one_ticked_before(ctx, ready):
         it.data = {"values": [f"1:{c}" for c in values]}
         run_async(view.pick_chars(it))
         assert view.members["1"] == alt
+
+
+@pytest.mark.parametrize("env, there", [({}, False), ({"FFLOGS_TEST_COMMAND": "0"}, False),
+                                        ({"FFLOGS_TEST_COMMAND": "1"}, True)])
+def test_the_command_is_only_registered_when_switched_on(ctx, env, there):
+    import discord
+    from discord import app_commands
+    from bot.commands import register
+    from bot.config import load_config
+    ctx.cfg["fflogs_test_command"] = load_config(env=env)["fflogs_test_command"]
+    tree = app_commands.CommandTree(discord.Client(intents=discord.Intents.none()))
+    register(tree, ctx)
+    assert (tree.get_command("fflogs") is not None) is there
+    assert tree.get_command("rate") is not None
