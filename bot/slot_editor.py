@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import discord
 
+from .paged_select import chunks
 from . import party_edit, support
 from .config import ROLES, ROLE_SHORT, role_label
 from .db import parse_iso, split_roles
@@ -846,14 +847,20 @@ class FilterModal(discord.ui.Modal):
         super().__init__(title="Filter players")
         self.owner = view
         cps = view.ctx.db.checkpoints(view.ctx.db.run(view.run_id())["fight_id"])
+        self.cps = cps
         points = lambda cur: [discord.SelectOption(label="Any", value=ANY, default=cur is None)] + [         # noqa: E731
             discord.SelectOption(label=checkpoint_name(cps, c["idx"])[:100], value=str(c["idx"]),
-                                 default=cur == c["idx"]) for c in cps[:24]]
+                                 default=cur == c["idx"]) for c in cps]
         self.role = discord.ui.Select(options=[discord.SelectOption(label="Any role", value=ANY, default=view.f_role is None)]
                                       + [discord.SelectOption(label=role_label(r), value=r, default=view.f_role == r)
                                          for r in ROLES])
-        self.lo = discord.ui.Select(options=points(view.f_min))
-        self.hi = discord.ui.Select(options=points(view.f_max))
+        # a dropdown holds 25 options and a form has no pages: past that, type the prog point's place in the fight
+        self.typed_prog = len(cps) > 24
+        place = lambda cur: next((str(i) for i, c in enumerate(cps, 1) if c["idx"] == cur), None)              # noqa: E731
+        field = lambda cur: (discord.ui.TextInput(required=False, max_length=3, default=place(cur),             # noqa: E731
+                                                  placeholder=f"1 to {len(cps)} in the fight's order, empty = any")
+                             if self.typed_prog else discord.ui.Select(options=points(cur)))
+        self.lo, self.hi = field(view.f_min), field(view.f_max)
         self.scope = discord.ui.Select(options=[
             discord.SelectOption(label="Ticked this slot, or on its standby", value="slot", default=view.f_scope == "slot"),
             discord.SelectOption(label="Anyone who signed up for the event", value="run", default=view.f_scope == "run")])
@@ -877,7 +884,11 @@ class FilterModal(discord.ui.Modal):
         v = self.owner
         one = lambda sel, cur: cur if not sel.values else (None if sel.values[0] == ANY else sel.values[0])   # noqa: E731
         v.f_role = one(self.role, v.f_role)
-        lo, hi = one(self.lo, v.f_min), one(self.hi, v.f_max)
+        if self.typed_prog:
+            by_place = {str(i): c["idx"] for i, c in enumerate(self.cps, 1)}
+            lo, hi = (by_place.get((f.value or "").strip()) for f in (self.lo, self.hi))
+        else:
+            lo, hi = one(self.lo, v.f_min), one(self.hi, v.f_max)
         v.f_min = None if lo is None else int(lo)
         v.f_max = None if hi is None else int(hi)
         notice = ""
@@ -910,15 +921,18 @@ class NewPartyModal(discord.ui.Modal):
         ticked = [db.get_player(d, view.fight_id()) for d in view.standby()]
         progs = sorted(p["prog_index"] for p in ticked if p and p["prog_index"] is not None)
         mid = progs[len(progs) // 2] if progs else (cps[0]["idx"] if cps else 0)
-        self.target = discord.ui.Select(options=[
-            discord.SelectOption(label=checkpoint_name(cps, c["idx"])[:100], value=str(c["idx"]), default=c["idx"] == mid)
-            for c in cps[:25]] or [discord.SelectOption(label="not set", value="0")])
-        self.add_item(discord.ui.Label(text="Target checkpoint",
-                                       component=self.target))
+        self.mid = str(mid)
+        options = [discord.SelectOption(label=checkpoint_name(cps, c["idx"])[:100], value=str(c["idx"]), default=c["idx"] == mid)
+                   for c in cps] or [discord.SelectOption(label="not set", value="0")]
+        parts = chunks(options)[:5]                          # a form has no pages: one dropdown per 25
+        self.targets = [discord.ui.Select(options=part, min_values=int(len(parts) == 1), required=len(parts) == 1) for part in parts]
+        for i, select in enumerate(self.targets):
+            self.add_item(discord.ui.Label(text="Target checkpoint" + (" (later in the fight)" if i else ""), component=select))
 
     async def on_submit(self, interaction):
         v = self.owner
-        target = int(self.target.values[0]) if self.target.values else int(self.target.options[0].value)
+        picked = [value for select in self.targets for value in select.values]
+        target = int(next((p for p in picked if p != self.mid), self.mid))      # the suggestion may still be ticked too
         await v.make_party(interaction, target)
 
 

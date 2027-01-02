@@ -402,8 +402,9 @@ def test_picking_another_character_replaces_the_one_ticked_before(ctx, ready):
     for values in ([main, alt], [alt, main]):
         view.members["1"] = main
         it = player(1)
-        it.data = {"values": [f"1:{c}" for c in values]}
-        run_async(view.pick_chars(it))
+        view.sync()
+        view.chars._values = [f"1:{c}" for c in values]
+        run_async(view.chars.callback(it))
         assert view.members["1"] == alt
 
 

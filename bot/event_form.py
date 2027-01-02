@@ -299,8 +299,8 @@ class BasicsModal(discord.ui.Modal):
         self.owner = view
         d = view.draft
         self.name = _input("Name", d.name, "UWU week 1", required=True, max_length=60)
-        fights = view.ctx.db.fights()[:25]
-        self.content = discord.ui.Select(
+        fights = view.ctx.db.fights()
+        self.content = _input("Fight", d.content, "UWU", max_length=100) if len(fights) > 25 else discord.ui.Select(     # no pages in a form
             min_values=0, max_values=1, required=False,
             options=[discord.SelectOption(label=f["name"][:100], value=f["name"][:100], default=f["name"] == d.content)
                      for f in fights] or [discord.SelectOption(label="No fights known", value="none")])
@@ -327,7 +327,12 @@ class BasicsModal(discord.ui.Modal):
     async def on_submit(self, interaction):
         v, d = self.owner, self.owner.draft
         d.name = self.name.value.strip()
-        d.content = self.content.values[0] if self.content.values and self.content.values[0] != "none" else ""
+        if isinstance(self.content, discord.ui.TextInput):
+            typed = self.content.value.strip()
+            fight = v.ctx.db.find_fight(typed) if typed else None
+            d.content = fight["name"] if fight else typed             # an unknown one is reported by the checks below
+        else:
+            d.content = self.content.values[0] if self.content.values and self.content.values[0] != "none" else ""
         d.mode = self.kind.values[0] if self.kind.values else "roles"
         d.party_size = self.size.value.strip()
         try:

@@ -164,7 +164,7 @@ def days_of(ctx, run):
 def submit_days(view, add="", remove=()):
     modal = run_edit.DaysModal(view)
     modal.add._value = add
-    modal.remove._values = list(remove)
+    modal.remove[0]._values = list(remove)
     it = organizer()
     run_async(modal.on_submit(it))
     return text_of(it)

@@ -12,6 +12,7 @@ import discord
 
 from . import dashboard, handlers, helper_panel, pairs, run_edit, slot_editor, support
 from .config import ROLES, ROLE_SHORT, role_label
+from .paged_select import PagedSelect
 from .db import split_roles
 from .heatmap import estimate_parties
 from .services import (SHARED_TZ, et_clock, et_msg, et_plain, offset_line, checkpoint_label, status_label, checkpoint_name, clip_message, day_label, day_state, day_summary_lines,
@@ -283,24 +284,24 @@ class HubView(discord.ui.View):
         await interaction.response.edit_message(content=content, embeds=embeds, view=self)
 
 
-class DaySelect(discord.ui.Select):
+class DaySelect(PagedSelect):
     def __init__(self, days, day):
-        super().__init__(placeholder="Day", row=0, options=[
-            discord.SelectOption(label=day_label(d["day"]), value=d["day"], default=d["day"] == day) for d in days[:25]])
+        super().__init__(placeholder="Day", row=0, on_pick=self.chosen, options=[
+            discord.SelectOption(label=day_label(d["day"]), value=d["day"], default=d["day"] == day) for d in days])
 
-    async def callback(self, interaction):
-        self.view.day, self.view.slot_id, self.view.list_page = self.values[0], None, 0
+    async def chosen(self, interaction):
+        self.view.day, self.view.slot_id, self.view.list_page = self.picked[0], None, 0
         await self.view.show(interaction)
 
 
-class SlotSelect(discord.ui.Select):
+class SlotSelect(PagedSelect):
     def __init__(self, rows, slot_id, tz):
-        super().__init__(placeholder="Slot (ET" + ("" if tz == SHARED_TZ else ", then your time") + ")", row=1, options=[
+        super().__init__(placeholder="Slot (ET" + ("" if tz == SHARED_TZ else ", then your time") + ")", row=1, on_pick=self.chosen, options=[
             discord.SelectOption(label=row_label(r, tz)[:100], value=str(r["slot"]["id"]),
-                                 default=r["slot"]["id"] == slot_id) for r in rows[:25]])
+                                 default=r["slot"]["id"] == slot_id) for r in rows])
 
-    async def callback(self, interaction):
-        self.view.slot_id, self.view.list_page = int(self.values[0]), 0
+    async def chosen(self, interaction):
+        self.view.slot_id, self.view.list_page = int(self.picked[0]), 0
         await self.view.show(interaction)
 
 

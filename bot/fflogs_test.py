@@ -13,6 +13,7 @@ from datetime import timedelta
 
 import discord
 
+from .paged_select import PagedSelect
 from . import characters as ch
 from . import prog_map, prog_queue
 from .db import parse_iso
@@ -133,10 +134,9 @@ class TestSetupView(discord.ui.View):
 
     def sync(self):
         self.clear_items()
-        fight = discord.ui.Select(placeholder="Fight", row=0, options=[
+        fight = self.fight_select = PagedSelect([
             discord.SelectOption(label=name[:100], value=str(fid), default=fid == self.fight_id)
-            for fid, name in self.fights[:25]])
-        fight.callback = self.pick_fight
+            for fid, name in self.fights], self.pick_fight, placeholder="Fight", row=0)
         if not self.past:                              # else the log says which
             self.add_item(fight)
         others = [discord.Object(id=int(did)) for did in self.members if did != self.user_id]
@@ -154,9 +154,7 @@ class TestSetupView(discord.ui.View):
                 options += [discord.SelectOption(label=f"{who}: {ch.label(c)}"[:100], value=f"{did}:{c['id']}",
                                                  default=c["id"] == self.members[did]) for c in chars]
         if options:
-            chars = discord.ui.Select(placeholder="Who brings which character", row=2, min_values=0,
-                                      max_values=min(25, len(options)), options=options[:25])
-            chars.callback = self.pick_chars
+            chars = PagedSelect(options, self.pick_chars, placeholder="Who brings which character", multi=True, row=2)
             self.chars = chars
             self.add_item(chars)
         scenario = discord.ui.Select(placeholder="What are you testing? (optional)", row=3, options=[
@@ -192,7 +190,7 @@ class TestSetupView(discord.ui.View):
             await interaction.response.edit_message(content=self.render(), view=self)
 
     async def pick_fight(self, interaction):
-        self.fight_id = int(interaction.data["values"][0])
+        self.fight_id = int(self.fight_select.picked[0])
         await self.redraw(interaction)
 
     async def pick_people(self, interaction):
@@ -201,7 +199,7 @@ class TestSetupView(discord.ui.View):
 
     async def pick_chars(self, interaction):
         picked = {}
-        for value in interaction.data["values"]:
+        for value in self.chars.picked:
             did, cid = value.split(":")
             picked.setdefault(did, []).append(int(cid))
         for did, cids in picked.items():
