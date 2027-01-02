@@ -67,6 +67,8 @@ need `../raid-solver` (private repo `arcadion-solver`) and are skipped without i
 - **Per-guild settings:** `server_setting()` in `services.py` resolves a guild's `/settings` value, falling back to
   `.env` defaults only for the home guild (`GUILD_ID`). Never let one guild's channels/roles leak to another;
   player profiles (roles, prog, characters) are deliberately shared across guilds.
+- **Dropdowns hold 25 options:** build them from data with `bot/paged_select.py` (`PagedSelect`, or `chunks` in a modal), never
+  a `[:25]` cut.
 - **Missing channels never crash:** use `find_channel()` (returns None) and tell the organizer instead.
 - **Time:** the slot grid is in `bot/grid.py` (America/New_York, DST-safe); each run day has its own cutoff, and at
   cutoff the day's signups are frozen in a snapshot (`snapshots.py`).

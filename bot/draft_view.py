@@ -18,6 +18,7 @@ from . import confirmations as cf
 from . import no_party
 from . import pairs as made
 from .config import ROLES, role_label
+from .paged_select import PagedSelect
 from .db import parse_iso
 from .services import checkpoint_name, day_label, et_clock, server_setting
 from .solver_io import build_signups, fingerprint
@@ -197,23 +198,24 @@ class TurnButton(discord.ui.Button):
         await interaction.response.edit_message(content=self.view.texts[self.view.at], view=self.view)
 
 
-class AddSelect(discord.ui.Select):
+class AddSelect(PagedSelect):
     """Picked almost-full parties go into the draft."""
     def __init__(self, ctx, run, short):
         checkpoints = ctx.db.checkpoints(run["fight_id"])
         options = [discord.SelectOption(
             label=f"{et_clock(parse_iso(a['start_utc']))} · {checkpoint_name(checkpoints, a['target_idx'])}"[:100],
-            description=_seats(ctx, members, lacking)[:100], value=str(a["id"])) for a, members, lacking in short[:25]]
-        super().__init__(placeholder="➕ Add an almost-full party to the draft", options=options,
-                         max_values=len(options))
+            description=_seats(ctx, members, lacking)[:100], value=str(a["id"])) for a, members, lacking in short]
+        super().__init__(options, self.add, placeholder="➕ Add an almost-full party to the draft", multi=True)
 
-    async def callback(self, interaction):
+    async def add(self, interaction):
+        if not self.picked:                          # everything unticked: nothing to add
+            return await interaction.response.defer()
         v = self.view
         ctx, run = v.ctx, v.ctx.db.run(v.run_id)
         why = problem(ctx, run, v.day) or (None if allowed(ctx, interaction, run) else NOT_ALLOWED)
         if why:
             return await interaction.response.edit_message(content=why, view=None)
-        n = ctx.db.add_almost_full(run["id"], v.day, self.values)
+        n = ctx.db.add_almost_full(run["id"], v.day, self.picked)
         fresh = DraftPages(ctx, run, v.day)
         note = (f"➕ Added {n} part{'y' if n == 1 else 'ies'} to the draft." if n else
                 "Someone already added that, or there is a newer draft. This is how it looks now.")

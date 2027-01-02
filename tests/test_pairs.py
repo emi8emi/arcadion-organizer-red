@@ -105,12 +105,42 @@ def test_someone_who_left_is_named_and_not_exported(ctx, run):
     assert "not signed up" in pairs.PairsView(ctx, run["id"], 500).text() and "pairs" not in exported(ctx, run)
 
 
-def test_there_is_a_most(ctx, run, monkeypatch):
-    monkeypatch.setattr(pairs, "MOST", 1)
-    _, page = press(pairs.PairsView(ctx, run["id"], 500), "➕ Add a pair")
-    add(ctx, run, "1", "3")                                          # someone else was quicker
-    _, page = press(page, page.who, ["4"])
-    assert "Not saved" in press(page, page.who, ["5"])[0] and len(ctx.db.pairs(run["id"])) == 1
+def many(ctx, run, n):
+    for i in range(n):
+        a, b = 1000 + 2 * i, 1001 + 2 * i
+        for uid in (a, b):
+            ctx.db.upsert_player(uid, f"P{uid}", roles=["melee"], prog_index=0, fight_id=1)
+            ctx.db.set_day_availability(run["id"], uid, DAY, [SLOT])
+        ctx.db.add_pair(run["id"], a, b, [], 500, ctx.now())
+
+
+def test_more_than_25_pairs_all_stay_reachable(ctx, run):
+    many(ctx, run, 31)
+    view, seen = pairs.PairsView(ctx, run["id"], 500), []
+    while True:
+        assert len(view.text()) < 2000
+        seen += [o.value for o in view.remove.options]
+        if view.at == view.last:
+            break
+        _, view = press(view, "▶")
+    assert len(set(seen)) == 31 == len(exported(ctx, run)["pairs"]) and "page 4 of 4" in view.text()
+    text, view = press(view, view.remove, [seen[-1]])                # the last one of its page
+    assert "Removed" in text and "page 3 of 3" in text
+    assert "**Player 1** + **Player 3**" in add(ctx, run, "1", "3")[0]          # saving shows the new pair's page
+
+
+def test_clear_all_asks_first_and_spares_a_pair_added_meanwhile(ctx, run):
+    many(ctx, run, 30)
+    text, sure = press(pairs.PairsView(ctx, run["id"], 500), "Clear all pairs")
+    assert "Remove all 30 pairs" in text and len(ctx.db.pairs(run["id"])) == 30
+    press(sure, "Keep them")
+    assert len(ctx.db.pairs(run["id"])) == 30
+    add(ctx, run, "1", "3")
+    text, _ = press(sure, "Yes, remove them")
+    assert "Removed 30 pairs" in text and [p["a_id"] for p in ctx.db.pairs(run["id"])] == ["1"]
+    ctx.db.remove_pairs(run["id"], [p["id"] for p in ctx.db.pairs(run["id"])])
+    empty = pairs.PairsView(ctx, run["id"], 500)
+    assert next(c for c in empty.children if getattr(c, "label", None) == "Clear all pairs").disabled
 
 
 def test_the_host_hears_how_many_pairs_are_set(ctx, run):

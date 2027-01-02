@@ -21,7 +21,9 @@ def subpage(ctx, label):
 
 def add(ctx, people, fights=("1",)):
     modal = helper_panel.AddHelpersModal(open_panel(ctx)[1])
-    modal.who._values, modal.fights._values = list(people), list(fights)
+    modal.who._values = list(people)
+    for part in modal.fights:
+        part._values = [v for v in fights if v in {o.value for o in part.options}]
     it = organizer(user_id=500)
     run_async(modal.on_submit(it))
     return it
@@ -86,6 +88,27 @@ def test_a_helper_is_edited_per_fight(ctx, make_run):
     assert "Nobody yet" in pick(hub, hub.filter, ["1"]).text
 
 
+def test_more_than_25_fights_all_stay_reachable(ctx, make_run):
+    make_run(status="closed")
+    with ctx.db.conn:
+        for i in range(40):
+            ctx.db.conn.execute("INSERT INTO fights (name, short_name) VALUES (?, ?)", (f"Fight {i:02}", f"F{i:02}"))
+    last = str(ctx.db.fights()[-1]["id"])
+    assert "Added for UWU, F39" in add(ctx, [CY], ("1", last)).text
+    assert "Pick at least one fight" in add(ctx, [CY], ()).text
+    hub = open_panel(ctx)[1]
+    pick(hub, hub.filter, ["page:next"])
+    assert "<@3> · F39" in pick(hub, hub.filter, [last]).text
+    v = page(ctx, "3")                                                # ticked on page 1, and one more on page 2
+    pick(v, v.fights, ["1", "page:next"])
+    pick(v, v.fights, [last, str(int(last) - 1)])
+    assert all(ctx.db.helper_ids(int(f), 100) == {"3"} for f in ("1", last, int(last) - 1))
+    ctx.db.set_support_need(int(last), 100, 3, 1, False, 500, ctx.now())
+    needs = helper_panel.NeedsSupportPage(ctx, organizer(user_id=500))
+    pick(needs, needs.fight_select, ["page:next"])
+    assert "<@3> ×1" in pick(needs, needs.fight_select, [last]).text and needs.fight_select.at == 1
+
+
 def test_the_hub_has_pages_and_stays_within_a_message(ctx, make_run):
     make_run(status="closed")
     for i in range(23):
@@ -93,6 +116,14 @@ def test_the_hub_has_pages_and_stays_within_a_message(ctx, make_run):
         ctx.db.grant_helper(1, 100, uid, 500, ctx.now())
         ctx.db.set_support_need(1, 100, uid + 500, 1, False, 500, ctx.now())
     hub = open_panel(ctx)[1]
+    needs = subpage(ctx, "🆘 Needs support")
+    for uid in range(40, 47):
+        ctx.db.set_support_need(1, 100, uid, 1, False, 500, ctx.now())
+    pick(needs, needs.fight_select, ["1"]) if needs.fight_select else needs.sync()
+    assert len(needs.remove.every) == 30 and len(needs.remove.options) == 24
+    pick(needs, needs.remove, ["page:next"])
+    gone = needs.remove.options[0].value
+    assert "no longer needs support" in pick(needs, needs.remove, [gone]).text and gone not in ctx.db.support_needs(1, 100)
     assert "page 1 of 3" in hub.text() and len(hub.text()) < 2000 and len(hub.pick.options) == 10
     last = press(press(hub, "▶").response.edits[-1]["view"], "▶").response.edits[-1]["view"]
     assert "page 3 of 3" in last.text() and len(last.pick.options) == 3

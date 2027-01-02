@@ -157,6 +157,7 @@ Helpers fill gaps: when seats are scarce the solver seats progging players first
 exported as `pairs`). A pair counts on every day both signed up for, or only on the days picked. ⚠ tells what stands in
 the way: no time in common, only the same role, prog too far apart. The solver tries hard but never drops a party for a
 pair. Pairs are not snapshotted, so they can be made until the solver runs; after that, `/draft export` and solve again.
+**Clear all pairs** removes them all at once.
 The draft shows "🔗 with …" and lists the pairs that couldn't be seated together. It never says why, because the solver
 also ignores a pair when either disliked the other, and dislikes are confidential.
 

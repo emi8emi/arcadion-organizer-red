@@ -789,23 +789,24 @@ class DB:
     def pairs(self, run_id):
         return self.conn.execute("SELECT * FROM player_pairs WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
 
-    def add_pair(self, run_id, one, other, days, by, now, most):
-        """Save a pair (again: its days change). False when the event already has `most`."""
+    def add_pair(self, run_id, one, other, days, by, now):
+        """Save a pair (again: its days change)."""
         a, b = sorted((str(one), str(other)))
         with self.conn:
-            others = self.conn.execute("SELECT COUNT(*) AS n FROM player_pairs WHERE run_id = ? AND NOT (a_id = ? AND b_id = ?)",
-                                       (run_id, a, b)).fetchone()["n"]
-            if others >= most:
-                return False
             self.conn.execute(
                 "INSERT INTO player_pairs (run_id, a_id, b_id, days, made_by, made_utc) VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (run_id, a_id, b_id) DO UPDATE SET days = excluded.days, made_by = excluded.made_by, "
                 "made_utc = excluded.made_utc", (run_id, a, b, ",".join(days), str(by), iso(now)))
-        return True
 
     def remove_pair(self, run_id, pair_id):
         with self.conn:
             self.conn.execute("DELETE FROM player_pairs WHERE run_id = ? AND id = ?", (run_id, pair_id))
+
+    def remove_pairs(self, run_id, ids):
+        """Returns how many were still there."""
+        with self.conn:
+            return sum(self.conn.execute("DELETE FROM player_pairs WHERE run_id = ? AND id = ?", (run_id, i)).rowcount
+                       for i in ids)
 
     # ------------------------------------------------------------ parties / drafts
 

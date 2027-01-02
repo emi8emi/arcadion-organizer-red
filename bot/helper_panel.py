@@ -8,6 +8,7 @@ needs support is seated with that many helpers or higher-prog players (see the R
 import discord
 
 from . import handlers
+from .paged_select import PagedSelect, chunks
 
 MAX_NEED = 4
 PAGE = 10                                            # helpers per page of the hub
@@ -155,11 +156,10 @@ class HelpersHub(_Panel):
             self.pick.callback = self.picked
             self.add_item(self.pick)
         if len(fights) > 1:
-            self.filter = discord.ui.Select(placeholder="Filter by fight", row=1, options=[
+            self.filter = PagedSelect([
                 discord.SelectOption(label="Every fight", value="0", default=fight_id is None),
                 *(discord.SelectOption(label=f["name"][:100], value=str(f["id"]), default=f["id"] == fight_id)
-                  for f in fights[:24])])
-            self.filter.callback = self.filtered
+                  for f in fights)], self.filtered, placeholder="Filter by fight", row=1)
             self.add_item(self.filter)
         self.button("➕ Add helpers", self.add, 2, discord.ButtonStyle.primary)
         self.button("🆘 Needs support", self.needs, 2)
@@ -207,7 +207,7 @@ class HelpersHub(_Panel):
         await self.turn(interaction, 1)
 
     async def filtered(self, interaction):
-        await self.go(interaction, HelpersHub(self.ctx, interaction, int(self.filter.values[0]) or None))
+        await self.go(interaction, HelpersHub(self.ctx, interaction, int(self.filter.picked[0]) or None))
 
     async def picked(self, interaction):
         await self.go(interaction, HelperPage(self.ctx, interaction, self.pick.values[0], self.fight_id, self.at))
@@ -226,22 +226,27 @@ class AddHelpersModal(discord.ui.Modal):
     def __init__(self, hub):
         super().__init__(title="Add helpers")
         self.hub = hub
-        fights = hub.ctx.db.fights()[:25]
+        fights = hub.ctx.db.fights()
         self.who = discord.ui.UserSelect(min_values=1, max_values=10)
-        self.fights = discord.ui.Select(min_values=1, max_values=len(fights), options=[
+        parts = chunks(fights)[:4]                       # a modal holds 5 fields: the players and 100 fights
+        self.fights = [discord.ui.Select(min_values=int(len(parts) == 1), max_values=len(part), required=len(parts) == 1, options=[
             discord.SelectOption(label=f["name"][:100], value=str(f["id"]), default=len(fights) == 1 or f["id"] == hub.fight_id)
-            for f in fights])
+            for f in part]) for part in parts]
         self.add_item(discord.ui.Label(text="Players", component=self.who))
-        self.add_item(discord.ui.Label(text="Fights they help with", component=self.fights))
+        for i, select in enumerate(self.fights):
+            self.add_item(discord.ui.Label(text="Fights they help with" + (f" ({i + 1} of {len(parts)})" if i else ""),
+                                           component=select))
 
     async def on_submit(self, interaction):
         hub, ctx = self.hub, self.hub.ctx
         people = [m for m in self.who.values if not getattr(m, "bot", False)]
+        fights = [v for select in self.fights for v in select.values]
         for m in people:
-            for fid in self.fights.values:
+            for fid in fights:
                 ctx.db.grant_helper(int(fid), hub.guild_id, m.id, interaction.user.id, ctx.now())
-        names = ", ".join(short(ctx.db.fight(int(f))) for f in self.fights.values)
-        note = (f"✅ Added for {names}: " + ", ".join(f"<@{m.id}>" for m in people)) if people else "Bots cannot be helpers."
+        names = ", ".join(short(ctx.db.fight(int(f))) for f in fights)
+        note = (f"✅ Added for {names}: " + ", ".join(f"<@{m.id}>" for m in people)) if people and fights else (
+            "⚠ Pick at least one fight." if people else "Bots cannot be helpers.")
         await hub.go(interaction, HelpersHub(ctx, interaction, hub.fight_id, hub.at, note))
 
 
@@ -250,13 +255,12 @@ class HelperPage(_Panel):
     def __init__(self, ctx, interaction, did, fight_id=None, at=0, notice=""):
         super().__init__(ctx, interaction.user.id, interaction.guild_id)
         self.did, self.fight_id, self.at, self.notice = did, fight_id, at, notice
-        self.all = ctx.db.fights()[:25]
+        self.all = ctx.db.fights()
         self.helps = helper_fights(ctx, self.guild_id).get(did, {})
-        self.fights = discord.ui.Select(placeholder="Fights they help with", row=0, min_values=0, max_values=len(self.all), options=[
+        self.fights = PagedSelect([
             discord.SelectOption(label=f["name"][:100], value=str(f["id"]), default=self.helps.get(f["id"]) == "granted",
                                  description="Already a helper through the helper role" if self.helps.get(f["id"]) == "role" else None)
-            for f in self.all])
-        self.fights.callback = self.fights_picked
+            for f in self.all], self.fights_picked, placeholder="Fights they help with", multi=True, row=0)
         self.add_item(self.fights)
         self.button("← Helpers", self.back, 2, discord.ButtonStyle.primary)
         self.button("Remove as helper", self.remove, 2, discord.ButtonStyle.danger, disabled="granted" not in self.helps.values())
@@ -276,10 +280,7 @@ class HelperPage(_Panel):
         return "\n".join(lines)[:1990]
 
     async def fights_picked(self, interaction):
-        offered = {f["id"] for f in self.all}
-        other = {f["id"] for f in self.ctx.db.fights() if f["id"] not in offered
-                 and self.did in self.ctx.db.helper_ids(f["id"], self.guild_id)}          # not in the dropdown: untouched
-        set_fights(self.ctx, self.guild_id, self.did, {int(v) for v in self.fights.values} | other, interaction.user.id)
+        set_fights(self.ctx, self.guild_id, self.did, {int(v) for v in self.fights.picked}, interaction.user.id)
         await self.go(interaction, HelperPage(self.ctx, interaction, self.did, self.fight_id, self.at, "✅ Saved."))
 
     async def remove(self, interaction):
@@ -298,9 +299,7 @@ class _FightPage(_Panel):
         fights = ctx.db.fights()
         self.came_from, self.fight_id, self.notice, self.fight_select = came_from, came_from or fights[0]["id"], "", None
         if len(fights) > 1:
-            self.fight_select = discord.ui.Select(placeholder="Fight", row=0, options=[
-                discord.SelectOption(label=f["name"][:100], value=str(f["id"])) for f in fights[:25]])
-            self.fight_select.callback = self.fight_picked
+            self.fight_select = PagedSelect(self.fight_options(), self.fight_picked, placeholder="Fight", row=0)
             self.add_item(self.fight_select)
         self.build()
         self.button("← Helpers", self.back, 3)
@@ -310,9 +309,13 @@ class _FightPage(_Panel):
     def fight(self):
         return self.ctx.db.fight(self.fight_id)
 
+    def fight_options(self):
+        return [discord.SelectOption(label=f["name"][:100], value=str(f["id"]), default=f["id"] == self.fight_id)
+                for f in self.ctx.db.fights()]
+
     def sync(self):
-        for o in self.fight_select.options if self.fight_select else ():
-            o.default = o.value == str(self.fight_id)
+        if self.fight_select:
+            self.fight_select.fill(self.fight_options())
         self.refill()
 
     def text(self):
@@ -327,7 +330,7 @@ class _FightPage(_Panel):
         await self.go(interaction, HelpersHub(self.ctx, interaction, self.came_from))
 
     async def fight_picked(self, interaction):
-        self.fight_id = int(self.fight_select.values[0])
+        self.fight_id = int(self.fight_select.picked[0])
         await self.redraw(interaction)
 
 
@@ -354,23 +357,21 @@ class HelperRolePage(_FightPage):
 
 class NeedsSupportPage(_FightPage):
     def build(self):
-        self.remove = discord.ui.Select(placeholder="No longer needs support", row=1,
-                                        options=[discord.SelectOption(label="loading", value="-")])
-        self.remove.callback = self.remove_picked
+        self.remove = PagedSelect([], self.remove_picked, placeholder="No longer needs support", row=1)
         self.add_item(self.remove)
         self.button("➕ Add a player", self.open_flag, 3, discord.ButtonStyle.primary)
 
     def refill(self):
         options = [discord.SelectOption(label=f"{name_of(self.ctx, d)} · needs {n['helpers']}"[:100], value=d)
                    for d, n in sorted(self.ctx.db.support_needs(self.fight_id, self.guild_id).items())]
-        self.remove.options = options[:25] or [discord.SelectOption(label="Nobody needs support", value="-")]
+        self.remove.fill(options or [discord.SelectOption(label="Nobody needs support", value="-")])
         self.remove.disabled = not options
 
     def body(self):
         return needs_text(self.ctx, self.fight, self.guild_id)
 
     async def remove_picked(self, interaction):
-        did = self.remove.values[0]
+        did = self.remove.picked[0]
         await self.redraw(interaction, unflag(self.ctx, self.fight, self.guild_id, did) if did != "-" else "")
 
     async def open_flag(self, interaction):

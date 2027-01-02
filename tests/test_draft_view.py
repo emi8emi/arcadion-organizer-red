@@ -250,3 +250,14 @@ def test_a_broken_suggestion_is_refused(ctx, short, change, says):
     it = organizer()
     run_async(handlers.draft_import(ctx, it, FakeAttachment(json.dumps(made).encode()), day=D2))
     assert "Draft refused" in it.text and says in it.text
+
+
+def test_unticking_every_almost_full_party_does_nothing(ctx, short):
+    run = short
+    day = ctx.db.conn.execute("SELECT day FROM draft_almost_full LIMIT 1").fetchone()["day"]
+    view = dv.DraftPages(ctx, run, day)
+    select = next(c for c in view.children if isinstance(c, dv.AddSelect))
+    select._values = []
+    it = organizer(user_id=500)
+    run_async(select.callback(it))
+    assert it.response.edits == [] and ctx.db.almost_full(run["id"], day)

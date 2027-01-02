@@ -10,10 +10,11 @@ import discord
 from . import handlers
 from .config import role_label
 from .db import split_roles
+from .paged_select import PagedSelect
 from .services import clip_message, day_label
 
-MOST = 25                                            # pairs per event: what a dropdown holds
-PAGE = 25
+PAGE = 25                                            # players per page when adding
+SHOWN = 10                                           # pairs per page
 
 
 # ---------------------------------------------------------------- reading
@@ -97,6 +98,10 @@ def late_days(ctx, run, days):
     return out
 
 
+def days_of(ctx, run, pairs):
+    return {d["day"] for d in ctx.db.run_days(run["id"]) if any(on_day(p, d["day"]) for p in pairs)}
+
+
 # ---------------------------------------------------------------- the screens
 
 class _Page(discord.ui.View):
@@ -129,37 +134,75 @@ class _Page(discord.ui.View):
 
 class PairsView(_Page):
     """The event's pairs, each with its days and what stands in its way."""
-    def __init__(self, ctx, run_id, user_id, notice=""):
+    def __init__(self, ctx, run_id, user_id, notice="", at=0):
         super().__init__(ctx, run_id, user_id)
         self.notice, self.pairs, self.remove = notice, ctx.db.pairs(run_id), None
+        self.last = max(len(self.pairs) - 1, 0) // SHOWN
+        self.at = min(max(at, 0), self.last)
+        shown = self.pairs[self.at * SHOWN:(self.at + 1) * SHOWN]
         people = signed_up(ctx, self.run)
-        self.lines = [pair_line(ctx, self.run, people, p) for p in self.pairs]
-        if self.pairs:
+        self.lines = [pair_line(ctx, self.run, people, p) for p in shown]
+        if shown:
             name = lambda d: people[d]["name"] if d in people else ctx.db.player_display_name(d) or d      # noqa: E731
             self.remove = discord.ui.Select(placeholder="Remove a pair", row=0, options=[
-                discord.SelectOption(label=f"{name(p['a_id'])} + {name(p['b_id'])}"[:100], value=str(p["id"]))
-                for p in self.pairs[:MOST]])
+                discord.SelectOption(label=f"{name(p['a_id'])} + {name(p['b_id'])}"[:100], value=str(p["id"])) for p in shown])
             self.remove.callback = self.removed
             self.add_item(self.remove)
-        self.button("➕ Add a pair", self.add, 1, discord.ButtonStyle.primary, disabled=len(self.pairs) >= MOST)
+        self.button("➕ Add a pair", self.add, 1, discord.ButtonStyle.primary)
+        self.button("Clear all pairs", self.clear, 1, discord.ButtonStyle.danger, disabled=not self.pairs)
+        if self.last:
+            self.button("◀", self.earlier, 1, disabled=self.at == 0)
+            self.button("▶", self.later, 1, disabled=self.at == self.last)
 
     def text(self):
+        pages = f" · page {self.at + 1} of {self.last + 1}" if self.last else ""
         return clip_message("\n".join([
-            f"**Pairs** · {self.run['name']}",
+            f"**Pairs** · {self.run['name']}" + (f" · {len(self.pairs)}" if self.pairs else "") + pages,
+            *([self.notice] if self.notice else []),
             *(self.lines or ["None yet."]),
-            "-# The solver tries hard to seat a pair together, but never drops a party for it.",
-            *([f"-# {MOST} pairs is the most for one event."] if len(self.pairs) >= MOST else []),
-            *([self.notice] if self.notice else [])]))
+            "-# The solver tries hard to seat a pair together, but never drops a party for it."]))
+
+    async def again(self, interaction, notice="", at=None):
+        await self.go(interaction, PairsView(self.ctx, self.run_id, self.user_id, notice, self.at if at is None else at))
+
+    async def earlier(self, interaction):
+        await self.again(interaction, at=self.at - 1)
+
+    async def later(self, interaction):
+        await self.again(interaction, at=self.at + 1)
 
     async def add(self, interaction):
         await self.go(interaction, AddPairView(self.ctx, self.run_id, self.user_id))
 
+    async def clear(self, interaction):
+        await self.go(interaction, ClearPairsView(self.ctx, self.run_id, self.user_id, self.pairs))
+
     async def removed(self, interaction):
         pair = next(p for p in self.pairs if str(p["id"]) == self.remove.values[0])
         self.ctx.db.remove_pair(self.run_id, pair["id"])
-        days = {d["day"] for d in self.ctx.db.run_days(self.run_id) if on_day(pair, d["day"])}
+        await self.again(interaction, "\n".join(["✅ Removed.", *late_days(self.ctx, self.run, days_of(self.ctx, self.run, [pair]))]))
+
+
+class ClearPairsView(_Page):
+    """Are you sure? Removes the pairs that were on the screen, not ones another organizer adds meanwhile."""
+    def __init__(self, ctx, run_id, user_id, pairs):
+        super().__init__(ctx, run_id, user_id)
+        self.pairs = pairs
+        self.button("Yes, remove them", self.yes, 0, discord.ButtonStyle.danger)
+        self.button("Keep them", self.no, 0)
+
+    def text(self):
+        n = len(self.pairs)
+        return f"Remove {'the only pair' if n == 1 else f'all {n} pairs'} of **{self.run['name']}**? This can't be undone."
+
+    async def yes(self, interaction):
+        n = self.ctx.db.remove_pairs(self.run_id, [p["id"] for p in self.pairs])
+        late = late_days(self.ctx, self.run, days_of(self.ctx, self.run, self.pairs))
         await self.go(interaction, PairsView(self.ctx, self.run_id, self.user_id,
-                                             "\n".join(["✅ Removed.", *late_days(self.ctx, self.run, days)])))
+                                             "\n".join([f"✅ Removed {n} pair{'s' * (n != 1)}.", *late])))
+
+    async def no(self, interaction):
+        await self.go(interaction, PairsView(self.ctx, self.run_id, self.user_id))
 
 
 class AddPairView(_Page):
@@ -169,7 +212,7 @@ class AddPairView(_Page):
         run = self.run
         self.people, self.days = signed_up(ctx, run), tuple(days)
         self.first = first if first in self.people else None
-        self.run_days = [d["day"] for d in ctx.db.run_days(run_id) if not d["cancelled_utc"]][:25]
+        self.run_days = [d["day"] for d in ctx.db.run_days(run_id) if not d["cancelled_utc"]]
         rows = sorted(((self._misfit(run, d), self.people[d]["name"].lower(), d) for d in self.people if d != self.first))
         self.last = max(len(rows) - 1, 0) // PAGE
         self.at = min(max(at, 0), self.last)
@@ -183,10 +226,9 @@ class AddPairView(_Page):
             self.who.callback = self.picked
             self.add_item(self.who)
         if self.first and len(self.run_days) > 1:
-            self.day_select = discord.ui.Select(
-                placeholder="Every day both signed up for", row=1, min_values=0, max_values=len(self.run_days), options=[
-                    discord.SelectOption(label=day_label(d), value=d, default=d in self.days) for d in self.run_days])
-            self.day_select.callback = self.days_picked
+            self.day_select = PagedSelect(
+                [discord.SelectOption(label=day_label(d), value=d, default=d in self.days) for d in self.run_days],
+                self.days_picked, placeholder="Every day both signed up for", multi=True, row=1)
             self.add_item(self.day_select)
         self.button("← Back", self.back, 2)
         if self.last:
@@ -229,14 +271,15 @@ class AddPairView(_Page):
         await self.go(interaction, self.same(at=self.at + 1))
 
     async def days_picked(self, interaction):
-        await self.go(interaction, self.same(days=self.day_select.values, at=0))
+        await self.go(interaction, self.same(days=tuple(self.day_select.picked), at=0))
 
     async def picked(self, interaction):
         who = self.who.values[0]
         if self.first is None:
             return await self.go(interaction, self.same(first=who, at=0))
         days = sorted(self.days) if set(self.days) != set(self.run_days) else []
-        ok = self.ctx.db.add_pair(self.run_id, self.first, who, days, interaction.user.id, self.ctx.now(), MOST)
-        note = (["✅ Saved.", *late_days(self.ctx, self.run, days or self.run_days)] if ok
-                else [f"⚠ Not saved: {MOST} pairs is the most for one event."])
-        await self.go(interaction, PairsView(self.ctx, self.run_id, self.user_id, "\n".join(note)))
+        self.ctx.db.add_pair(self.run_id, self.first, who, days, interaction.user.id, self.ctx.now())
+        pair = sorted((self.first, who))
+        at = [[p["a_id"], p["b_id"]] for p in self.ctx.db.pairs(self.run_id)].index(pair) // SHOWN        # show the page it is on
+        await self.go(interaction, PairsView(self.ctx, self.run_id, self.user_id, "\n".join(
+            ["✅ Saved.", *late_days(self.ctx, self.run, days or self.run_days)]), at))
