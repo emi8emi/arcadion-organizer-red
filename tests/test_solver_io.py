@@ -422,11 +422,11 @@ def test_playing_after_the_snapshot_counts_as_playing_at_it(ctx, world):
 
 @pytest.mark.skipif(not (SOLVER_DIR / "solve.py").exists(), reason="raid-solver is not next to raid-bot")
 @pytest.mark.parametrize("claim,shown,override,ready,allowed", [
-    (7, 5, None, 5, {4, 5, 6}),       # logs at Nails (cleanup): medium sits there, may try 6; 1 below is Ifrit Fresh
-    (9, 8, "low", 8, {7, 8, 9}),      # logs at Titan Fresh, low trust sits there, may try 9; 1 below is Ifrit Enrage
+    (7, 5, None, 5, {5, 6}),          # medium trust sits at 5, may try 6; they picked 6 as the lowest: never below 5
+    (9, 8, "low", 8, {8, 9}),         # low trust sits at 8, may try 9; 8 is also the lowest they picked
 ])
-def test_drop_checkpoints_count_from_the_ready_prog(ctx, world, claim, shown, override, ready, allowed):
-    """'OK with 1 checkpoint below my prog' means 1 below where trust seats them, whatever the phases."""
+def test_trust_never_moves_the_lowest_checkpoint_a_player_picked(ctx, world, claim, shown, override, ready, allowed):
+    """The lowest checkpoint is the one they picked at signup (here 1 below their claim), wherever trust seats them."""
     sys.path.insert(0, str(SOLVER_DIR))
     try:
         import solve
@@ -457,3 +457,14 @@ def test_renaming_the_event_after_an_export_does_not_make_its_draft_stale(ctx, m
     after, _ = build_signups(ctx.db, ctx.db.run(run["id"]), ctx.cfg, day)
     assert ok and fingerprint(after) == fingerprint(before)
 
+
+
+def test_a_lowered_player_keeps_the_lowest_checkpoint_they_picked(ctx, world, monkeypatch):
+    """Reports seat them one checkpoint lower; what they accepted at signup does not move with it."""
+    run, _ = world
+    ctx.db.upsert_player(1, "Player 1", prog_index=7, fight_id=1)
+    ctx.db.set_limits(run["id"], 1, ctx.cfg, drop_checkpoints=2)                 # claims 7, accepts down to 5
+    monkeypatch.setattr("bot.solver_io.demoted_players", lambda *a, **k: {"1": {"reporters": 2, "parties": 2}})
+    data, _ = build_signups(ctx.db, run, ctx.cfg, now=NOW)
+    p1 = next(p for p in data["players"] if p["id"] == "1")
+    assert p1["prog"] == 6 and p1["prog"] - p1["scores"]["drop_checkpoints"] == 5

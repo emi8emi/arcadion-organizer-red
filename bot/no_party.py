@@ -29,6 +29,20 @@ def _named(roles, names, tanks, healers):
     return out + [names[r] for r in ROLES if r in roles - {"main_tank", "off_tank", "regen", "shield"}]
 
 
+def needs_text(roles):
+    """'a shield healer', '2 melee', 'a main tank and a caster': the open seats of a party."""
+    roles = list(roles)
+    each = [(r, roles.count(r)) for r in ROLES if r in roles]
+    named = [f"{n} {_MANY[r]}" if n > 1 else f"{'an' if _SEAT[r][0] in 'aeiou' else 'a'} {_SEAT[r]}" for r, n in each]
+    return " and ".join([", ".join(named[:-1]), named[-1]] if len(named) > 1 else named)
+
+
+def open_roles(party, taken):
+    """The roles of a party plan ({role: seats}) that the roles in `taken` leave open."""
+    taken = list(taken)
+    return [r for r in ROLES for _ in range(max(0, party.get(r, 0) - taken.count(r)))]
+
+
 def player_text(row, party_size):
     """The line in the player's own /myschedule."""
     roles = [r for r in row["roles"].split(",") if r]

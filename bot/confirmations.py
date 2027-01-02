@@ -16,7 +16,7 @@ import discord
 
 from .config import ROLES, role_label
 from .db import iso, parse_iso
-from . import retries
+from . import no_party, retries
 from .services import et_msg, key_clock, joined, server_setting
 from .votes import slot_end
 
@@ -157,7 +157,8 @@ def prompt_text(ctx, run, slot, ask=None, reminder=False, party_ids=None):
             lines += [f"🎮 Party Finder · {role_label(x['role'])}" + (f" · {x['name']}" if x["name"] else "") for x in pf]
             gap = sum(ctx.cfg["party"].values()) - len(members) - len(pf)
             if gap > 0:
-                lines.append(f"⚠ Short by {gap}: still needs a player")
+                lacking = no_party.open_roles(ctx.cfg["party"], [x["role"] for x in [*members, *pf]])
+                lines.append(f"⚠ Short by {gap}: still needs {no_party.needs_text(lacking) or 'a player'}")
     lines.append("✅ confirmed · ⏳ waiting · ❌ can't make it" + (" · ▫️ not asked yet" if not approved else ""))
     return "\n".join(lines)[:1990]
 

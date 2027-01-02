@@ -4,6 +4,9 @@ ready", in the host's result DM, and behind `/draft view`.
 Organizers of the run's server can use them, and the bot's host (also in DMs). Everything is read from the database, so
 it also works for an imported draft. The solver's own `reason` for a player can mention dislikes, which are
 confidential: the screen and the files word the reason with no_party.short_text instead.
+
+Below the parties the screen lists the almost-full ones the solver suggests (`draft_almost_full`), with a dropdown that
+adds them to the draft. Players hear nothing before Approve; the thread then says which seat is still open.
 """
 import io
 import json
@@ -50,7 +53,7 @@ def problem(ctx, run, day):
     drafts, approved = ctx.db.day_party_counts(run["id"], day)
     if approved and not drafts:
         return f"{_what(run, day)} is already approved. `/party dashboard` shows its parties."
-    if not drafts and not ctx.db.no_party_rows(run["id"], day) and not _slot_notes(ctx, run, day):
+    if not (drafts or ctx.db.no_party_rows(run["id"], day) or _slot_notes(ctx, run, day) or ctx.db.almost_full(run["id"], day)):
         return f"{_what(run, day)} has no draft right now."
     return None
 
@@ -68,28 +71,52 @@ def _member(ctx, m, player, target, checkpoints):
     return role, player["name"], checkpoint_name(checkpoints, player["prog"]), note
 
 
+def _suggested(ctx, run, day):
+    """[(draft_almost_full row, [members like party_members rows], [open roles])]"""
+    return [(a, [{**m, "is_helper": m["helper"]} for m in json.loads(a["members"])], a["open_roles"].split(","))
+            for a in ctx.db.almost_full(run["id"], day)]
+
+
+def _lacking(ctx, members):
+    return no_party.open_roles(ctx.cfg["party"], [m["role"] for m in members])
+
+
+def _seats(ctx, members, lacking):
+    """'7 of 8, needs a caster', '' for a full party."""
+    return f"{len(members)} of {sum(ctx.cfg['party'].values())}, needs {no_party.needs_text(lacking)}" if lacking else ""
+
+
 def content(ctx, run, day, signups=None):
-    """(parties, who has no party, times without one): [(title, target, [member tuples])], [line], [line]."""
-    drafts, checkpoints = _draft_parties(ctx, run, day), ctx.db.checkpoints(run["fight_id"])
-    signups = signups or (_signups(ctx, run, day) if drafts else {"players": []})
+    """(parties, almost-full ones, who has no party, times without one): twice [(title, details, [member tuples])],
+    then [line], [line]."""
+    drafts, short = _draft_parties(ctx, run, day), _suggested(ctx, run, day)
+    checkpoints = ctx.db.checkpoints(run["fight_id"])
+    signups = signups or (_signups(ctx, run, day) if drafts or short else {"players": []})
     players, order = {p["id"]: p for p in signups["players"]}, {r: i for i, r in enumerate(ROLES)}
-    parties = [(f"{et_clock(parse_iso(slot['start_utc']))} · Party {party['party_index'] + 1}",
-                checkpoint_name(checkpoints, party["target_idx"]),
-                [_member(ctx, m, players.get(m["discord_id"]), party["target_idx"], checkpoints)
+
+    def entry(start, title, target, members, lacking):
+        seats = _seats(ctx, members, lacking)
+        return (et_clock(parse_iso(start)) + title,
+                f"target {checkpoint_name(checkpoints, target)}" + (f" · {seats}" if seats else ""),
+                [_member(ctx, m, players.get(m["discord_id"]), target, checkpoints)
                  for m in sorted(members, key=lambda m: (order[m["role"]], m["discord_id"]))])
-               for slot, party, members in drafts]
+    parties = [entry(slot["start_utc"], f" · Party {party['party_index'] + 1}", party["target_idx"], members,
+                     _lacking(ctx, members)) for slot, party, members in drafts]
+    almost = [entry(a["start_utc"], "", a["target_idx"], members, lacking) for a, members, lacking in short]
     starts = {s["slot_key"]: parse_iso(s["start_utc"]) for s in ctx.db.slots_on(run["id"], day)}
     empty = [f"• {et_clock(starts[key])}" + (f": {text}" if text else "")
              for key, text in _slot_notes(ctx, run, day) if key in starts]
-    return parties, no_party.organizer_lines(ctx.db, run["id"], day, limit=1000), empty
+    return parties, almost, no_party.organizer_lines(ctx.db, run["id"], day, limit=1000), empty
 
 
 def pages(ctx, run, day):
     """The draft as message texts: every party with its target and members, who has no party, times without one."""
-    parties, left, empty = content(ctx, run, day)
-    blocks = ["\n".join([f"**{title}** · target {target}",
+    parties, almost, left, empty = content(ctx, run, day)
+    blocks = ["\n".join([f"**{title}** · {details}",
                          *(f"{role}: {name}" + (f" ({prog})" if prog else "") + (f" · {note}" if note else "")
-                           for role, name, prog, note in members)]) for title, target, members in parties]
+                           for role, name, prog, note in members)]) for title, details, members in parties + almost]
+    if almost:
+        blocks[len(parties)] = "**Almost full, not in the draft yet:**\n" + blocks[len(parties)]
     if left:
         blocks += _split(["**No party:**", *left])
     if empty:
@@ -121,14 +148,18 @@ def _split(lines):
 
 class DraftPages(discord.ui.View):
     """The private screen: ◀ ▶ when there are several pages, then Approve and Files."""
-    def __init__(self, texts, run_id, day, can_approve):
+    def __init__(self, ctx, run, day):
         super().__init__(timeout=900)
-        self.texts, self.at = texts, 0
+        self.ctx, self.run_id, self.day, self.at = ctx, run["id"], day, 0
+        self.texts = pages(ctx, run, day)
+        short, can_approve = _suggested(ctx, run, day), bool(_draft_parties(ctx, run, day))
         self.back, self.next = TurnButton("◀", -1), TurnButton("▶", 1)
-        if len(texts) > 1:
+        if len(self.texts) > 1:
             self.add_item(self.back)
             self.add_item(self.next)
-        for item in buttons(run_id, day, (("approve",) if can_approve else ()) + ("files",)).children:
+        if short:
+            self.add_item(AddSelect(ctx, run, short))
+        for item in buttons(run["id"], day, (("approve",) if can_approve else ()) + ("files",)).children:
             self.add_item(item)
         self.turn(0)
 
@@ -147,32 +178,62 @@ class TurnButton(discord.ui.Button):
         await interaction.response.edit_message(content=self.view.texts[self.view.at], view=self.view)
 
 
+class AddSelect(discord.ui.Select):
+    """Picked almost-full parties go into the draft."""
+    def __init__(self, ctx, run, short):
+        checkpoints = ctx.db.checkpoints(run["fight_id"])
+        options = [discord.SelectOption(
+            label=f"{et_clock(parse_iso(a['start_utc']))} · {checkpoint_name(checkpoints, a['target_idx'])}"[:100],
+            description=_seats(ctx, members, lacking)[:100], value=str(a["id"])) for a, members, lacking in short[:25]]
+        super().__init__(placeholder="➕ Add an almost-full party to the draft", options=options,
+                         max_values=len(options))
+
+    async def callback(self, interaction):
+        v = self.view
+        ctx, run = v.ctx, v.ctx.db.run(v.run_id)
+        why = problem(ctx, run, v.day) or (None if allowed(ctx, interaction, run) else NOT_ALLOWED)
+        if why:
+            return await interaction.response.edit_message(content=why, view=None)
+        n = ctx.db.add_almost_full(run["id"], v.day, self.values)
+        fresh = DraftPages(ctx, run, v.day)
+        note = (f"➕ Added {n} part{'y' if n == 1 else 'ies'} to the draft." if n else
+                "Someone already added that, or there is a newer draft. This is how it looks now.")
+        await interaction.response.edit_message(content=f"{note}\n{fresh.texts[0]}", view=fresh)
+
+
 async def show(ctx, interaction, run, day):
     from .handlers import say
     await interaction.response.defer(ephemeral=True, thinking=True)
     why = problem(ctx, run, day)
     if why:
         return await say(interaction, why)
-    texts = pages(ctx, run, day)
-    await say(interaction, texts[0], view=DraftPages(texts, run["id"], day, bool(_draft_parties(ctx, run, day))))
+    view = DraftPages(ctx, run, day)
+    await say(interaction, view.texts[0], view=view)
 
 
 # ---------------------------------------------------------------- the files
 
 def draft_file(ctx, run, day, signups):
-    """The stored draft in the solver's format, for edit_draft.html and `/draft import`."""
+    """The stored draft in the solver's format, for edit_draft.html and `/draft import`. Parties with an open seat are
+    under `almost_full`, also the ones already added: an import only takes full ones as parties."""
     names, by_idx = {p["id"]: p for p in signups["players"]}, signups["fight"]["checkpoints"]
     target_name = {c["index"]: f"{c['phase']} {c['name']}" for c in by_idx}
+
+    def entry(slot_key, index, target, members):
+        return {"slot": slot_key, "party": index, "target": {"index": target, "name": target_name.get(target, "")},
+                "members": [{"player": m["discord_id"], "name": names.get(m["discord_id"], {}).get("name", ""),
+                             "role": m["role"], "helper": bool(m["is_helper"]), "placed_down": bool(m["placed_down"]),
+                             "distance": m["distance"]} for m in members]}
+    full, short = [], []
+    for slot, party, members in _draft_parties(ctx, run, day):
+        (short if _lacking(ctx, members) else full).append((slot["slot_key"], party["party_index"], party["target_idx"], members))
+    short += [(a["slot_key"], None, a["target_idx"], members) for a, members, _ in _suggested(ctx, run, day)]
     return {
         "version": 1,
         "input_fingerprint": fingerprint(signups),
-        "parties": [{"slot": slot["slot_key"], "party": party["party_index"],
-                     "target": {"index": party["target_idx"], "name": target_name.get(party["target_idx"], "")},
-                     "members": [{"player": m["discord_id"], "name": names.get(m["discord_id"], {}).get("name", ""),
-                                  "role": m["role"], "helper": bool(m["is_helper"]),
-                                  "placed_down": bool(m["placed_down"]), "distance": m["distance"]}
-                                 for m in members]}
-                    for slot, party, members in _draft_parties(ctx, run, day)],
+        "parties": [entry(*pa) for pa in full],
+        "almost_full": [{**entry(key, n, target, members), "open_roles": _lacking(ctx, members)}
+                        for n, (key, _, target, members) in enumerate(short)],
         "unfilled_slots": [{"slot": key, "reason": text} for key, text in _slot_notes(ctx, run, day)],
         "unmatched_players": [{"player": r["discord_id"], "reason": no_party.short_text(r),
                                "why": {"code": r["code"], "roles": [x for x in r["roles"].split(",") if x]}}
@@ -182,13 +243,15 @@ def draft_file(ctx, run, day, signups):
 
 def text_file(ctx, run, day, signups):
     """The whole draft as plain text, which Discord previews in the chat: easier to read and search than pages."""
-    parties, left, empty = content(ctx, run, day, signups)
-    seats = [m for _, _, members in parties for m in members]
+    parties, almost, left, empty = content(ctx, run, day, signups)
+    seats = [m for _, _, members in parties + almost for m in members]
     role_w, name_w, prog_w = (max((len(m[i]) for m in seats), default=0) + 2 for i in range(3))
     out = [f"{run['name']} · {day_label(day)} · {len(parties)} part{'y' if len(parties) == 1 else 'ies'} · "
            f"{len(left)} without one"]
-    for title, target, members in parties:
-        out += ["", f"{title} · target {target}"]
+    for n, (title, details, members) in enumerate(parties + almost):
+        if n == len(parties):
+            out += ["", f"ALMOST FULL, NOT IN THE DRAFT YET ({len(almost)})"]
+        out += ["", f"{title} · {details}"]
         out += [f"  {role:<{role_w}}{name:<{name_w}}{prog:<{prog_w}}{note}".rstrip() for role, name, prog, note in members]
     for head, lines in ((f"NO PARTY ({len(left)})", left), ("TIMES THAT DIDN'T FILL", empty)):
         if lines:

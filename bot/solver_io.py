@@ -169,7 +169,8 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
                             f"{demoted[did]['reporters']} players reported them in {demoted[did]['parties']} part"
                             f"{'y' if demoted[did]['parties'] == 1 else 'ies'}. "
                             f"They go back after {cfg.get('demote_recover_parties', 2)} clean parties, or dismiss the reports in /feedback.")
-        n_drop = min(lim["drop_checkpoints"], prog)
+        # lowered by a report above: the lowest checkpoint they picked stays where it is
+        n_drop = min(max(lim["drop_checkpoints"] - (row["prog_index"] - prog), 0), prog)
         players.append({
             "id": did,
             "name": row["display_name"],
@@ -252,22 +253,24 @@ def import_draft(db, run, draft, cfg, day=None, now=None, extra_helpers=()):
     n_checkpoints = len(data["fight"]["checkpoints"])
     seat_plan = cfg["party"]
 
-    parties, seen_party, seen_in_slot = [], set(), set()
-    for pa in draft["parties"]:
+    parties, almost, seen_party, seen_in_slot = [], [], set(), set()
+    # the almost-full suggestions obey the same rules, next to the full parties: an organizer may add them all
+    for pa, short in [(pa, False) for pa in draft["parties"]] + [(pa, True) for pa in draft.get("almost_full") or []]:
         slot, idx = pa.get("slot"), pa.get("party")
-        label = f"{slot} #{idx}"
+        label = f"{slot} #{idx}" + (" (almost full)" if short else "")
         if slot not in slot_ids:
             if day and any(sl["slot_key"] == slot for sl in db.run_slots(run["id"])):
                 raise DraftError(f"Party {label}: that slot is on a different day than {day}.")
             raise DraftError(f"Party {label}: unknown slot.")
-        if (slot, idx) in seen_party:
+        if (slot, idx, short) in seen_party:
             raise DraftError(f"Party {label} appears twice.")
-        seen_party.add((slot, idx))
+        seen_party.add((slot, idx, short))
         target = (pa.get("target") or {}).get("index")
         if not isinstance(target, int) or not 0 <= target < n_checkpoints:
             raise DraftError(f"Party {label}: bad target checkpoint.")
         members = pa.get("members") or []
-        if dict(Counter(m.get("role") for m in members)) != seat_plan:
+        lacking = [r for r in ROLES for _ in range((pa.get("open_roles") or []).count(r))] if short else []
+        if dict(Counter([m.get("role") for m in members] + lacking)) != seat_plan or (short and not lacking):
             raise DraftError(f"Party {label}: roles do not match the party plan {seat_plan}.")
         out = []
         for m in members:
@@ -284,7 +287,10 @@ def import_draft(db, run, draft, cfg, day=None, now=None, extra_helpers=()):
             seen_in_slot.add((slot, pid))
             out.append({"discord_id": pid, "role": m["role"], "helper": bool(m.get("helper")),
                         "placed_down": bool(m.get("placed_down")), "distance": int(m.get("distance") or 0)})
-        parties.append({"slot_key": slot, "party_index": idx, "target_idx": target, "members": out})
+        if short:
+            almost.append({"slot_key": slot, "target_idx": target, "members": out, "open_roles": lacking})
+        else:
+            parties.append({"slot_key": slot, "party_index": idx, "target_idx": target, "members": out})
 
     notes = [("slot", s["slot"], s.get("reason") or "") for s in draft.get("unfilled_slots", []) if s.get("slot")]
     notes += [("player", u["player"], u.get("reason") or "") for u in draft.get("unmatched_players", [])
@@ -292,11 +298,13 @@ def import_draft(db, run, draft, cfg, day=None, now=None, extra_helpers=()):
     seated = {m["discord_id"] for pa in parties for m in pa["members"]}
     why = {u["player"]: u.get("why") for u in draft.get("unmatched_players", []) if u.get("player")}
     db.replace_draft(run["id"], parties, notes, day=day,      # everyone left out, even if the file doesn't say why
-                     no_party=[(pid, *no_party.clean(why.get(pid))) for pid in players if pid not in seated])
+                     no_party=[(pid, *no_party.clean(why.get(pid))) for pid in players if pid not in seated],
+                     almost=almost)
 
     return {
         "day": day,
         "parties": len(parties),
+        "almost_full": len(almost),
         "slots": len({pa["slot_key"] for pa in parties}),
         "seated": len(seated),
         "no_party": len(set(players) - seated),

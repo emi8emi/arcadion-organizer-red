@@ -324,8 +324,9 @@ reads at most 500 reports, so older passes are not seen.
   Clear"), 1–9 kills at 2 (`rust_cap_experienced`, `rust_cap_some`). Rust lowers `L`; the table then applies from
   there. Playing again clears it; nothing is stored.
 - Helpers are never lowered.
-- **Drops** ("OK with N checkpoints below my prog") count from the ready prog: the export also sends the plain
-  count (`scores.drop_checkpoints`), so N stays N checkpoints whichever phase trust moved ready into.
+- **Drops** stop at the lowest checkpoint the player picked at signup, wherever trust or a report puts their ready prog
+  (the export sends the count from their prog, `scores.drop_checkpoints`). Ready below that floor: nothing lower than
+  ready.
 
 **Trust** is a number per player and fight: `(prior × k + sum of events) / (k + events)`, `k` =
 `trust_prior_weight` (3). The prior is the player's average on their other fights (0.5 for a new player), so a
