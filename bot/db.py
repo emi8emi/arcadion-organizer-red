@@ -20,7 +20,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 41
+REQUIRED_SCHEMA_VERSION = 42
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -414,6 +414,18 @@ class DB:
             "SELECT MIN(start_utc) AS t FROM slots WHERE run_id = ? AND substr(slot_key, 1, 10) = ?",
             (run_id, day)).fetchone()
         return parse_iso(row["t"]) if row and row["t"] else None
+
+    def shortage_candidates(self, now, until):
+        """Days still open that close by `until` and that nobody looked at for missing players yet (shortage.py)."""
+        return self.conn.execute(
+            """SELECT d.*, r.guild_id, r.name AS run_name FROM run_days d JOIN runs r ON r.id = d.run_id
+               WHERE r.status = 'open' AND r.mode = 'roles' AND d.exported_utc IS NULL AND d.cancelled_utc IS NULL
+                 AND d.shortage_utc IS NULL AND d.cutoff_utc > ? AND d.cutoff_utc <= ?
+               ORDER BY d.cutoff_utc, r.id, d.day""", (iso(now), iso(until))).fetchall()
+
+    def mark_shortage(self, run_id, day, now):
+        with self.conn:
+            self.conn.execute("UPDATE run_days SET shortage_utc = ? WHERE run_id = ? AND day = ?", (iso(now), run_id, day))
 
     def reminder_candidates(self, now):
         """Days that might need an export: runs that were opened, cutoff passed, not exported yet."""
