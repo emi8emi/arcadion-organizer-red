@@ -341,7 +341,8 @@ def register(tree, ctx):
         await trust_handlers.trust_command(ctx, interaction, player, content, level)
 
     tree.add_command(PartyGroup(ctx))
-    tree.add_command(FFLogsGroup(ctx))
+    if ctx.cfg.get("fflogs_test_command"):   # off by default; buttons on tests already posted work either way
+        tree.add_command(FFLogsGroup(ctx))
     tree.add_command(VotesGroup(ctx))
     tree.add_command(FeedbackGroup(ctx))
     tree.add_command(SettingsGroup(ctx))
