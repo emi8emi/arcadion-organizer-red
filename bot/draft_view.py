@@ -60,14 +60,16 @@ def problem(ctx, run, day):
 
 # ---------------------------------------------------------------- the screen
 
-def _member(ctx, m, player, target, checkpoints):
-    """(role, name, prog, note) of one seat."""
+def _member(ctx, m, player, target, checkpoints, mates):
+    """(role, name, prog, note) of one seat. `mates`: {id: name} of the party, for a helper seated with their pick."""
     role = role_label(m["role"])
     if player is None:                              # not in the signups any more (an open day was exported early)
         row = ctx.db.get_player(m["discord_id"])
         return role, row["display_name"] if row else m["discord_id"], "", "⚠ no longer signed up"
     note = ("helper" if m["is_helper"] else "placed below their prog" if m["placed_down"] else
             "placed above their prog" if target is not None and target > player["prog"] else "")
+    if player.get("supports") in mates:
+        note += f"{' · ' if note else ''}🤝 supports {mates[player['supports']]}"
     return role, player["name"], checkpoint_name(checkpoints, player["prog"]), note
 
 
@@ -96,9 +98,10 @@ def content(ctx, run, day, signups=None):
 
     def entry(start, title, target, members, lacking):
         seats = _seats(ctx, members, lacking)
+        mates = {m["discord_id"]: players[m["discord_id"]]["name"] for m in members if m["discord_id"] in players}
         return (et_clock(parse_iso(start)) + title,
                 f"target {checkpoint_name(checkpoints, target)}" + (f" · {seats}" if seats else ""),
-                [_member(ctx, m, players.get(m["discord_id"]), target, checkpoints)
+                [_member(ctx, m, players.get(m["discord_id"]), target, checkpoints, mates)
                  for m in sorted(members, key=lambda m: (order[m["role"]], m["discord_id"]))])
     parties = [entry(slot["start_utc"], f" · Party {party['party_index'] + 1}", party["target_idx"], members,
                      _lacking(ctx, members)) for slot, party, members in drafts]

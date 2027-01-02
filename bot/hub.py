@@ -369,7 +369,7 @@ class HelpersButton(discord.ui.Button):
 
     async def callback(self, interaction):
         v = self.view
-        panel = helper_panel.HelperView(v.ctx, v.run()["fight_id"], interaction.user.id, interaction.guild_id)
+        panel = helper_panel.HelpersHub(v.ctx, interaction, v.run()["fight_id"])
         await interaction.response.send_message(panel.text(), view=panel, ephemeral=True)
 
 

@@ -83,6 +83,7 @@ need `../raid-solver` (private repo `arcadion-solver`) and are skipped without i
 - Fights and checkpoints are data in `prog_points/<SHORT>.json`, synced to the DB on every bot start (not SQL).
   The export's `fight.checkpoints[]` carry the file's `tags` when a point has any; the solver allows its phase bump
   (last checkpoint of a phase → first of the next) only from a point tagged `enrage`. Tags are in the fingerprint.
+- `players[].supports` (a helper's pick of who to support) is optional and in the fingerprint; the solver rewards it.
 - `players[].scores` may carry `ready_prog` / `max_prog` (prog trust, `bot/trust.py`) and `unready_scale` (high trust);
   the solver caps at max and charges `unready` (times `unready_scale`, default 1) above ready. Scores stay outside the
   fingerprint on both sides.

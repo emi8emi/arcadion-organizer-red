@@ -54,6 +54,8 @@ class AvailabilityView(discord.ui.View):
             self.roles_button, self.limits_button, self.done_button, self.tz_button)
         for item in items:
             self.add_item(item)
+        if not self.simple and can_pick_support(ctx, run, self.user_id):
+            self.add_item(SupportButton())       # row=4, helpers only
         self.sync()
 
     # --- state -> components
@@ -383,6 +385,76 @@ class RolesPage(discord.ui.View):
         self.stop()                          # the new page takes over this message
         page = RolesPage(v)
         await interaction.response.edit_message(content=page.text(), view=page)
+
+
+def can_pick_support(ctx, run, user_id):
+    """Helpers of the event's fight may say who they'd like to support, unless organizers switched that off."""
+    from .hub import helpers_of
+    return str(user_id) in helpers_of(ctx, run) and ctx.db.support_picks_on(run["fight_id"], run["guild_id"])
+
+
+class SupportButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="🤝 Support", style=discord.ButtonStyle.secondary, row=4)
+
+    async def callback(self, interaction):
+        v = self.view
+        if await v.guard(interaction):
+            page = SupportPage(v)
+            await interaction.response.edit_message(content=page.text(), view=page)
+
+
+class SupportPage(discord.ui.View):
+    """Who a helper would like to support in this fight; in the menu's own message, saved at once, like RolesPage."""
+
+    def __init__(self, owner):
+        super().__init__(timeout=owner.timeout)
+        self.owner = owner
+        now = self.picked()
+        self.who = discord.ui.UserSelect(
+            placeholder="Pick a player", min_values=1, max_values=1, row=0,
+            default_values=[discord.SelectDefaultValue(id=int(now), type=discord.SelectDefaultValueType.user)] if now else [])
+        self.who.callback = self.choose
+        self.clear = discord.ui.Button(label="Clear", style=discord.ButtonStyle.secondary, row=2, disabled=not now)
+        self.clear.callback = self.forget
+        for item in (self.who, RolesBackButton(), self.clear):
+            self.add_item(item)
+
+    def picked(self):
+        run = self.owner.run
+        return self.owner.ctx.db.support_picks(run["fight_id"], run["guild_id"]).get(self.owner.user_id, {}).get("player")
+
+    def text(self, note=""):
+        v, now = self.owner, self.picked()
+        return (f"**Who would you like to support in {v.ctx.db.fight(v.fight_id)['name']}?**\n"
+                "It's a wish, not a promise: you both need a time in common and roles that fit one party. It stays until "
+                "you change it, for every event of this fight here.\n"
+                f"Now: {f'<@{now}>' if now else 'nobody'}" + (f"\n{note}" if note else ""))
+
+    async def interaction_check(self, interaction):
+        return await self.owner.interaction_check(interaction)
+
+    async def save(self, interaction, player_id):
+        v = self.owner
+        if not await v.guard(interaction):
+            return
+        run, note = v.run, "✅ Saved."
+        if not can_pick_support(v.ctx, run, v.user_id):
+            note = "⚠ This is not available to you any more."
+        else:
+            v.ctx.db.set_support_pick(run["fight_id"], run["guild_id"], v.user_id, player_id, v.ctx.now())
+        self.stop()                          # the new page takes over this message
+        page = SupportPage(v)
+        await interaction.response.edit_message(content=page.text(note), view=page)
+
+    async def choose(self, interaction):
+        who = self.who.values[0]
+        if getattr(who, "bot", False) or str(who.id) == self.owner.user_id:
+            return await interaction.response.edit_message(content=self.text("⚠ Pick another player."), view=self)
+        await self.save(interaction, who.id)
+
+    async def forget(self, interaction):
+        await self.save(interaction, None)
 
 
 class LimitsButton(discord.ui.Button):

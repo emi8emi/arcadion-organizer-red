@@ -329,9 +329,9 @@ class CharacterGroup(app_commands.Group):
 def register(tree, ctx):
     tree.add_command(RunGroup(ctx))
     tree.add_command(DraftGroup(ctx))
-    @tree.command(name="helper", description="Organizers: helpers, the helper role and players who need support")
+    @tree.command(name="helper", description="Organizers: who helps with which fight, who they support, and players who need support")
     @app_commands.guild_only()
-    @app_commands.describe(content="The fight (optional while there is only one)")
+    @app_commands.describe(content="Show only this fight's helpers (optional)")
     async def helper(interaction: discord.Interaction, content: Optional[str] = None):
         await helper_panel.start(ctx, interaction, content)
 

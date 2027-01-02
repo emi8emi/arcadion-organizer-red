@@ -20,7 +20,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 40
+REQUIRED_SCHEMA_VERSION = 41
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -626,18 +626,19 @@ class DB:
             ids = [r["discord_id"] for r in self.conn.execute(
                 """SELECT DISTINCT a.discord_id FROM availability a JOIN slots s ON s.id = a.slot_id
                    WHERE a.run_id = ? AND substr(s.slot_key, 1, 10) = ? ORDER BY a.discord_id""", (run_id, day))]
-            fight_id = self.run(run_id)["fight_id"]
+            run = self.run(run_id)
+            fight_id, picks = run["fight_id"], self.support_picks(run["fight_id"], run["guild_id"])
             for did in ids:
                 p = self.get_player(did, fight_id)
                 lim = self.get_limits(run_id, did, cfg)
                 self.conn.execute(
                     """INSERT INTO day_snapshots (run_id, day, discord_id, display_name, roles, prog_index,
                                                   max_per_day, max_per_run, drop_checkpoints, taken_utc, late,
-                                                  character_id)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                                  character_id, supports)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (run_id, day, did, p["display_name"], p["roles"], p["prog_index"], lim["max_per_day"],
                      lim["max_per_run"], lim["drop_checkpoints"], iso(now), int(late),
-                     self._live_character_id(run_id, day, did)))
+                     self._live_character_id(run_id, day, did), picks.get(did, {}).get("player")))
             self.conn.execute("UPDATE run_days SET snapshot_utc = ?, snapshot_late = ? WHERE run_id = ? AND day = ?",
                               (iso(now), int(late), run_id, day))
         return True
@@ -784,6 +785,52 @@ class DB:
             "SELECT discord_id, helpers, required FROM server_support_needs WHERE fight_id = ? AND guild_id = ?",
             (fight_id, str(guild_id))).fetchall()
         return {r["discord_id"]: {"helpers": r["helpers"], "required": bool(r["required"])} for r in rows}
+
+    # Who a helper would like to support (migration 0041), and the organizers' two ways to ignore it.
+    def support_picks(self, fight_id, guild_id):
+        """{helper id: {"player": id, "picked_utc": text}}, ignored ones included."""
+        return {r["helper_id"]: {"player": r["player_id"], "picked_utc": r["picked_utc"]} for r in self.conn.execute(
+            "SELECT * FROM support_picks WHERE fight_id = ? AND guild_id = ?", (fight_id, str(guild_id)))}
+
+    def set_support_pick(self, fight_id, guild_id, helper_id, player_id, now):
+        """`player_id` None clears the pick."""
+        key = (fight_id, str(guild_id), str(helper_id))
+        with self.conn:
+            if player_id is None:
+                self.conn.execute("DELETE FROM support_picks WHERE fight_id = ? AND guild_id = ? AND helper_id = ?", key)
+            else:
+                self.conn.execute(
+                    "INSERT INTO support_picks (fight_id, guild_id, helper_id, player_id, picked_utc) VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT (fight_id, guild_id, helper_id) DO UPDATE SET player_id = excluded.player_id, "
+                    "picked_utc = excluded.picked_utc", (*key, str(player_id), iso(now)))
+
+    def ignored_pickers(self, fight_id, guild_id):
+        """Helpers whose picks the organizers ignore."""
+        return {r["helper_id"] for r in self.conn.execute(
+            "SELECT helper_id FROM support_picks_ignored WHERE fight_id = ? AND guild_id = ?", (fight_id, str(guild_id)))}
+
+    def ignore_picker(self, fight_id, guild_id, helper_id, ignored, by, now):
+        key = (fight_id, str(guild_id), str(helper_id))
+        with self.conn:
+            if ignored:
+                self.conn.execute("INSERT INTO support_picks_ignored (fight_id, guild_id, helper_id, ignored_by, ignored_utc) "
+                                  "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", (*key, str(by), iso(now)))
+            else:
+                self.conn.execute(
+                    "DELETE FROM support_picks_ignored WHERE fight_id = ? AND guild_id = ? AND helper_id = ?", key)
+
+    def support_picks_on(self, fight_id, guild_id):
+        return self.conn.execute("SELECT 1 FROM support_picks_off WHERE fight_id = ? AND guild_id = ?",
+                                 (fight_id, str(guild_id))).fetchone() is None
+
+    def switch_support_picks(self, fight_id, guild_id, on, by, now):
+        key = (fight_id, str(guild_id))
+        with self.conn:
+            if on:
+                self.conn.execute("DELETE FROM support_picks_off WHERE fight_id = ? AND guild_id = ?", key)
+            else:
+                self.conn.execute("INSERT INTO support_picks_off (fight_id, guild_id, off_by, off_utc) VALUES (?, ?, ?, ?) "
+                                  "ON CONFLICT DO NOTHING", (*key, str(by), iso(now)))
 
     # ------------------------------------------------------------ parties / drafts
 

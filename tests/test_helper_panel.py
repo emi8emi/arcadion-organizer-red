@@ -1,4 +1,4 @@
-"""/helper: the panel for helpers, the helper role and players who need support."""
+"""/helper: the hub of helpers, one helper's page, and a fight's settings (helper role, support needs, picks)."""
 from types import SimpleNamespace
 
 from bot import handlers, helper_panel
@@ -12,8 +12,23 @@ CY = SimpleNamespace(id=3, display_name="Cy", bot=False)
 def open_panel(ctx, user=None):
     it = user or organizer(user_id=500)
     run_async(helper_panel.start(ctx, it))
-    view = it.response.sent[0]["view"]
-    return it, view
+    return it, it.response.sent[0].get("view")
+
+
+def settings(ctx):
+    return press(open_panel(ctx)[1], "⚙ Fight settings").response.edits[-1]["view"]
+
+
+def add(ctx, people, fights=("1",)):
+    modal = helper_panel.AddHelpersModal(open_panel(ctx)[1])
+    modal.who._values, modal.fights._values = list(people), list(fights)
+    it = organizer(user_id=500)
+    run_async(modal.on_submit(it))
+    return it
+
+
+def page(ctx, did, by=500):
+    return helper_panel.HelperPage(ctx, organizer(user_id=by), did)
 
 
 def pick(view, item, values):
@@ -39,28 +54,60 @@ def test_only_organizers_get_the_panel(ctx):
     assert "Only organizers" in it.text and not it.response.sent[0].get("view")
 
 
-def test_granting_and_removing_helpers_feeds_the_export(ctx, make_run):
+def second_fight(ctx):
+    with ctx.db.conn:
+        return ctx.db.conn.execute("INSERT INTO fights (name, short_name) VALUES ('The Epic', 'TEA') RETURNING id").fetchone()["id"]
+
+
+def test_adding_and_removing_helpers_feeds_the_export(ctx, make_run):
     run = make_run(status="closed")
     fill_one_party(ctx, run, SLOT)
-    _, view = open_panel(ctx)
-    assert "Granted helpers: nobody" in view.text() and view.remove.disabled
-    done = pick(view, view.add_users, [CY, SimpleNamespace(id=9, display_name="Bot", bot=True)])
-    assert "<@3>" in done.text and "<@9>" not in done.text.split("Granted helpers:")[1].split("\n")[0]
+    assert "Nobody yet" in open_panel(ctx)[1].text()
+    done = add(ctx, [CY, SimpleNamespace(id=9, display_name="Bot", bot=True)])
+    assert "Added for UWU: <@3>" in done.text and "<@9>" not in done.text
     assert exported(ctx, run)["3"]["helper"] is True
-    assert [o.value for o in view.remove.options] == ["h:3"]
-    gone = pick(view, view.remove, ["h:3"])
-    assert "no longer a granted helper" in gone.text and exported(ctx, run)["3"]["helper"] is False
+    hub = open_panel(ctx)[1]
+    assert [o.value for o in hub.pick.options] == ["3"]
+    gone = press(pick(hub, hub.pick, ["3"]).response.edits[-1]["view"], "Remove as helper")
+    assert "was removed as a helper" in gone.text and exported(ctx, run)["3"]["helper"] is False
+
+
+def test_a_helper_is_edited_per_fight(ctx, make_run):
+    make_run(status="closed")
+    tea = second_fight(ctx)
+    add(ctx, [CY], ("1", str(tea)))
+    assert "<@3> · UWU, TEA" in open_panel(ctx)[1].text()
+    v = page(ctx, "3")
+    it = pick(v, v.fights, [str(tea)])
+    assert ctx.db.helper_ids(1, 100) == set() and ctx.db.helper_ids(tea, 100) == {"3"} and "Saved" in it.text
+    assert ctx.db.helper_ids(tea, 200) == set()
+    hub = open_panel(ctx)[1]
+    assert "1 person" in hub.text() and "⚠ no roles or prog yet for TEA" in hub.text()
+    assert "Nobody yet" in pick(hub, hub.filter, ["1"]).text
+
+
+def test_the_hub_has_pages_and_stays_within_a_message(ctx, make_run):
+    make_run(status="closed")
+    for i in range(23):
+        uid = 900_000_000_000_000_000 + i
+        ctx.db.grant_helper(1, 100, uid, 500, ctx.now())
+        ctx.db.set_support_pick(1, 100, uid, 3, ctx.now())
+    hub = open_panel(ctx)[1]
+    assert "page 1 of 3" in hub.text() and len(hub.text()) < 2000 and len(hub.pick.options) == 10
+    last = press(press(hub, "▶").response.edits[-1]["view"], "▶").response.edits[-1]["view"]
+    assert "page 3 of 3" in last.text() and len(last.pick.options) == 3
 
 
 def test_the_helper_role_makes_its_holders_helpers_in_the_export(ctx, make_run):
     run = make_run(status="closed")
     fill_one_party(ctx, run, SLOT)
     role = SimpleNamespace(id=777, mention="<@&777>")
-    _, view = open_panel(ctx)
+    view = settings(ctx)
     done = pick(view, view.role_select, [role])
     assert "<@&777>" in done.text and "cannot read role members" in done.text        # no intent in the tests
     ctx.role_members = lambda guild, rid: [3, 5] if (str(guild), rid) == (str(run["guild_id"]), 777) else None
     assert "2 member(s)" in view.text()
+    assert "UWU (role)" in open_panel(ctx)[1].text()
     holders = handlers.role_helper_ids(ctx, run)
     assert holders == {"3", "5"}
     data = exported(ctx, run, holders)
@@ -84,7 +131,7 @@ def test_flagging_a_player_who_needs_support(ctx, make_run):
     run = make_run(status="closed")
     fill_one_party(ctx, run, SLOT)
     before = build_signups(ctx.db, run, ctx.cfg)[0]
-    _, view = open_panel(ctx)
+    view = settings(ctx)
     press(view, "Needs support…")                                                   # opens the modal
     modal = helper_panel.SupportModal(view)
     modal.who._values, modal.count._values, modal.mode._values = [CY], ["2"], ["soft"]
@@ -98,8 +145,8 @@ def test_flagging_a_player_who_needs_support(ctx, make_run):
     modal.who._values, modal.count._values, modal.mode._values = [CY], ["3"], ["hard"]
     run_async(modal.on_submit(organizer(user_id=500)))
     assert ctx.db.support_needs(1, 100)["3"] == {"helpers": 3, "required": True} and "(required)" in view.text()
-    assert [o.value for o in view.remove.options] == ["s:3"]
-    assert "no longer needs support" in pick(view, view.remove, ["s:3"]).text
+    assert [o.value for o in view.remove.options] == ["3"]
+    assert "no longer needs support" in pick(view, view.remove, ["3"]).text
     assert ctx.db.support_needs(1, 100) == {}
     assert "between 1 and 7" in helper_panel.flag(ctx, ctx.db.fight(1), 100, CY, 9, False, 500)
 
