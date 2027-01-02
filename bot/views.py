@@ -5,6 +5,7 @@ import discord
 
 from . import characters as ch
 from .config import ROLES, role_label
+from .paged_select import PagedSelect
 from .db import parse_iso, split_roles
 from .votes import (HOLDBACK_REASONS, MAX_NOTE, check_rater, submit_furthest, submit_holdbacks, submit_nobody,
                     time_reason, run_cleanup_days)
@@ -80,16 +81,16 @@ class AvailabilityView(discord.ui.View):
                 per_day = db.get_limits(self.run_id, self.user_id, self.ctx.cfg)["max_per_day"]
                 self.limits_button.label, self.limits_button.disabled = f"⚙ Limits: {per_day}/day", False
                 self.limits_button.style = discord.ButtonStyle.success
-            self.prog_select.options = [
+            self.prog_select.fill([
                 discord.SelectOption(label=checkpoint_label(self.checkpoints, c["idx"])[:100], value=str(c["idx"]),
-                                     default=(c["idx"] == prog)) for c in self.checkpoints[:25]]
+                                     default=(c["idx"] == prog)) for c in self.checkpoints])
         per_day = {d: sum(k[:10] == d for k in ticked) for d in self.days}
         run = self.run
         rows = {r["day"]: r for r in db.run_days(self.run_id)}
-        self.day_select.options = [
+        self.day_select.fill([
             discord.SelectOption(label=day_label(d), value=d, description=self._day_description(run, rows[d], per_day[d]),
                                  default=(d == self.day))
-            for d in self.days[:25]]
+            for d in self.days])
         tz_name = self._tz()
         day_slots = self.menu_slots()
         self.slot_select.options = []
@@ -249,27 +250,25 @@ class AvailabilityView(discord.ui.View):
         return True
 
 
-class ProgSelect(discord.ui.Select):
+class ProgSelect(PagedSelect):
     def __init__(self):
-        super().__init__(placeholder="Prog checkpoint", min_values=1, max_values=1,
-                         options=[discord.SelectOption(label="loading", value="0")], row=0)
+        super().__init__([], self.chosen, placeholder="Prog checkpoint", row=0)
 
-    async def callback(self, interaction):
+    async def chosen(self, interaction):
         v = self.view
         if await v.guard(interaction):
-            v.ctx.db.upsert_player(v.user_id, v.display_name, prog_index=int(self.values[0]),
+            v.ctx.db.upsert_player(v.user_id, v.display_name, prog_index=int(self.picked[0]),
                                    fight_id=v.fight_id, now=v.ctx.now())
             await v.refresh_after_edit(interaction)
 
 
-class DaySelect(discord.ui.Select):
+class DaySelect(PagedSelect):
     def __init__(self):
-        super().__init__(placeholder="Day to edit", min_values=1, max_values=1,
-                         options=[discord.SelectOption(label="loading", value="0")], row=1)
+        super().__init__([], self.chosen, placeholder="Day to edit", row=1)
 
-    async def callback(self, interaction):
+    async def chosen(self, interaction):
         v = self.view
-        v.day = self.values[0]
+        v.day = self.picked[0]
         await v.refresh(interaction)
 
 
@@ -820,11 +819,9 @@ class RunPickerView(discord.ui.View):
     def __init__(self, runs, user_id, on_pick):
         super().__init__(timeout=300)
         self.user_id, self.on_pick = user_id, on_pick
-        self.by_id = {str(r["id"]): r for r in runs[:25]}
-        select = discord.ui.Select(
-            placeholder="Which event?", min_values=1, max_values=1,
-            options=[discord.SelectOption(label=r["name"][:100], value=str(r["id"])) for r in runs[:25]])
-        select.callback = self._picked
+        self.by_id = {str(r["id"]): r for r in runs}
+        select = PagedSelect([discord.SelectOption(label=r["name"][:100], value=str(r["id"])) for r in runs],
+                             self._picked, placeholder="Which event?")
         self.add_item(select)
         self.select = select
 
@@ -835,6 +832,6 @@ class RunPickerView(discord.ui.View):
         return True
 
     async def _picked(self, interaction):
-        run = self.by_id.get(self.select.values[0])
+        run = self.by_id.get(self.select.picked[0])
         self.stop()
         await self.on_pick(interaction, run)

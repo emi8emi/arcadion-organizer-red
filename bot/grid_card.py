@@ -10,6 +10,7 @@ from collections import defaultdict
 
 import discord
 
+from .paged_select import PagedSelect
 from . import retries
 from .db import parse_iso
 from .services import SHARED_TZ, cancel_undoable, day_label, joined, offset_summary, event_phase, key_clock
@@ -129,12 +130,11 @@ class GridView(discord.ui.View):
         super().__init__(timeout=900)
         self.ctx, self.run_id, self.user_id = ctx, run["id"], user_id
         self.tz_name = tz_name or "America/New_York"
-        days = list(_days(ctx, run))[:25]
-        self.day_select = discord.ui.Select(placeholder="Who is free on…", min_values=1, max_values=1,
-                                            options=[discord.SelectOption(label=day_label(d), value=d) for d in days]
-                                            or [discord.SelectOption(label="No days", value="-")],
-                                            disabled=not days)
-        self.day_select.callback = self.day_picked
+        days = list(_days(ctx, run))
+        self.day_select = PagedSelect([discord.SelectOption(label=day_label(d), value=d) for d in days]
+                                      or [discord.SelectOption(label="No days", value="-")],
+                                      self.day_picked, placeholder="Who is free on…")
+        self.day_select.disabled = not days
         self.add_item(self.day_select)
 
     async def day_picked(self, interaction):
@@ -142,9 +142,8 @@ class GridView(discord.ui.View):
         if run is None:
             return await interaction.response.edit_message(content="This event no longer exists.", embed=None,
                                                            view=None)
-        day = self.day_select.values[0]
-        for opt in self.day_select.options:
-            opt.default = opt.value == day
+        day = self.day_select.picked[0]
+        self.day_select.show()                       # marks the day that was picked
         await interaction.response.edit_message(content=who_text(self.ctx, run, day, self.tz_name),
                                                 embed=render(self.ctx, run, self.tz_name), view=self)
 

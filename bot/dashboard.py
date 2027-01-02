@@ -9,6 +9,7 @@ from datetime import timedelta
 
 import discord
 
+from .paged_select import PagedSelect
 from . import confirmations as cf
 from .confirmations import MARKS
 from .db import parse_iso
@@ -188,7 +189,7 @@ class DashboardView(discord.ui.View):
     def _build(self):
         self.clear_items()
         self.add_item(DaySelect(self.days, self.day))
-        ordered = sorted(self.rows, key=lambda r: (-r["level"], r["slot"]["start_utc"], r["party"]["party_index"]))[:24]
+        ordered = sorted(self.rows, key=lambda r: (-r["level"], r["slot"]["start_utc"], r["party"]["party_index"]))
         if ordered:
             self.add_item(PartySelect(ordered, self.selected, user_tz(self.ctx, self.user_id, self.run["guild_id"])))
         self.add_item(ToggleButton(self.only_attention, back=self.selected is not None))
@@ -204,24 +205,24 @@ class DashboardView(discord.ui.View):
         await interaction.response.edit_message(content=self.text(), view=self)
 
 
-class DaySelect(discord.ui.Select):
+class DaySelect(PagedSelect):
     def __init__(self, days, day):
-        super().__init__(placeholder="Day", options=[discord.SelectOption(label=day_label(d), value=d, default=(d == day))
-                                                       for d in days[:25]])
+        super().__init__([discord.SelectOption(label=day_label(d), value=d, default=(d == day)) for d in days],
+                         self.chosen, placeholder="Day")
 
-    async def callback(self, interaction):
-        self.view.day, self.view.selected = self.values[0], None
+    async def chosen(self, interaction):
+        self.view.day, self.view.selected = self.picked[0], None
         await self.view.show(interaction)
 
 
-class PartySelect(discord.ui.Select):
+class PartySelect(PagedSelect):
     def __init__(self, rows, selected, tz):
-        super().__init__(placeholder="Open a party (needing attention first)", options=[
+        super().__init__(placeholder="Open a party (needing attention first)", on_pick=self.chosen, options=[
             discord.SelectOption(label=f"{DOT[r['level']]} {row_label(r, tz)}"[:100], value=str(r["party"]["id"]),
                                  default=(r["party"]["id"] == selected)) for r in rows])
 
-    async def callback(self, interaction):
-        self.view.selected = int(self.values[0])
+    async def chosen(self, interaction):
+        self.view.selected = int(self.picked[0])
         await self.view.show(interaction)
 
 

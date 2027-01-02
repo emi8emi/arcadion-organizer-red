@@ -1,6 +1,7 @@
 """🔗 Pairs in /run hub: organizers name two players to seat together before the solver runs."""
 import json
 import subprocess
+import sys
 
 import pytest
 
@@ -162,7 +163,7 @@ def test_the_real_solver_seats_a_pair_and_a_dislike_stays_secret(ctx, run, tmp_p
     def solve(votes=()):
         data = exported(ctx, run)
         (tmp_path / "s.json").write_text(json.dumps({**data, "votes": list(votes)}))
-        subprocess.run(["uv", "run", "python", "solve.py", str(tmp_path / "s.json"), "-o", str(tmp_path / "d.json")],
+        subprocess.run([sys.executable, "solve.py", str(tmp_path / "s.json"), "-o", str(tmp_path / "d.json")],
                        cwd=SOLVER_DIR, check=True, capture_output=True)
         draft = json.loads((tmp_path / "d.json").read_text())
         import_draft(ctx.db, run, {**draft, "input_fingerprint": fingerprint(data)}, ctx.cfg, DAY, ctx.now())

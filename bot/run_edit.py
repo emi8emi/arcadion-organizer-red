@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import discord
 
+from .paged_select import PagedSelect, chunks
 from . import event_form, events, handlers, openings, retries
 from .db import DuplicateRun, parse_iso
 from .grid import parse_local_datetime
@@ -435,10 +436,7 @@ class RunEditView(discord.ui.View):
         rows = ctx.db.run_days(run_id)
         run = ctx.db.run(run_id)
         self.day = next((r["day"] for r in rows if day_state(ctx, run, r) == "open"), rows[0]["day"])
-        self.day_select = discord.ui.Select(placeholder="Pick a day", row=0, min_values=1, max_values=1,
-                                            options=[discord.SelectOption(label=day_label(r["day"]), value=r["day"])
-                                                     for r in rows[:25]])
-        self.day_select.callback = self.day_picked
+        self.day_select = PagedSelect([], self.day_picked, placeholder="Pick a day", row=0)
         self.toggle = discord.ui.Button(label="Open event", style=discord.ButtonStyle.success, row=1)
         self.toggle.callback = self.toggle_event
         self.close_day_button = discord.ui.Button(label="Close this day now", style=discord.ButtonStyle.danger, row=1)
@@ -473,16 +471,16 @@ class RunEditView(discord.ui.View):
         return self.ctx.db.run_day(self.run_id, self.day)
 
     def refresh_days(self):
-        """Rebuild the day dropdown after days were added or removed."""
-        rows = self.ctx.db.run_days(self.run_id)
-        self.day_select.options = [discord.SelectOption(label=day_label(r["day"]), value=r["day"]) for r in rows[:25]]
+        """Rebuild the day dropdown: each day's state, the picked one marked."""
+        run, tz = self.run, user_tz(self.ctx, self.user_id, self.run["guild_id"])
+        self.day_select.fill([
+            discord.SelectOption(label=day_label(r["day"]), value=r["day"], default=r["day"] == self.day,
+                                 description=_day_state_plain(self.ctx, run, r, tz))
+            for r in self.ctx.db.run_days(self.run_id)])
 
     def sync(self):
         run, ctx = self.run, self.ctx
-        for opt in self.day_select.options:
-            opt.default = opt.value == self.day
-            row = ctx.db.run_day(self.run_id, opt.value)
-            opt.description = _day_state_plain(ctx, run, row, user_tz(ctx, self.user_id, run["guild_id"]))
+        self.refresh_days()
         status, phase = run["status"], event_phase(ctx, run)
         undoable = cancel_undoable(ctx, run)
         self.toggle.label = {"draft": "Open event", "open": "Close event", "closed": "Reopen event",
@@ -523,7 +521,7 @@ class RunEditView(discord.ui.View):
         await organizer_timezone_picker(self.ctx, interaction, self.redraw)
 
     async def day_picked(self, interaction):
-        self.day = self.day_select.values[0]
+        self.day = self.day_select.picked[0]
         await self.redraw(interaction)
 
     async def toggle_event(self, interaction):
@@ -658,19 +656,20 @@ class DaysModal(discord.ui.Modal):
         self.owner = view
         ctx = view.ctx
         self.add = event_form._input("Add days", "", "2026-12-28 to 2026-12-30, 2026-12-31", max_length=200)
-        rows = ctx.db.run_days(view.run_id)[:25]
-        self.remove = discord.ui.Select(
-            min_values=0, max_values=len(rows), required=False,
-            options=[discord.SelectOption(label=day_label(r["day"]), value=r["day"]) for r in rows])
+        parts = chunks(ctx.db.run_days(view.run_id))[:4]        # a modal holds 5 fields
+        self.remove = [discord.ui.Select(
+            min_values=0, max_values=len(part), required=False,
+            options=[discord.SelectOption(label=day_label(r["day"]), value=r["day"]) for r in part]) for part in parts]
         self.add_item(discord.ui.Label(text="Add days", component=self.add,
                                        description="YYYY-MM-DD dates or ranges, comma-separated. First day's party "
                                                    "times, usual closing time."))
-        self.add_item(discord.ui.Label(text="Remove days", component=self.remove,
-                                       description="Not possible for a day that was exported or has parties."))
+        for select in self.remove:
+            self.add_item(discord.ui.Label(text="Remove days", component=select,
+                                           description="Not possible for a day that was exported or has parties."))
 
     async def on_submit(self, interaction):
         v = self.owner
-        ok, text = change_days(v.ctx, v.run, self.add.value, list(self.remove.values), actor_id=interaction.user.id)
+        ok, text = change_days(v.ctx, v.run, self.add.value, [day for select in self.remove for day in select.values], actor_id=interaction.user.id)
         if ok:
             rows = v.ctx.db.run_days(v.run_id)
             if v.day not in {r["day"] for r in rows}:

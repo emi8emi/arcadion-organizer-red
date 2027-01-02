@@ -25,7 +25,7 @@ def setup(ctx, make_run):
 
 def make_party(view, target="2"):
     modal = slot_editor.NewPartyModal(view)
-    modal.target._values = [target]
+    modal.targets[0]._values = [target]
     it = organizer(user_id=500)
     run_async(modal.on_submit(it))
     return it
