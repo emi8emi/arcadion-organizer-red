@@ -2,7 +2,7 @@
 
 It shows where each day stands (open, closed, exported, draft, approved), who signed up for the chosen slot (prog,
 roles, helpers, players who need support) and what to do next, and it opens the other panels (edit composition,
-dashboard, edit event, helpers) so an organizer does not have to remember the commands. The text is built by pure
+dashboard, edit event, helpers, pairs) so an organizer does not have to remember the commands. The text is built by pure
 functions (`slot_rows`, `overview_text`, `signup_text`); the view only moves between them.
 """
 import logging
@@ -10,7 +10,7 @@ from collections import defaultdict
 
 import discord
 
-from . import dashboard, handlers, helper_panel, run_edit, slot_editor, support
+from . import dashboard, handlers, helper_panel, pairs, run_edit, slot_editor, support
 from .config import ROLES, ROLE_SHORT, role_label
 from .db import split_roles
 from .heatmap import estimate_parties
@@ -242,7 +242,7 @@ class HubView(discord.ui.View):
         self.add_item(DaySelect(days, self.day))
         if self.rows:
             self.add_item(SlotSelect(self.rows, self.slot_id, user_tz(self.ctx, self.user_id, self.guild_id)))
-        for b in (PageButton(self.page), EditPartiesButton(), DashboardButton(), HelpersButton(), EditEventButton(),
+        for b in (PageButton(self.page), EditPartiesButton(), DashboardButton(), HelpersButton(), PairsButton(), EditEventButton(),
                   RefreshButton()):
             self.add_item(b)
         if self.pages:
@@ -365,11 +365,21 @@ class DashboardButton(discord.ui.Button):
 
 class HelpersButton(discord.ui.Button):
     def __init__(self):
-        super().__init__(label="Helpers", style=discord.ButtonStyle.secondary, row=3)
+        super().__init__(label="Helpers", style=discord.ButtonStyle.secondary, row=2)
 
     async def callback(self, interaction):
         v = self.view
         panel = helper_panel.HelpersHub(v.ctx, interaction, v.run()["fight_id"])
+        await interaction.response.send_message(panel.text(), view=panel, ephemeral=True)
+
+
+class PairsButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="🔗 Pairs", style=discord.ButtonStyle.secondary, row=2)
+
+    async def callback(self, interaction):
+        v = self.view
+        panel = pairs.PairsView(v.ctx, v.run_id, interaction.user.id)
         await interaction.response.send_message(panel.text(), view=panel, ephemeral=True)
 
 

@@ -1,5 +1,5 @@
-"""/helper: the helpers hub. Everyone who helps, with the fights they help with and who they'd like to support; one
-page per helper to edit that; and each fight's settings (helper role, players who need support, support picks on/off).
+"""/helper: the helpers hub. Everyone who helps, with the fights they help with, and the players who need support; a page
+per helper to edit their fights, and a page per fight for the players who need support and for the helper role.
 
 The functions at the top do the work and return the text to show; the views below call them. A helper is someone
 granted by an organizer here or a holder of the fight's helper role (see `handlers.role_helper_ids`). A player who
@@ -8,7 +8,6 @@ needs support is seated with that many helpers or higher-prog players (see the R
 import discord
 
 from . import handlers
-from .db import parse_iso
 
 MAX_NEED = 4
 PAGE = 10                                            # helpers per page of the hub
@@ -31,13 +30,6 @@ def helper_fights(ctx, guild_id):
         for did in ctx.db.helper_ids(f["id"], guild_id):
             out.setdefault(did, {})[f["id"]] = "granted"
     return out
-
-
-def pick_text(ctx, pick, ignored, on):
-    """'🤝 supports @Totty (picked 12 days ago)', and whether it counts."""
-    when = discord.utils.format_dt(parse_iso(pick["picked_utc"]), "R")
-    state = " · **ignored**" if ignored else " · picks are off for this fight" if not on else ""
-    return f"🤝 supports <@{pick['player']}> (picked {when}){state}"
 
 
 def not_ready(ctx, did, fight_id):
@@ -85,10 +77,9 @@ def clear_role(ctx, fight, guild_id):
             else "No helper role was set.")
 
 
-def render(ctx, fight, guild_id, notice=""):
-    db = ctx.db
-    role_id, needs = db.helper_role(fight["id"], guild_id), db.support_needs(fight["id"], guild_id)
-    lines = [f"**Helper settings · {fight['name']}**"]
+def role_text(ctx, fight, guild_id):
+    db, role_id = ctx.db, ctx.db.helper_role(fight["id"], guild_id)
+    lines = [f"**Helper role · {fight['name']}**"]
     if role_id is None:
         lines.append("Helper role: not set")
     else:
@@ -103,14 +94,19 @@ def render(ctx, fight, guild_id, notice=""):
             lines.append("⚠ Granted but without the role (they still count): " + ", ".join(f"<@{d}>" for d in lacking))
         if holders - granted:
             lines.append(f"{len(holders - granted)} role holder(s) are not granted by hand; they count as helpers anyway.")
-    lines.append("Needs support: " + (", ".join(f"<@{d}> ×{n['helpers']}" + (" (required)" if n["required"] else "")
-                                               for d, n in sorted(needs.items())) or "nobody"))
-    lines.append("Support picks: " + ("on, helpers can say who they'd like to support" if db.support_picks_on(fight["id"], guild_id)
-                                      else "**off**, every pick for this fight is ignored"))
-    if notice:
-        lines.append("\n" + notice)
-    lines.append("\nA helper, or anyone with a higher prog, counts as company for a player who needs support.")
-    return "\n".join(lines)[:1990]
+    lines.append("-# Everyone with the role counts as a helper for this fight.")
+    return "\n".join(lines)
+
+
+def need_text(did, need):
+    return f"<@{did}> ×{need['helpers']}" + (" (required)" if need["required"] else "")
+
+
+def needs_text(ctx, fight, guild_id):
+    needs = ctx.db.support_needs(fight["id"], guild_id)
+    return "\n".join([f"**Needs support · {fight['name']}**",
+                      ", ".join(need_text(d, n) for d, n in sorted(needs.items())) or "Nobody.",
+                      "-# The solver seats them with that many helpers, or players with a higher prog."])
 
 
 # ---------------------------------------------------------------- the hub
@@ -166,32 +162,34 @@ class HelpersHub(_Panel):
             self.filter.callback = self.filtered
             self.add_item(self.filter)
         self.button("➕ Add helpers", self.add, 2, discord.ButtonStyle.primary)
-        self.button("⚙ Fight settings", self.settings, 2)
+        self.button("🆘 Needs support", self.needs, 2)
+        self.button("⚙ Helper role", self.role, 2)
         if self.last:
-            self.button("◀", self.back, 2, disabled=self.at == 0)
-            self.button("▶", self.forward, 2, disabled=self.at == self.last)
+            self.button("◀", self.back, 3, disabled=self.at == 0)
+            self.button("▶", self.forward, 3, disabled=self.at == self.last)
 
     def text(self):
         db, gid = self.ctx.db, self.guild_id
         fights = db.fights()
-        picks = {f["id"]: (db.support_picks(f["id"], gid), db.ignored_pickers(f["id"], gid), db.support_picks_on(f["id"], gid))
-                 for f in fights}
         what = f" · {db.fight(self.fight_id)['name']}" if self.fight_id else ""
         lines = [f"**Helpers{what}** · {len(self.people)} {'person' if len(self.people) == 1 else 'people'}"
                  + (f" · page {self.at + 1} of {self.last + 1}" if self.last else "")]
         for did, fs in self.shown:
             mine = [f for f in fights if f["id"] in fs and self.fight_id in (None, f["id"])]
             lines.append(f"<@{did}> · " + ", ".join(short(f) + (" (role)" if fs[f["id"]] == "role" else "") for f in mine))
-            for f in mine[:6]:                                             # a message holds 2000 characters
-                chosen, ignored, on = picks[f["id"]]
-                if did in chosen:
-                    lines.append(f"-# {short(f)}: {pick_text(self.ctx, chosen[did], did in ignored, on)}")
             unready = [short(f) for f in mine if not_ready(self.ctx, did, f["id"])]
             if unready:
                 lines.append(f"-# ⚠ no roles or prog yet for {', '.join(unready)}, so they can't be seated")
         if not self.people:
             lines.append("Nobody yet. Press **➕ Add helpers**.")
-        out, tail = "", f"\n\n{self.notice}" if self.notice else ""
+        tail = ""
+        for f in fights:
+            needs = sorted(db.support_needs(f["id"], gid).items()) if self.fight_id in (None, f["id"]) else []
+            if needs and len(tail) < 500:
+                more = f" and {len(needs) - 8} more" if len(needs) > 8 else ""
+                tail += f"\n**Needs support in {short(f)}:** " + ", ".join(need_text(d, n) for d, n in needs[:8]) + more
+        tail = (f"\n{tail}" if tail else "") + (f"\n\n{self.notice}" if self.notice else "")
+        out = ""
         for i, line in enumerate(lines):                                   # whole lines only, so no mention is cut in half
             if len(out) + len(line) + len(tail) > 1900:
                 out += "\n… pick a helper below to see the rest"
@@ -214,9 +212,11 @@ class HelpersHub(_Panel):
     async def picked(self, interaction):
         await self.go(interaction, HelperPage(self.ctx, interaction, self.pick.values[0], self.fight_id, self.at))
 
-    async def settings(self, interaction):
-        fid = self.fight_id or self.ctx.db.fights()[0]["id"]
-        await self.go(interaction, FightSettings(self.ctx, fid, interaction.user.id, interaction.guild_id))
+    async def needs(self, interaction):
+        await self.go(interaction, NeedsSupportPage(self.ctx, interaction, self.fight_id))
+
+    async def role(self, interaction):
+        await self.go(interaction, HelperRolePage(self.ctx, interaction, self.fight_id))
 
     async def add(self, interaction):
         await interaction.response.send_modal(AddHelpersModal(self))
@@ -246,69 +246,41 @@ class AddHelpersModal(discord.ui.Modal):
 
 
 class HelperPage(_Panel):
-    """One helper: the fights they help with, who they'd like to support, and ignoring that."""
+    """One helper: the fights they help with."""
     def __init__(self, ctx, interaction, did, fight_id=None, at=0, notice=""):
         super().__init__(ctx, interaction.user.id, interaction.guild_id)
         self.did, self.fight_id, self.at, self.notice = did, fight_id, at, notice
         self.all = ctx.db.fights()[:25]
         self.helps = helper_fights(ctx, self.guild_id).get(did, {})
-        self.picks = {f["id"]: ctx.db.support_picks(f["id"], self.guild_id).get(did) for f in self.all}
-        self.ignored = {f["id"] for f in self.all if did in ctx.db.ignored_pickers(f["id"], self.guild_id)}
-        names = Names(ctx, interaction)
         self.fights = discord.ui.Select(placeholder="Fights they help with", row=0, min_values=0, max_values=len(self.all), options=[
             discord.SelectOption(label=f["name"][:100], value=str(f["id"]), default=self.helps.get(f["id"]) == "granted",
                                  description="Already a helper through the helper role" if self.helps.get(f["id"]) == "role" else None)
             for f in self.all])
         self.fights.callback = self.fights_picked
         self.add_item(self.fights)
-        mine = [f for f in self.all if f["id"] in self.helps or self.picks[f["id"]] or f["id"] in self.ignored]
-        self.ignore = None
-        if mine:
-            self.ignore = discord.ui.Select(
-                placeholder="Ignore who they picked in…", row=1, min_values=0, max_values=len(mine), options=[
-                    discord.SelectOption(label=f"Ignore their {short(f)} pick"[:100], value=str(f["id"]),
-                                         default=f["id"] in self.ignored,
-                                         description=(f"Now: {names(self.picks[f['id']]['player'])}" if self.picks[f["id"]]
-                                                      else "Nobody picked")[:100]) for f in mine])
-            self.ignore.callback = self.ignore_picked
-            self.add_item(self.ignore)
         self.button("← Helpers", self.back, 2, discord.ButtonStyle.primary)
         self.button("Remove as helper", self.remove, 2, discord.ButtonStyle.danger, disabled="granted" not in self.helps.values())
 
     def text(self):
-        db, lines = self.ctx.db, [f"**Helper** <@{self.did}>"]
+        lines = [f"**Helper** <@{self.did}>"]
         for f in self.all:
-            fid, pick = f["id"], self.picks[f["id"]]
-            if fid not in self.helps:
-                continue
-            line = f"**{short(f)}**" + (" (through the helper role)" if self.helps[fid] == "role" else "")
-            line += " · " + (pick_text(self.ctx, pick, fid in self.ignored, db.support_picks_on(fid, self.guild_id)) if pick
-                             else "nobody picked to support" + (" · **picks ignored**" if fid in self.ignored else ""))
-            lines.append(line + (" · ⚠ no roles or prog yet" if not_ready(self.ctx, self.did, fid) else ""))
+            if f["id"] in self.helps:
+                lines.append(f"**{short(f)}**" + (" (through the helper role)" if self.helps[f["id"]] == "role" else "")
+                             + (" · ⚠ no roles or prog yet" if not_ready(self.ctx, self.did, f["id"]) else ""))
         if not self.helps:
             lines.append("Not a helper for any fight.")
-        lines.append("-# An ignored pick stays ignored when they pick someone else. They are not told.")
         if "role" in self.helps.values():
             lines.append("-# Someone with the helper role stays a helper until they lose the role.")
         if self.notice:
             lines.append("\n" + self.notice)
         return "\n".join(lines)[:1990]
 
-    async def again(self, interaction, notice):
-        await self.go(interaction, HelperPage(self.ctx, interaction, self.did, self.fight_id, self.at, notice))
-
     async def fights_picked(self, interaction):
         offered = {f["id"] for f in self.all}
         other = {f["id"] for f in self.ctx.db.fights() if f["id"] not in offered
                  and self.did in self.ctx.db.helper_ids(f["id"], self.guild_id)}          # not in the dropdown: untouched
         set_fights(self.ctx, self.guild_id, self.did, {int(v) for v in self.fights.values} | other, interaction.user.id)
-        await self.again(interaction, "✅ Saved.")
-
-    async def ignore_picked(self, interaction):
-        for o in self.ignore.options:
-            self.ctx.db.ignore_picker(int(o.value), self.guild_id, self.did, o.value in self.ignore.values,
-                                      interaction.user.id, self.ctx.now())
-        await self.again(interaction, "✅ Saved.")
+        await self.go(interaction, HelperPage(self.ctx, interaction, self.did, self.fight_id, self.at, "✅ Saved."))
 
     async def remove(self, interaction):
         set_fights(self.ctx, self.guild_id, self.did, (), interaction.user.id)
@@ -319,31 +291,19 @@ class HelperPage(_Panel):
         await self.go(interaction, HelpersHub(self.ctx, interaction, self.fight_id, self.at))
 
 
-class FightSettings(_Panel):
-    """One fight: its helper role, the players who need support, and support picks on or off."""
-    def __init__(self, ctx, fight_id, user_id, guild_id):
-        super().__init__(ctx, user_id, guild_id)
-        self.fight_id, self.notice = fight_id, ""
+class _FightPage(_Panel):
+    """A page about one fight, with a dropdown to switch fights. `came_from`: the hub's filter, for the way back."""
+    def __init__(self, ctx, interaction, came_from=None):
+        super().__init__(ctx, interaction.user.id, interaction.guild_id)
         fights = ctx.db.fights()
-        self.fight_select = None
+        self.came_from, self.fight_id, self.notice, self.fight_select = came_from, came_from or fights[0]["id"], "", None
         if len(fights) > 1:
-            self.fight_select = discord.ui.Select(
-                placeholder="Fight", row=0, min_values=1, max_values=1,
-                options=[discord.SelectOption(label=f["name"][:100], value=str(f["id"])) for f in fights[:25]])
+            self.fight_select = discord.ui.Select(placeholder="Fight", row=0, options=[
+                discord.SelectOption(label=f["name"][:100], value=str(f["id"])) for f in fights[:25]])
             self.fight_select.callback = self.fight_picked
             self.add_item(self.fight_select)
-        self.role_select = discord.ui.RoleSelect(placeholder="Helper role: everyone with it is a helper", row=1,
-                                                 min_values=1, max_values=1)
-        self.role_select.callback = self.role_picked
-        self.remove = discord.ui.Select(placeholder="No longer needs support", row=2, min_values=1,
-                                        max_values=1, options=[discord.SelectOption(label="loading", value="-")])
-        self.remove.callback = self.remove_picked
-        self.add_item(self.role_select)
-        self.add_item(self.remove)
-        self.button("← Helpers", self.back, 3, discord.ButtonStyle.primary)
-        self.flag_button = self.button("Needs support…", self.open_flag, 3)
-        self.clear_role_button = self.button("Clear helper role", self.clear_the_role, 3)
-        self.picks_button = self.button("Support picks", self.switch_picks, 3)
+        self.build()
+        self.button("← Helpers", self.back, 3)
         self.sync()
 
     @property
@@ -351,31 +311,38 @@ class FightSettings(_Panel):
         return self.ctx.db.fight(self.fight_id)
 
     def sync(self):
-        db, fid = self.ctx.db, self.fight_id
-        if self.fight_select:
-            for o in self.fight_select.options:
-                o.default = o.value == str(fid)
-        options = [discord.SelectOption(label=f"{name_of(self.ctx, d)} · needs {n['helpers']}"[:100], value=d)
-                   for d, n in sorted(db.support_needs(fid, self.guild_id).items())]
-        self.remove.options = options[:25] or [discord.SelectOption(label="Nobody needs support", value="-")]
-        self.remove.disabled = not options
-        self.clear_role_button.disabled = db.helper_role(fid, self.guild_id) is None
-        self.picks_button.label = ("Turn support picks off" if db.support_picks_on(fid, self.guild_id) else "Turn support picks on")
+        for o in self.fight_select.options if self.fight_select else ():
+            o.default = o.value == str(self.fight_id)
+        self.refill()
 
     def text(self):
-        return render(self.ctx, self.fight, self.guild_id, self.notice)
+        return (self.body() + (f"\n\n{self.notice}" if self.notice else ""))[:1990]
 
     async def redraw(self, interaction, notice=""):
         self.notice = notice
         self.sync()
-        await interaction.response.edit_message(content=self.text(), view=self)
+        await interaction.response.edit_message(content=self.text(), view=self, allowed_mentions=discord.AllowedMentions.none())
 
     async def back(self, interaction):
-        await self.go(interaction, HelpersHub(self.ctx, interaction))
+        await self.go(interaction, HelpersHub(self.ctx, interaction, self.came_from))
 
     async def fight_picked(self, interaction):
         self.fight_id = int(self.fight_select.values[0])
         await self.redraw(interaction)
+
+
+class HelperRolePage(_FightPage):
+    def build(self):
+        self.role_select = discord.ui.RoleSelect(placeholder="Helper role: everyone with it is a helper", row=1)
+        self.role_select.callback = self.role_picked
+        self.add_item(self.role_select)
+        self.clear_role_button = self.button("Clear helper role", self.clear_the_role, 3)
+
+    def refill(self):
+        self.clear_role_button.disabled = self.ctx.db.helper_role(self.fight_id, self.guild_id) is None
+
+    def body(self):
+        return role_text(self.ctx, self.fight, self.guild_id)
 
     async def role_picked(self, interaction):
         await self.redraw(interaction, set_role(self.ctx, self.fight, self.guild_id, self.role_select.values[0],
@@ -384,14 +351,27 @@ class FightSettings(_Panel):
     async def clear_the_role(self, interaction):
         await self.redraw(interaction, clear_role(self.ctx, self.fight, self.guild_id))
 
+
+class NeedsSupportPage(_FightPage):
+    def build(self):
+        self.remove = discord.ui.Select(placeholder="No longer needs support", row=1,
+                                        options=[discord.SelectOption(label="loading", value="-")])
+        self.remove.callback = self.remove_picked
+        self.add_item(self.remove)
+        self.button("➕ Add a player", self.open_flag, 3, discord.ButtonStyle.primary)
+
+    def refill(self):
+        options = [discord.SelectOption(label=f"{name_of(self.ctx, d)} · needs {n['helpers']}"[:100], value=d)
+                   for d, n in sorted(self.ctx.db.support_needs(self.fight_id, self.guild_id).items())]
+        self.remove.options = options[:25] or [discord.SelectOption(label="Nobody needs support", value="-")]
+        self.remove.disabled = not options
+
+    def body(self):
+        return needs_text(self.ctx, self.fight, self.guild_id)
+
     async def remove_picked(self, interaction):
         did = self.remove.values[0]
         await self.redraw(interaction, unflag(self.ctx, self.fight, self.guild_id, did) if did != "-" else "")
-
-    async def switch_picks(self, interaction):
-        db, key = self.ctx.db, (self.fight_id, self.guild_id)
-        db.switch_support_picks(*key, not db.support_picks_on(*key), interaction.user.id, self.ctx.now())
-        await self.redraw(interaction, "✅ Saved.")
 
     async def open_flag(self, interaction):
         await interaction.response.send_modal(SupportModal(self))

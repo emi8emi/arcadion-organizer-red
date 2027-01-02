@@ -55,7 +55,7 @@ def test_the_helper_panel_warns_about_granted_helpers_without_the_role(ctx, make
     ctx.db.grant_helper(fight["id"], 100, "2", "9", ctx.now())
     ctx.db.set_helper_role(fight["id"], run["guild_id"], 77, "9", ctx.now())
     ctx.role_members = lambda g, r: ["2", "8"]
-    text = helper_panel.render(ctx, fight, run["guild_id"])
+    text = helper_panel.role_text(ctx, fight, run["guild_id"])
     assert "Granted but without the role" in text and "<@1>" in text.split("Granted but without the role")[1].splitlines()[0]
     assert "<@2>" not in text.split("Granted but without the role")[1].splitlines()[0]
     assert "1 role holder(s) are not granted by hand" in text

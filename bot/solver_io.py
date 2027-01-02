@@ -114,8 +114,6 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
     pos = phase_positions(checkpoints, cfg["solver_phase_cross_cost"])
     helpers = db.helper_ids(run["fight_id"], run["guild_id"]) | {str(d) for d in extra_helpers}     # grants + holders of the helper role
     needs = db.support_needs(run["fight_id"], run["guild_id"])
-    picks_on = db.support_picks_on(run["fight_id"], run["guild_id"])       # who each helper would like to support
-    picks, ignored = db.support_picks(run["fight_id"], run["guild_id"]), db.ignored_pickers(run["fight_id"], run["guild_id"])
     unmatched = db.previous_unmatched(run, day)
     played = db.played_counts(run["id"], day) if day else {}
 
@@ -171,9 +169,6 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
                             f"{demoted[did]['reporters']} players reported them in {demoted[did]['parties']} part"
                             f"{'y' if demoted[did]['parties'] == 1 else 'ies'}. "
                             f"They go back after {cfg.get('demote_recover_parties', 2)} clean parties, or dismiss the reports in /feedback.")
-        pick = (s_row["supports"] if s_row else picks.get(did, {}).get("player")) if (
-            picks_on and did in helpers and did not in ignored) else None
-        pick = pick if pick in ticks else None             # only someone who signed up too
         # lowered by a report above: the lowest checkpoint they picked stays where it is
         n_drop = min(max(lim["drop_checkpoints"] - (row["prog_index"] - prog), 0), prog)
         players.append({
@@ -191,7 +186,6 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
             # (max_drop above is in units from the claim and stays in the fingerprint as it was)
             "scores": {**score_of[did], "verified_prog": verified_of.get(did), "drop_checkpoints": n_drop},
             **({"needs_support": needs[did]} if did in needs else {}),
-            **({"supports": pick} if pick else {}),
         })
 
     placed = trust.placements(db, cfg, run, {p["id"]: p["prog"] for p in players},
@@ -228,6 +222,11 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
         "players": players,
         "votes": votes_for_export(db, cfg, [p["id"] for p in players], as_of),
     }
+    ids = {p["id"] for p in players}
+    pairs = sorted([p["a_id"], p["b_id"]] for p in db.pairs(run["id"])             # the organizers', see bot/pairs.py
+                   if {p["a_id"], p["b_id"]} <= ids and (day is None or not p["days"] or day in p["days"].split(",")))
+    if pairs:
+        data["pairs"] = pairs
     return data, warnings
 
 

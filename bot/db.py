@@ -626,19 +626,18 @@ class DB:
             ids = [r["discord_id"] for r in self.conn.execute(
                 """SELECT DISTINCT a.discord_id FROM availability a JOIN slots s ON s.id = a.slot_id
                    WHERE a.run_id = ? AND substr(s.slot_key, 1, 10) = ? ORDER BY a.discord_id""", (run_id, day))]
-            run = self.run(run_id)
-            fight_id, picks = run["fight_id"], self.support_picks(run["fight_id"], run["guild_id"])
+            fight_id = self.run(run_id)["fight_id"]
             for did in ids:
                 p = self.get_player(did, fight_id)
                 lim = self.get_limits(run_id, did, cfg)
                 self.conn.execute(
                     """INSERT INTO day_snapshots (run_id, day, discord_id, display_name, roles, prog_index,
                                                   max_per_day, max_per_run, drop_checkpoints, taken_utc, late,
-                                                  character_id, supports)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                                  character_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (run_id, day, did, p["display_name"], p["roles"], p["prog_index"], lim["max_per_day"],
                      lim["max_per_run"], lim["drop_checkpoints"], iso(now), int(late),
-                     self._live_character_id(run_id, day, did), picks.get(did, {}).get("player")))
+                     self._live_character_id(run_id, day, did)))
             self.conn.execute("UPDATE run_days SET snapshot_utc = ?, snapshot_late = ? WHERE run_id = ? AND day = ?",
                               (iso(now), int(late), run_id, day))
         return True
@@ -786,51 +785,27 @@ class DB:
             (fight_id, str(guild_id))).fetchall()
         return {r["discord_id"]: {"helpers": r["helpers"], "required": bool(r["required"])} for r in rows}
 
-    # Who a helper would like to support (migration 0041), and the organizers' two ways to ignore it.
-    def support_picks(self, fight_id, guild_id):
-        """{helper id: {"player": id, "picked_utc": text}}, ignored ones included."""
-        return {r["helper_id"]: {"player": r["player_id"], "picked_utc": r["picked_utc"]} for r in self.conn.execute(
-            "SELECT * FROM support_picks WHERE fight_id = ? AND guild_id = ?", (fight_id, str(guild_id)))}
+    # Two players the organizers want in one party (migration 0041).
+    def pairs(self, run_id):
+        return self.conn.execute("SELECT * FROM player_pairs WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
 
-    def set_support_pick(self, fight_id, guild_id, helper_id, player_id, now):
-        """`player_id` None clears the pick."""
-        key = (fight_id, str(guild_id), str(helper_id))
+    def add_pair(self, run_id, one, other, days, by, now, most):
+        """Save a pair (again: its days change). False when the event already has `most`."""
+        a, b = sorted((str(one), str(other)))
         with self.conn:
-            if player_id is None:
-                self.conn.execute("DELETE FROM support_picks WHERE fight_id = ? AND guild_id = ? AND helper_id = ?", key)
-            else:
-                self.conn.execute(
-                    "INSERT INTO support_picks (fight_id, guild_id, helper_id, player_id, picked_utc) VALUES (?, ?, ?, ?, ?) "
-                    "ON CONFLICT (fight_id, guild_id, helper_id) DO UPDATE SET player_id = excluded.player_id, "
-                    "picked_utc = excluded.picked_utc", (*key, str(player_id), iso(now)))
+            others = self.conn.execute("SELECT COUNT(*) AS n FROM player_pairs WHERE run_id = ? AND NOT (a_id = ? AND b_id = ?)",
+                                       (run_id, a, b)).fetchone()["n"]
+            if others >= most:
+                return False
+            self.conn.execute(
+                "INSERT INTO player_pairs (run_id, a_id, b_id, days, made_by, made_utc) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (run_id, a_id, b_id) DO UPDATE SET days = excluded.days, made_by = excluded.made_by, "
+                "made_utc = excluded.made_utc", (run_id, a, b, ",".join(days), str(by), iso(now)))
+        return True
 
-    def ignored_pickers(self, fight_id, guild_id):
-        """Helpers whose picks the organizers ignore."""
-        return {r["helper_id"] for r in self.conn.execute(
-            "SELECT helper_id FROM support_picks_ignored WHERE fight_id = ? AND guild_id = ?", (fight_id, str(guild_id)))}
-
-    def ignore_picker(self, fight_id, guild_id, helper_id, ignored, by, now):
-        key = (fight_id, str(guild_id), str(helper_id))
+    def remove_pair(self, run_id, pair_id):
         with self.conn:
-            if ignored:
-                self.conn.execute("INSERT INTO support_picks_ignored (fight_id, guild_id, helper_id, ignored_by, ignored_utc) "
-                                  "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", (*key, str(by), iso(now)))
-            else:
-                self.conn.execute(
-                    "DELETE FROM support_picks_ignored WHERE fight_id = ? AND guild_id = ? AND helper_id = ?", key)
-
-    def support_picks_on(self, fight_id, guild_id):
-        return self.conn.execute("SELECT 1 FROM support_picks_off WHERE fight_id = ? AND guild_id = ?",
-                                 (fight_id, str(guild_id))).fetchone() is None
-
-    def switch_support_picks(self, fight_id, guild_id, on, by, now):
-        key = (fight_id, str(guild_id))
-        with self.conn:
-            if on:
-                self.conn.execute("DELETE FROM support_picks_off WHERE fight_id = ? AND guild_id = ?", key)
-            else:
-                self.conn.execute("INSERT INTO support_picks_off (fight_id, guild_id, off_by, off_utc) VALUES (?, ?, ?, ?) "
-                                  "ON CONFLICT DO NOTHING", (*key, str(by), iso(now)))
+            self.conn.execute("DELETE FROM player_pairs WHERE run_id = ? AND id = ?", (run_id, pair_id))
 
     # ------------------------------------------------------------ parties / drafts
 

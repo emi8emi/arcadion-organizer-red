@@ -1,4 +1,4 @@
-"""/helper: the hub of helpers, one helper's page, and a fight's settings (helper role, support needs, picks)."""
+"""/helper: the hub of helpers, one helper's page, players who need support, and the helper role."""
 from types import SimpleNamespace
 
 from bot import handlers, helper_panel
@@ -15,8 +15,8 @@ def open_panel(ctx, user=None):
     return it, it.response.sent[0].get("view")
 
 
-def settings(ctx):
-    return press(open_panel(ctx)[1], "⚙ Fight settings").response.edits[-1]["view"]
+def subpage(ctx, label):
+    return press(open_panel(ctx)[1], label).response.edits[-1]["view"]
 
 
 def add(ctx, people, fights=("1",)):
@@ -91,7 +91,7 @@ def test_the_hub_has_pages_and_stays_within_a_message(ctx, make_run):
     for i in range(23):
         uid = 900_000_000_000_000_000 + i
         ctx.db.grant_helper(1, 100, uid, 500, ctx.now())
-        ctx.db.set_support_pick(1, 100, uid, 3, ctx.now())
+        ctx.db.set_support_need(1, 100, uid + 500, 1, False, 500, ctx.now())
     hub = open_panel(ctx)[1]
     assert "page 1 of 3" in hub.text() and len(hub.text()) < 2000 and len(hub.pick.options) == 10
     last = press(press(hub, "▶").response.edits[-1]["view"], "▶").response.edits[-1]["view"]
@@ -102,7 +102,7 @@ def test_the_helper_role_makes_its_holders_helpers_in_the_export(ctx, make_run):
     run = make_run(status="closed")
     fill_one_party(ctx, run, SLOT)
     role = SimpleNamespace(id=777, mention="<@&777>")
-    view = settings(ctx)
+    view = subpage(ctx, "⚙ Helper role")
     done = pick(view, view.role_select, [role])
     assert "<@&777>" in done.text and "cannot read role members" in done.text        # no intent in the tests
     ctx.role_members = lambda guild, rid: [3, 5] if (str(guild), rid) == (str(run["guild_id"]), 777) else None
@@ -131,8 +131,8 @@ def test_flagging_a_player_who_needs_support(ctx, make_run):
     run = make_run(status="closed")
     fill_one_party(ctx, run, SLOT)
     before = build_signups(ctx.db, run, ctx.cfg)[0]
-    view = settings(ctx)
-    press(view, "Needs support…")                                                   # opens the modal
+    view = subpage(ctx, "🆘 Needs support")
+    press(view, "➕ Add a player")                                                   # opens the modal
     modal = helper_panel.SupportModal(view)
     modal.who._values, modal.count._values, modal.mode._values = [CY], ["2"], ["soft"]
     it = organizer(user_id=500)
@@ -145,6 +145,7 @@ def test_flagging_a_player_who_needs_support(ctx, make_run):
     modal.who._values, modal.count._values, modal.mode._values = [CY], ["3"], ["hard"]
     run_async(modal.on_submit(organizer(user_id=500)))
     assert ctx.db.support_needs(1, 100)["3"] == {"helpers": 3, "required": True} and "(required)" in view.text()
+    assert "Needs support in UWU:** <@3> ×3 (required)" in press(view, "← Helpers").text
     assert [o.value for o in view.remove.options] == ["3"]
     assert "no longer needs support" in pick(view, view.remove, ["3"]).text
     assert ctx.db.support_needs(1, 100) == {}

@@ -361,7 +361,7 @@ is missing). No test connects to Discord.
 
 * The bot and the database must be run close together, because database calls block the event loop (see the warning
   at the top).
-* `helper_seeds` is an unused table; helpers pick who to support in `support_picks`.
+* `helper_seeds` is an unused table; pairs are in `player_pairs`.
 * A way to set `actual_minutes` when a slot ends early (the votes and auto-end already honour it when set).
 * Each day is solved on its own, so a day cannot trade a seat against a later day.
 * The dashboard beyond login and a read-only list of runs (the party status view is still the `/party dashboard`
