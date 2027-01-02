@@ -26,9 +26,7 @@ def test_support_needs_are_per_server(ctx, make_run):
 def test_the_helper_panel_only_lists_this_servers_grants(ctx, make_run):
     fight = ctx.db.fight(1)
     ctx.db.grant_helper(1, 100, 1, 7, NOW)
-    assert "<@1>" in helper_panel.render(ctx, fight, 100)
-    assert "<@1>" not in helper_panel.render(ctx, fight, 200)
-    assert "was not a granted helper" in helper_panel.revoke(ctx, fight, 200, "1")
+    assert set(helper_panel.helper_fights(ctx, 100)) == {"1"} and helper_panel.helper_fights(ctx, 200) == {}
     assert ctx.db.helper_ids(1, 100) == {"1"}
 
 

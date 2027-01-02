@@ -12,7 +12,7 @@ def _party(ctx, make_run):
 
 
 def test_the_schema_is_36():
-    assert dbmod.REQUIRED_SCHEMA_VERSION == 40
+    assert dbmod.REQUIRED_SCHEMA_VERSION == 41
 
 
 def test_a_result_without_confidence_keeps_it_empty(ctx, make_run):

@@ -16,7 +16,9 @@ import discord
 
 from . import confirmations as cf
 from . import no_party
+from . import pairs as made
 from .config import ROLES, role_label
+from .paged_select import PagedSelect
 from .db import parse_iso
 from .services import checkpoint_name, day_label, et_clock, server_setting
 from .solver_io import build_signups, fingerprint
@@ -60,15 +62,24 @@ def problem(ctx, run, day):
 
 # ---------------------------------------------------------------- the screen
 
-def _member(ctx, m, player, target, checkpoints):
-    """(role, name, prog, note) of one seat."""
+def _member(ctx, m, player, target, checkpoints, mates):
+    """(role, name, prog, note) of one seat. `mates`: who the organizers paired them with, in this party."""
     role = role_label(m["role"])
     if player is None:                              # not in the signups any more (an open day was exported early)
         row = ctx.db.get_player(m["discord_id"])
         return role, row["display_name"] if row else m["discord_id"], "", "⚠ no longer signed up"
     note = ("helper" if m["is_helper"] else "placed below their prog" if m["placed_down"] else
             "placed above their prog" if target is not None and target > player["prog"] else "")
+    if mates:
+        note += f"{' · ' if note else ''}🔗 with {', '.join(mates)}"
     return role, player["name"], checkpoint_name(checkpoints, player["prog"]), note
+
+
+def _apart(ctx, run, day):
+    """['Totty + Sheila'] the organizers' pairs that share no party of the draft. Never why: it can be a dislike."""
+    parties = [{m["discord_id"] for m in members} for _, _, members in _draft_parties(ctx, run, day)]
+    return [f"{ctx.db.player_display_name(p['a_id'])} + {ctx.db.player_display_name(p['b_id'])}"
+            for p in made.counting(ctx, run, day) if not any({p["a_id"], p["b_id"]} <= ids for ids in parties)]
 
 
 def _suggested(ctx, run, day):
@@ -94,11 +105,17 @@ def content(ctx, run, day, signups=None):
     signups = signups or (_signups(ctx, run, day) if drafts or short else {"players": []})
     players, order = {p["id"]: p for p in signups["players"]}, {r: i for i, r in enumerate(ROLES)}
 
+    paired = [(p["a_id"], p["b_id"]) for p in made.counting(ctx, run, day)]
+
+    def mates(did, ids):
+        return [players[o]["name"] for p in paired if did in p for o in p if o != did and o in ids and o in players]
+
     def entry(start, title, target, members, lacking):
+        ids = {m["discord_id"] for m in members}
         seats = _seats(ctx, members, lacking)
         return (et_clock(parse_iso(start)) + title,
                 f"target {checkpoint_name(checkpoints, target)}" + (f" · {seats}" if seats else ""),
-                [_member(ctx, m, players.get(m["discord_id"]), target, checkpoints)
+                [_member(ctx, m, players.get(m["discord_id"]), target, checkpoints, mates(m["discord_id"], ids))
                  for m in sorted(members, key=lambda m: (order[m["role"]], m["discord_id"]))])
     parties = [entry(slot["start_utc"], f" · Party {party['party_index'] + 1}", party["target_idx"], members,
                      _lacking(ctx, members)) for slot, party, members in drafts]
@@ -117,6 +134,9 @@ def pages(ctx, run, day):
                            for role, name, prog, note in members)]) for title, details, members in parties + almost]
     if almost:
         blocks[len(parties)] = "**Almost full, not in the draft yet:**\n" + blocks[len(parties)]
+    apart = _apart(ctx, run, day)
+    if apart:
+        blocks += _split(["**🔗 Pairs that couldn't be seated together:**", *(f"• {x}" for x in apart)])
     if left:
         blocks += _split(["**No party:**", *left])
     if empty:
@@ -178,23 +198,24 @@ class TurnButton(discord.ui.Button):
         await interaction.response.edit_message(content=self.view.texts[self.view.at], view=self.view)
 
 
-class AddSelect(discord.ui.Select):
+class AddSelect(PagedSelect):
     """Picked almost-full parties go into the draft."""
     def __init__(self, ctx, run, short):
         checkpoints = ctx.db.checkpoints(run["fight_id"])
         options = [discord.SelectOption(
             label=f"{et_clock(parse_iso(a['start_utc']))} · {checkpoint_name(checkpoints, a['target_idx'])}"[:100],
-            description=_seats(ctx, members, lacking)[:100], value=str(a["id"])) for a, members, lacking in short[:25]]
-        super().__init__(placeholder="➕ Add an almost-full party to the draft", options=options,
-                         max_values=len(options))
+            description=_seats(ctx, members, lacking)[:100], value=str(a["id"])) for a, members, lacking in short]
+        super().__init__(options, self.add, placeholder="➕ Add an almost-full party to the draft", multi=True)
 
-    async def callback(self, interaction):
+    async def add(self, interaction):
+        if not self.picked:                          # everything unticked: nothing to add
+            return await interaction.response.defer()
         v = self.view
         ctx, run = v.ctx, v.ctx.db.run(v.run_id)
         why = problem(ctx, run, v.day) or (None if allowed(ctx, interaction, run) else NOT_ALLOWED)
         if why:
             return await interaction.response.edit_message(content=why, view=None)
-        n = ctx.db.add_almost_full(run["id"], v.day, self.values)
+        n = ctx.db.add_almost_full(run["id"], v.day, self.picked)
         fresh = DraftPages(ctx, run, v.day)
         note = (f"➕ Added {n} part{'y' if n == 1 else 'ies'} to the draft." if n else
                 "Someone already added that, or there is a newer draft. This is how it looks now.")
@@ -253,7 +274,7 @@ def text_file(ctx, run, day, signups):
             out += ["", f"ALMOST FULL, NOT IN THE DRAFT YET ({len(almost)})"]
         out += ["", f"{title} · {details}"]
         out += [f"  {role:<{role_w}}{name:<{name_w}}{prog:<{prog_w}}{note}".rstrip() for role, name, prog, note in members]
-    for head, lines in ((f"NO PARTY ({len(left)})", left), ("TIMES THAT DIDN'T FILL", empty)):
+    for head, lines in (("PAIRS NOT SEATED TOGETHER", _apart(ctx, run, day)), (f"NO PARTY ({len(left)})", left), ("TIMES THAT DIDN'T FILL", empty)):
         if lines:
             out += ["", head, *(f"  {line.removeprefix('• ')}" for line in lines)]
     return "\n".join(out) + "\n"

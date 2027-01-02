@@ -20,7 +20,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 40
+REQUIRED_SCHEMA_VERSION = 41
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -784,6 +784,29 @@ class DB:
             "SELECT discord_id, helpers, required FROM server_support_needs WHERE fight_id = ? AND guild_id = ?",
             (fight_id, str(guild_id))).fetchall()
         return {r["discord_id"]: {"helpers": r["helpers"], "required": bool(r["required"])} for r in rows}
+
+    # Two players the organizers want in one party (migration 0041).
+    def pairs(self, run_id):
+        return self.conn.execute("SELECT * FROM player_pairs WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
+
+    def add_pair(self, run_id, one, other, days, by, now):
+        """Save a pair (again: its days change)."""
+        a, b = sorted((str(one), str(other)))
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO player_pairs (run_id, a_id, b_id, days, made_by, made_utc) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (run_id, a_id, b_id) DO UPDATE SET days = excluded.days, made_by = excluded.made_by, "
+                "made_utc = excluded.made_utc", (run_id, a, b, ",".join(days), str(by), iso(now)))
+
+    def remove_pair(self, run_id, pair_id):
+        with self.conn:
+            self.conn.execute("DELETE FROM player_pairs WHERE run_id = ? AND id = ?", (run_id, pair_id))
+
+    def remove_pairs(self, run_id, ids):
+        """Returns how many were still there."""
+        with self.conn:
+            return sum(self.conn.execute("DELETE FROM player_pairs WHERE run_id = ? AND id = ?", (run_id, i)).rowcount
+                       for i in ids)
 
     # ------------------------------------------------------------ parties / drafts
 

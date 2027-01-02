@@ -222,6 +222,11 @@ def build_signups(db, run, cfg, day=None, now=None, extra_helpers=()):
         "players": players,
         "votes": votes_for_export(db, cfg, [p["id"] for p in players], as_of),
     }
+    ids = {p["id"] for p in players}
+    pairs = sorted([p["a_id"], p["b_id"]] for p in db.pairs(run["id"])             # the organizers', see bot/pairs.py
+                   if {p["a_id"], p["b_id"]} <= ids and (day is None or not p["days"] or day in p["days"].split(",")))
+    if pairs:
+        data["pairs"] = pairs
     return data, warnings
 
 

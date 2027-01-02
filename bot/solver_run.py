@@ -21,7 +21,7 @@ from pathlib import Path
 import discord
 
 from . import confirmations as cf
-from . import draft_view, heatmap, no_party
+from . import draft_view, heatmap, no_party, pairs
 from .config import ROOT
 from .db import DraftConflict, parse_iso
 from .services import day_label, find_channel, joined, server_setting
@@ -78,8 +78,9 @@ def _ts(when):
     return discord.utils.format_dt(when, "t")
 
 
-def request_text(d, players, due):
-    return f"{_what(d)}: signups closed, {players} player{'s' * (players != 1)}.\nRunning the solver at {_ts(due)}."
+def request_text(d, players, due, pairs=0):
+    made = f", {pairs} pair{'s' * (pairs != 1)} set" if pairs else ""
+    return f"{_what(d)}: signups closed, {players} player{'s' * (players != 1)}{made}.\nRunning the solver at {_ts(due)}."
 
 
 def request_view(run_id, day, actions=("run", "later", "no")):
@@ -111,8 +112,9 @@ async def ask(ctx):
             due = min(now + timedelta(minutes=settings.wait_minutes),
                       max(now, ctx.db.first_slot_start(run_id, day) - timedelta(hours=1)))
             ready = heatmap.day_summary(ctx.db, ctx.db.run(run_id), ctx.cfg, day)[0]
+            n_pairs = len(pairs.counting(ctx, ctx.db.run(run_id), day))
             try:
-                await ctx.send_dm(host_id(ctx), request_text(d, ready, due), request_view(run_id, day))
+                await ctx.send_dm(host_id(ctx), request_text(d, ready, due, n_pairs), request_view(run_id, day))
             except Exception as e:                   # no answer is a yes only if the question arrived
                 log.warning("could not DM the host about the solver for %s %s (%s); the day stays manual",
                             d["run_name"], day, e)

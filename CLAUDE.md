@@ -67,6 +67,8 @@ need `../raid-solver` (private repo `arcadion-solver`) and are skipped without i
 - **Per-guild settings:** `server_setting()` in `services.py` resolves a guild's `/settings` value, falling back to
   `.env` defaults only for the home guild (`GUILD_ID`). Never let one guild's channels/roles leak to another;
   player profiles (roles, prog, characters) are deliberately shared across guilds.
+- **Dropdowns hold 25 options:** build them from data with `bot/paged_select.py` (`PagedSelect`, or `chunks` in a modal), never
+  a `[:25]` cut.
 - **Missing channels never crash:** use `find_channel()` (returns None) and tell the organizer instead.
 - **Time:** the slot grid is in `bot/grid.py` (America/New_York, DST-safe); each run day has its own cutoff, and at
   cutoff the day's signups are frozen in a snapshot (`snapshots.py`).
@@ -83,6 +85,7 @@ need `../raid-solver` (private repo `arcadion-solver`) and are skipped without i
 - Fights and checkpoints are data in `prog_points/<SHORT>.json`, synced to the DB on every bot start (not SQL).
   The export's `fight.checkpoints[]` carry the file's `tags` when a point has any; the solver allows its phase bump
   (last checkpoint of a phase → first of the next) only from a point tagged `enrage`. Tags are in the fingerprint.
+- `pairs` (`[[id, id]]`, made by organizers, `bot/pairs.py`) is optional and in the fingerprint; the solver rewards them.
 - `players[].scores` may carry `ready_prog` / `max_prog` (prog trust, `bot/trust.py`) and `unready_scale` (high trust);
   the solver caps at max and charges `unready` (times `unready_scale`, default 1) above ready. Scores stay outside the
   fingerprint on both sides.
