@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 from zoneinfo import available_timezones
 
-from . import character_handlers, handlers, helper_panel, hub, run_edit, trust_handlers
+from . import character_handlers, handlers, helper_panel, hub, run_edit, solver_run, trust_handlers
 from .config import ROLES, role_label
 
 
@@ -349,6 +349,16 @@ def register(tree, ctx):
     tree.add_command(CharacterGroup(ctx))
     if os.getenv("DEBUG_COMMANDS") == "1":  # testing only, off by default
         tree.add_command(DebugGroup(ctx))
+
+    @tree.command(name="solver", description="The bot's host: when the solver runs")
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.describe(mode="When a day's signups close", wait="Request: run it after this many minutes without an answer")
+    @app_commands.choices(mode=[app_commands.Choice(name="Auto: run it right away", value="auto"),
+                                app_commands.Choice(name="Request: ask me first, run if I don't answer", value="request"),
+                                app_commands.Choice(name="Manual: never start by itself", value="manual")])
+    async def solver_cmd(interaction: discord.Interaction, mode: Optional[str] = None,
+                         wait: Optional[app_commands.Range[int, 5, 720]] = None):
+        await solver_run.command(ctx, interaction, mode, wait)
 
     @tree.command(name="rate", description="Say whether your finished party met your expectations (private)")
     @app_commands.guild_only()

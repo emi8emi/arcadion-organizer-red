@@ -7,6 +7,7 @@ The bot does not own the schema: the dashboard does (dashboard/server/app/migrat
 only checks that the database has been migrated far enough, and refuses to start otherwise.
 """
 import json
+from collections import namedtuple
 from datetime import timedelta, datetime, timezone
 from pathlib import Path
 
@@ -19,11 +20,14 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 38
+REQUIRED_SCHEMA_VERSION = 39
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
                       "user_panel_channel_id", "user_panel_message_id", "timezone")
+
+
+SolverSettings = namedtuple("SolverSettings", "mode wait_minutes")          # /solver
 
 
 class SchemaNotReady(RuntimeError):
@@ -412,7 +416,7 @@ class DB:
         return parse_iso(row["t"]) if row and row["t"] else None
 
     def reminder_candidates(self, now):
-        """Days that might need an export reminder: runs that were opened, cutoff passed, not exported yet."""
+        """Days that might need an export: runs that were opened, cutoff passed, not exported yet."""
         return self.conn.execute(
             """SELECT d.*, r.guild_id, r.name AS run_name FROM run_days d JOIN runs r ON r.id = d.run_id
                WHERE r.status IN ('open', 'closed') AND r.mode = 'roles' AND d.exported_utc IS NULL
@@ -821,10 +825,11 @@ class DB:
                WHERE p.run_id = ? AND p.status IN ('confirmed', 'done')""", (prev["id"],))}
         return ticked - seated
 
-    def replace_draft(self, run_id, parties, notes, day=None):
+    def replace_draft(self, run_id, parties, notes, day=None, no_party=()):
         """Swap in a new draft. `parties`: [{slot_key, party_index, target_idx, members: [...]}].
 
         With `day`, only that day's draft parties (and notes) are replaced; other days are untouched.
+        `no_party`: [(discord_id, code, roles)], why each player of that day has no party (kept per day only).
         Refuses if any party already in scope is confirmed or done.
         """
         slot_ids = {r["slot_key"]: r["id"] for r in self.run_slots(run_id)}
@@ -847,6 +852,12 @@ class DB:
                         WHERE a.run_id = ? AND substr(s.slot_key, 1, 10) = ?)""", (run_id, run_id, day))
             else:
                 self.conn.execute("DELETE FROM draft_notes WHERE run_id = ?", (run_id,))
+            self.conn.execute("DELETE FROM draft_no_party WHERE run_id = ?" + (" AND day = ?" if day else ""),
+                              (run_id, day) if day else (run_id,))
+            if day:
+                self.conn.executemany("INSERT INTO draft_no_party (run_id, day, discord_id, code, roles) "
+                                      "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                                      [(run_id, day, did, code, ",".join(roles)) for did, code, roles in no_party])
             for pa in parties:
                 party_id = self.conn.execute(
                     "INSERT INTO parties (run_id, slot_id, party_index, status, target_idx) "
@@ -887,6 +898,61 @@ class DB:
     def draft_notes(self, run_id):
         return self.conn.execute(
             "SELECT kind, ref, text FROM draft_notes WHERE run_id = ? ORDER BY kind, ref", (run_id,)).fetchall()
+
+    def no_party_rows(self, run_id, day):
+        """Who the day's draft left without a party, and why."""
+        return self.conn.execute(
+            "SELECT n.*, p.display_name FROM draft_no_party n LEFT JOIN players p ON p.discord_id = n.discord_id "
+            "WHERE n.run_id = ? AND n.day = ? ORDER BY lower(p.display_name), n.discord_id", (run_id, day)).fetchall()
+
+    def no_party_row(self, run_id, day, discord_id):
+        return self.conn.execute("SELECT * FROM draft_no_party WHERE run_id = ? AND day = ? AND discord_id = ?",
+                                 (run_id, day, str(discord_id))).fetchone()
+
+    # ------------------------------------------------------------ running the solver (bot/solver_run.py)
+
+    def solver_settings(self):
+        """(mode, wait_minutes), bot-wide."""
+        row = self.conn.execute("SELECT mode, wait_minutes FROM solver_settings WHERE id = 1").fetchone()
+        return SolverSettings(row["mode"], row["wait_minutes"]) if row else SolverSettings("request", 60)
+
+    def set_solver_settings(self, mode, wait_minutes):
+        """Save both. Days still waiting are forgotten when the mode changes, so the new mode decides about them."""
+        with self.conn:
+            if self.solver_settings().mode != mode:
+                self.conn.execute("DELETE FROM solver_requests WHERE state = 'waiting'")
+            self.conn.execute(
+                "INSERT INTO solver_settings (id, mode, wait_minutes) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE "
+                "SET mode = excluded.mode, wait_minutes = excluded.wait_minutes", (mode, wait_minutes))
+
+    def solver_requests(self, state=None):
+        return self.conn.execute("SELECT * FROM solver_requests WHERE ?::text IS NULL OR state = ? "
+                                 "ORDER BY due_utc, run_id, day", (state, state)).fetchall()
+
+    def solver_request(self, run_id, day):
+        return self.conn.execute("SELECT * FROM solver_requests WHERE run_id = ? AND day = ?", (run_id, day)).fetchone()
+
+    def set_solver_request(self, run_id, day, state, now, due=None):
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO solver_requests (run_id, day, state, due_utc, created_utc) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT (run_id, day) DO UPDATE SET state = excluded.state, due_utc = excluded.due_utc",
+                (run_id, day, state, iso(due) if due else None, iso(now)))
+
+    def drop_solver_request(self, run_id, day):
+        with self.conn:
+            self.conn.execute("DELETE FROM solver_requests WHERE run_id = ? AND day = ?", (run_id, day))
+
+    def solver_drafts_waiting(self):
+        """Days the solver ran for whose draft nobody has approved yet."""
+        return self.conn.execute(
+            """SELECT d.*, r.guild_id, r.name AS run_name FROM solver_requests q
+               JOIN run_days d ON d.run_id = q.run_id AND d.day = q.day JOIN runs r ON r.id = q.run_id
+               WHERE q.state = 'done' AND d.exported_utc IS NOT NULL AND d.cancelled_utc IS NULL
+                 AND r.status IN ('open', 'closed')
+                 AND EXISTS (SELECT 1 FROM parties p JOIN slots s ON s.id = p.slot_id
+                             WHERE p.run_id = q.run_id AND p.status = 'draft' AND substr(s.slot_key, 1, 10) = q.day)
+               ORDER BY d.day, r.id""").fetchall()
 
     # ------------------------------------------------------------ approving and posting parties
 

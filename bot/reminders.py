@@ -1,6 +1,6 @@
 """Export reminders: after a day's signup cutoff, nag organizers until someone runs /draft export.
 
-The bot does not solve anything by itself. `due_reminders` decides what to say and is pure (it only
+Days the bot is going to solve itself (solver_run) are left out. `due_reminders` decides what to say and is pure (it only
 reads the database), so tests can drive it with a fake clock. `send_due_reminders` is the thin part
 that talks to Discord.
 """
@@ -28,7 +28,12 @@ def due_reminders(db, now, cfg):
     """
     interval = timedelta(minutes=cfg["reminder_interval_minutes"])
     due = []
+    # a day that only waits for the host to press Run (no time set) still reminds: organizers can export it meanwhile
+    solving = {(q["run_id"], q["day"]) for q in db.solver_requests()
+               if q["state"] == "running" or (q["state"] == "waiting" and q["due_utc"])}
     for day in db.reminder_candidates(now):
+        if (day["run_id"], day["day"]) in solving:
+            continue
         first_slot = db.first_slot_start(day["run_id"], day["day"])
         if first_slot is None or now >= first_slot:
             continue

@@ -6,7 +6,8 @@ The organizer and player side of the bot: a run from creation to party threads. 
 
 A run spans several days, but **each day has its own signup cutoff** (a fixed clock time, the day before by
 default) and its own export, solve and import. Players cannot plan a whole week and their prog changes daily.
-Nothing is solved automatically: at each cutoff the bot nags the organizers until `/draft export` is run.
+At each cutoff the bot can run the solver itself (see [Running the solver](#running-the-solver)); otherwise it nags the
+  organizers until `/draft export` is run.
 
 **Times.** Every time people plan around (a slot or party start, a closing time, an opening time) reads in New York
 time first, 12-hour, labelled ET ("Mon 28 Dec, 8:00 PM ET"), so players and organizers in different timezones can name
@@ -51,6 +52,31 @@ size), Cancel event and **Live grid**.
 | 10 | organizer | `/draft approve [day]` marks that day's draft parties `confirmed` and posts them in `parties_channel_id`: one public thread per party (`<event> · <day> <time> · Party <n>`), holding its message (the party's time as a Discord timestamp and its target checkpoint; the member list, with roles and helper / "placed below their prog" marks, is in the confirmation message in the same thread). Refused if the day has no draft or is already approved. With no channel configured (or one the bot cannot find) the day is still confirmed and you are told, and players see their party under `/myschedule`. If some posts fail, running it again posts only what is missing. A confirmed day can no longer be replaced by an import. |
 | 11 | players | When a slot ends, the bot (in its once-a-minute loop) posts once in each party's thread its "Rate party N" button ("This slot has ended. Please share your feedback on the party's quality…"); a party ended early with its button gets it at once. See [Expectation reports](feedback-and-scoring.md#expectation-reports-did-anyone-hold-the-party-back). |
 | 12 | bot | `thread_cleanup_days` (default 2, per server with `/settings set thread_cleanup_days`, 0 = never) after a party ended (its **Party ended** button, else its slot's end) the bot deletes the party's thread. Ratings close at the same moment. Threads from before per-party threads (one per slot) go once every party of the slot is that old. Without **Manage Threads** the delete waits on the permission (see "Missing permissions" below). |
+
+### Running the solver
+
+The solver uses the computer the bot runs on, so the bot's **host** decides, not a server's organizers: the bot's owner
+on Discord, or `SOLVER_USER_ID`. `/solver` (host only, bot-wide) shows and sets it:
+
+* **Request** (default): when a day's signups close the host gets a DM with **▶ Run now**, **⏰ Later** (1, 3 or 6 hours,
+  or only when they press Run; never past the first slot) and **✋ Don't run**. No answer within `wait` minutes (60,
+  but at the latest an hour before the first slot): it runs.
+* **Auto**: it runs as soon as the day closes. **Manual**: it never starts by itself (steps 6 to 9 by hand).
+
+A run does steps 7 to 9: export, `solve.py` in a separate low-priority process (one day at a time, stopped after
+`solver_timeout_seconds`), import. The result is a **draft**: step 10 stays with the organizers. The host gets a DM with
+who has no party and why; the reminder channel gets "Draft ready", repeated every `reminder_interval_minutes` until the
+day is approved or starts. The export reminder keeps quiet while a day has a start time.
+
+The day goes back to the organizers (the export reminder returns) when the DM can't be delivered, the host says no, the
+solver fails or takes too long, or signups changed meanwhile. A day with a draft, approved parties or an export is never
+touched. A start time that passed while the computer was off, and a run a restart cut short, are asked about again.
+State is in `solver_requests` and `solver_settings` (migration 0039), code in `bot/solver_run.py`.
+
+**Why a player has no party:** `/myschedule` says it in one line once the day is approved ("No party this time: not
+enough healers at your times."). The solver sends the reason as data (`unmatched_players[].why`), the bot words it
+(`bot/no_party.py`). The solver's own text (`reason`) can mention dislikes, which are confidential: never show that one
+to players.
 
 Carry-over between days is done by the bot, so the solver is unchanged: each player's `max_per_run` is reduced
 by the parties they already have on earlier days of the same run (players with none left are left out of that

@@ -57,6 +57,8 @@ class Ctx:
     role_members: Optional[Callable] = None       # (guild_id, role_id) -> ids of the role's members, or None when unknown
     emojis: dict = field(default_factory=dict)    # the bot application's emojis by name (<:MT:id>), set by the bot
     lyrics: object = None                         # bot.lyrics.Lyrics (luneby) for announcement flavor, or None
+    owner_id: Optional[int] = None                # the bot's owner on Discord, set at startup: decides when the solver runs
+    solver_seen: Optional[datetime] = None        # when the solver loop last ran (see solver_run.run_due)
     in_guild: Optional[Callable] = None           # (guild_id) -> is the bot in that server; None: assume it is
     not_joined: set = field(default_factory=set)  # servers already logged as not joined
 

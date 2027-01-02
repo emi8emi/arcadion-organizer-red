@@ -75,6 +75,9 @@ need `../raid-solver` (private repo `arcadion-solver`) and are skipped without i
 
 - `solver_io.py` builds the export and the fingerprint (SHA-256 of signups). Export must not depend on the clock;
   any signup-affecting change must change the fingerprint. Import validates the draft against signups.
+- `solver_run.py` runs `solve.py` as a subprocess when a day closes (`/solver`, decided by the bot's host).
+  `unmatched_players[].why` (`code`, `roles`) is worded for players by `no_party.py`; never show players the solver's
+  `reason` text, it can mention dislikes.
 - Must stay in sync with the solver: `solver_phase_cross_cost` in `config.json` = solver's `phase_cross_cost` (3),
   and the 8-seat `party` (main_tank, off_tank, regen, shield, melee×2, ranged, caster).
 - Fights and checkpoints are data in `prog_points/<SHORT>.json`, synced to the DB on every bot start (not SQL).

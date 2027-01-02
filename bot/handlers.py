@@ -17,7 +17,7 @@ from . import events, openings, run_edit
 from . import confirmations as cf
 from . import progscore
 from .fflogs import FFLogsError
-from . import heatmap
+from . import heatmap, no_party
 from .config import ROOT, role_label
 from .db import DraftConflict, DuplicateRun, parse_iso
 from .grid import parse_date, parse_local_datetime
@@ -463,6 +463,9 @@ def schedule_card(ctx, run, uid):
             thread = ctx.db.party_thread_id(p)
             value.append(f"✅ {et_msg(parse_iso(p['start_utc']), dated=False)} as {role_label(p['role'])}"
                          + (f" ({ch.label(char)})" if char else "") + (f" · <#{thread}>" if thread else ""))
+        why = None if parties else no_party.schedule_line(ctx.db, run, row, uid, sum(ctx.cfg["party"].values()))
+        if why:
+            value.append(why)
         if ticked:
             value.append(_cut("ticked " + ", ".join(et_clock(start[k]) for k in ticked),
                               1024 - sum(len(v) + 1 for v in value)))
@@ -535,6 +538,13 @@ def _next_day_to_export(ctx, run):
     return None
 
 
+def export_dir(ctx):
+    path = Path(ctx.cfg["export_dir"])
+    path = path if path.is_absolute() else ROOT / path
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 async def draft_export(ctx, interaction, name=None, day=None, force=False):
     if not await require_organizer(ctx, interaction):
         return
@@ -576,9 +586,7 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
             lines.append("Left out:\n" + "\n".join(f"• {w}" for w in warnings[:10]))
         return await say(interaction, "\n".join(lines)[:1990])
     body = json.dumps(data, indent=1).encode()
-    out_dir = Path(ctx.cfg["export_dir"])
-    out_dir = out_dir if out_dir.is_absolute() else ROOT / out_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = export_dir(ctx)
     filename = f"{slug(run['name'])}-{day_key}-signups.json"
     (out_dir / filename).write_bytes(body)
     ctx.db.set_export_role_helpers(run["id"], day_key, role_helpers)
@@ -663,6 +671,8 @@ async def draft_import(ctx, interaction, draft_file, name=None, day=None):
              f"(status: draft, nothing is posted to players): "
              f"{s['parties']} parties in {s['slots']} slots, {s['seated']} players seated, "
              f"{s['no_party']} without a party, {s['placed_down']} placed below their prog."]
+    if day_key:
+        lines += no_party.organizer_lines(ctx.db, run["id"], day_key)
     for _, slot, reason in s["slot_notes"][:5]:
         lines.append(f"• {slot}: {reason}")
     if len(s["slot_notes"]) > 5:

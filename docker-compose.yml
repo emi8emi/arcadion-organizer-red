@@ -60,7 +60,9 @@ services:
       DATABASE_URL: postgresql://db:5432/raidbot      # credentials below, so any password character works
       PGUSER: ${POSTGRES_USER}
       PGPASSWORD: ${POSTGRES_PASSWORD}
+      SOLVER_DIR: /solver
     volumes:
+      - ${SOLVER_PATH:-../raid-solver}:/solver:ro     # the bot runs solve.py from here; empty or missing: solve by hand
       - ./config.json:/app/config.json:ro
       - ./prog_points:/app/prog_points:ro
       - exports:/app/exports
