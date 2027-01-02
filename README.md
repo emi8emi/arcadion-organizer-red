@@ -265,6 +265,7 @@ bot/                       the Discord bot (python -m bot)
   support.py               who needs support and whether their party gives it
   panel.py                 pinned user panel (buttons for players)
   snapshots.py, reminders.py, confirmations.py, parties.py, posting.py, heatmap.py
+  shortage.py              before a day closes: who is missing for one more party
   solver_run.py            runs the solver when a day closes (/solver)  no_party.py     why a player has no party
   draft_view.py            see, approve or download a draft (/draft view and the "Draft ready" buttons)
   votes.py, holdbacks.py, scores.py   expectation reports, demotion, scores sent to the solver

@@ -18,6 +18,7 @@ from .announce_card import AnnounceButton, refresh_due_cards
 from .grid_card import refresh_live_grids
 from .reminders import send_due_reminders, watch_fflogs
 from .draft_view import DraftButton
+from .shortage import check_due
 from .solver_run import SolverButton, ask, recover, remind_drafts, run_due as run_solver
 from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs, watch_prog_points
 from .snapshots import take_due_snapshots
@@ -248,6 +249,10 @@ class RaidBot(discord.Client):
             await run_solver(self.ctx)
         except Exception:
             log.exception("running the solver failed")
+        try:
+            await check_due(self.ctx)                                            # closing soon: who is missing?
+        except Exception:
+            log.exception("looking for missing players failed")
 
     @solver_loop.before_loop
     async def _before_solver(self):

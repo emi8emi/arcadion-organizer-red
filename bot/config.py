@@ -113,6 +113,7 @@ DEFAULTS = {
     "solver_dir": "../raid-solver",  # where solve.py is (env SOLVER_DIR); without it every day is solved by hand
     "solver_user_id": None,          # who decides when the solver runs (env SOLVER_USER_ID); None: the bot's owner
     "solver_timeout_seconds": 1800,   # a solve that takes longer is stopped
+    "shortage_hours": 6,             # this long before a day closes, say who is missing for one more party (0 = never)
     "debug_commands": 0,
     "fflogs_test_command": False,    # register /fflogs test for everyone (env FFLOGS_TEST_COMMAND=1)
     "enable_per_run_limit": False,   # show "Max parties per run" in the Limits form (env ALLOW_MAX_PER_RUN=1)

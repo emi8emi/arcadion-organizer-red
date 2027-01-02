@@ -73,6 +73,13 @@ solver fails or takes too long, or signups changed meanwhile. A day with a draft
 touched. A start time that passed while the computer was off, and a run a restart cut short, are asked about again.
 State is in `solver_requests` and `solver_settings` (migration 0039), code in `bot/solver_run.py`.
 
+**Who is missing** (`bot/shortage.py`): `shortage_hours` (6, in `config.json`; 0 = never) before a day closes the
+reminder channel gets one message with the fewest people that would fill one more party, per time: "a main tank (P1
+Plumes) or a regen healer (P2 Fresh)". The checkpoint is where that person would play. `missing.py` in the solver's folder
+works it out from the signups so far; it only counts seats, so required support needs are not looked at. No message when
+more than three people are missing, and none while `/solver` is on **Manual**. Once per day (`run_days.shortage_utc`,
+migration 0042).
+
 **Looking at a draft** (`bot/draft_view.py`): **👀 See the draft** (or `/draft view [day]`, also for an imported draft)
 opens a private screen with every party's target, members and their prog, who has no party, and the times that didn't
 fill. **✅ Approve** asks first, then does what `/draft approve` does; it refuses if the draft changed after it asked.

@@ -210,18 +210,24 @@ async def _solve_day(ctx, run, day):
 
 
 async def solve(ctx, data):
-    """Run solve.py on `data` in its own low-priority process; the bot keeps answering. Returns the draft."""
+    """Run solve.py on `data`. Returns the draft."""
+    return await run_script(ctx, "solve.py", data, ctx.cfg.get("solver_timeout_seconds", 1800))
+
+
+async def run_script(ctx, script, data, timeout):
+    """Run one of the solver's scripts on `data` in its own low-priority process; the bot keeps answering. Returns the
+    JSON it writes."""
     folder = solver_dir(ctx)
     nice = [shutil.which("nice"), "-n", "19"] if shutil.which("nice") else []
     with tempfile.TemporaryDirectory(prefix="solver-") as tmp:
-        src, out = Path(tmp) / "signups.json", Path(tmp) / "draft.json"
+        src, out = Path(tmp) / "signups.json", Path(tmp) / "out.json"
         src.write_text(json.dumps(data))
         proc = await asyncio.create_subprocess_exec(
-            *nice, sys.executable, str(folder / "solve.py"), str(src), "-o", str(out),
+            *nice, sys.executable, str(folder / script), str(src), "-o", str(out),
             "--config", str(folder / "config.json"),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         try:
-            text, _ = await asyncio.wait_for(proc.communicate(), ctx.cfg.get("solver_timeout_seconds", 1800))
+            text, _ = await asyncio.wait_for(proc.communicate(), timeout)
         except asyncio.TimeoutError:
             raise SolveError("it took too long, so I stopped it.") from None
         finally:
@@ -229,7 +235,7 @@ async def solve(ctx, data):
                 proc.kill()
                 await proc.wait()
         if proc.returncode or not out.is_file():
-            log.warning("solve.py ended with %s:\n%s", proc.returncode, text.decode(errors="replace")[-2000:])
+            log.warning("%s ended with %s:\n%s", script, proc.returncode, text.decode(errors="replace")[-2000:])
             raise SolveError("it stopped with an error (see the bot log).")
         return json.loads(out.read_text())
 

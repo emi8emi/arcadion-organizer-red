@@ -1,5 +1,6 @@
 """Schema 35 and 36: who the log showed, how sure, PF characters and FFLogs test parties."""
 from datetime import timedelta
+from pathlib import Path
 
 from bot import db as dbmod
 from conftest import NOW
@@ -11,8 +12,9 @@ def _party(ctx, make_run):
     return run, ctx.db.create_manual_party(slot["id"], 1, NOW, None)
 
 
-def test_the_schema_is_36():
-    assert dbmod.REQUIRED_SCHEMA_VERSION == 41
+def test_the_bot_asks_for_the_newest_migration():
+    folder = Path(__file__).resolve().parent.parent / "dashboard/server/app/migrations"
+    assert dbmod.REQUIRED_SCHEMA_VERSION == max(int(f.name[:4]) for f in folder.glob("0*.sql"))
 
 
 def test_a_result_without_confidence_keeps_it_empty(ctx, make_run):
