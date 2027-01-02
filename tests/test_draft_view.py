@@ -63,8 +63,15 @@ def test_a_long_draft_gets_pages(ctx, draft):
 
 def test_the_files_can_be_imported_again_and_keep_dislikes_out(ctx, draft):
     sent = press(ctx, draft, "files").followup.sent[0]
-    signups, made = (f.fp.read() for f in sent["files"])
-    assert [f.filename for f in sent["files"]] == ["uwu-week-1-2026-11-02-signups.json", "uwu-week-1-2026-11-02-draft.json"]
+    text, made, signups = (f.fp.read() for f in sent["files"])
+    assert [f.filename for f in sent["files"]] == [f"uwu-week-1-2026-11-02-{x}" for x in
+                                                      ("draft.txt", "draft.json", "signups.json")]
+    assert text.decode() == ("UWU week 1 · Mon 02 Nov · 1 party · 1 without one\n\n5:00 PM ET · Party 1 · target P1 Fresh\n"
+                             + "".join(f"  {r:<15}Player {i}  P1 Fresh\n" for i, r in enumerate(
+                                 ["Main tank", "Off tank", "Regen healer", "Shield healer", "Melee", "Melee", "Ranged",
+                                  "Caster"], 1))
+                             + "\nNO PARTY (1)\n  Iris: melee seats taken\n"
+                               "\nTIMES THAT DIDN'T FILL\n  6:30 PM ET: Only 6 signed up; 8 needed.\n")
     assert len(json.loads(signups)["players"]) == 9 and SECRET.encode() not in made
     before = dv.pages(ctx, draft, D2)
     it = organizer()
@@ -116,3 +123,41 @@ def test_no_draft_says_so(ctx, make_run):
         assert "has no draft right now" in press(ctx, run, action).text
     ctx.owner_id = HOST
     assert "gone" in press(ctx, {"id": 999}, "view", player(HOST)).text
+
+
+def test_three_organizers_approving_at_once_post_each_party_once(ctx, draft):
+    import asyncio
+    from test_approve import FakeParties, attach, party_posts
+    chan = FakeParties()
+    attach(ctx, chan)
+    create = chan.create_thread
+
+    async def slowly(*a, **kw):
+        await asyncio.sleep(0.01)                        # Discord takes a moment: the others get their turn
+        return await create(*a, **kw)
+    chan.create_thread = slowly
+    asked = [press(ctx, draft, "approve").response.sent[0]["view"] for _ in range(3)]
+    its = [organizer(user_id=i) for i in range(1, 4)]
+
+    async def all_at_once():
+        await asyncio.gather(*(v.children[0].callback(it) for v, it in zip(asked, its)))
+    run_async(all_at_once())
+    thread, = chan.threads.values()
+    assert len(party_posts(thread)) == 1 and len(thread.sent) == 2       # the party and one confirmation message
+    said = sorted("Posted 1 parties" in it.text for it in its)
+    assert said == [False, False, True]
+    assert sum("already approved" in it.text for it in its) == 2
+
+
+def test_a_draft_imported_while_discord_answers_is_not_approved_unseen(ctx, draft):
+    yes = press(ctx, draft, "approve").response.sent[0]["view"].children[0]
+    it = organizer()
+    answer = it.response.edit_message
+
+    async def edit_message(**kw):                        # the import lands while the press is being answered
+        import_draft(ctx.db, draft, draft_for_day(ctx, draft, D2, S2, [str(i) for i in range(1, 9)]), ctx.cfg, D2,
+                     ctx.now())
+        await answer(**kw)
+    it.response.edit_message = edit_message
+    run_async(yes.callback(it))
+    assert "changed in the meantime" in it.text and ctx.db.day_party_counts(draft["id"], D2) == (1, 0)

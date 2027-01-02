@@ -823,7 +823,8 @@ async def approve_day(ctx, interaction, run, day_key):
                                               "Players see their party under /myschedule. Run /draft approve again "
                                               "after fixing the parties channel with /settings set to post them.")
     posted, errors = await post_day_parties(ctx, run, day_key, channel)
-    lines = [head + f" Posted {posted} parties."]
+    lines = [f"{day_label(day_key)} is already approved, and its parties are posted."     # someone else was faster
+             if not (drafts or posted or errors) else head + f" Posted {posted} parties."]
     problem = organizer_channel_problem(ctx, interaction)
     if problem:
         lines.append(problem)

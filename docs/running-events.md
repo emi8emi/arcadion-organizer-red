@@ -76,7 +76,8 @@ State is in `solver_requests` and `solver_settings` (migration 0039), code in `b
 **Looking at a draft** (`bot/draft_view.py`): **👀 See the draft** (or `/draft view [day]`, also for an imported draft)
 opens a private screen with every party's target, members and their prog, who has no party, and the times that didn't
 fill. **✅ Approve** asks first, then does what `/draft approve` does; it refuses if the draft changed after it asked.
-**📎 Files** sends the signups and the draft as JSON, to edit by hand and `/draft import` again. They are built from the
+**📎 Files** sends the whole draft as `draft.txt` (Discord previews it: easier than pages when there are many parties), and the
+draft and the signups as JSON, to edit by hand and `/draft import` again. They are built from the
 database, not from `exports/`, and word the reasons without the solver's own text. Organizers of that server can use the
 buttons, and the host (also in the DM).
 

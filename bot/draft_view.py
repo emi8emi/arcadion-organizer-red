@@ -57,37 +57,41 @@ def problem(ctx, run, day):
 
 # ---------------------------------------------------------------- the screen
 
-def _member_line(ctx, m, player, target, checkpoints):
+def _member(ctx, m, player, target, checkpoints):
+    """(role, name, prog, note) of one seat."""
+    role = role_label(m["role"])
     if player is None:                              # not in the signups any more (an open day was exported early)
         row = ctx.db.get_player(m["discord_id"])
-        return f"{role_label(m['role'])}: {row['display_name'] if row else m['discord_id']} · ⚠ no longer signed up"
-    note = ""
-    if m["is_helper"]:
-        note = " · helper"
-    elif m["placed_down"]:
-        note = " · placed below their prog"
-    elif target is not None and target > player["prog"]:
-        note = " · placed above their prog"
-    return f"{role_label(m['role'])}: {player['name']} ({checkpoint_name(checkpoints, player['prog'])}){note}"
+        return role, row["display_name"] if row else m["discord_id"], "", "⚠ no longer signed up"
+    note = ("helper" if m["is_helper"] else "placed below their prog" if m["placed_down"] else
+            "placed above their prog" if target is not None and target > player["prog"] else "")
+    return role, player["name"], checkpoint_name(checkpoints, player["prog"]), note
+
+
+def content(ctx, run, day, signups=None):
+    """(parties, who has no party, times without one): [(title, target, [member tuples])], [line], [line]."""
+    drafts, checkpoints = _draft_parties(ctx, run, day), ctx.db.checkpoints(run["fight_id"])
+    signups = signups or (_signups(ctx, run, day) if drafts else {"players": []})
+    players, order = {p["id"]: p for p in signups["players"]}, {r: i for i, r in enumerate(ROLES)}
+    parties = [(f"{et_clock(parse_iso(slot['start_utc']))} · Party {party['party_index'] + 1}",
+                checkpoint_name(checkpoints, party["target_idx"]),
+                [_member(ctx, m, players.get(m["discord_id"]), party["target_idx"], checkpoints)
+                 for m in sorted(members, key=lambda m: (order[m["role"]], m["discord_id"]))])
+               for slot, party, members in drafts]
+    starts = {s["slot_key"]: parse_iso(s["start_utc"]) for s in ctx.db.slots_on(run["id"], day)}
+    empty = [f"• {et_clock(starts[key])}" + (f": {text}" if text else "")
+             for key, text in _slot_notes(ctx, run, day) if key in starts]
+    return parties, no_party.organizer_lines(ctx.db, run["id"], day, limit=1000), empty
 
 
 def pages(ctx, run, day):
     """The draft as message texts: every party with its target and members, who has no party, times without one."""
-    parties, checkpoints = _draft_parties(ctx, run, day), ctx.db.checkpoints(run["fight_id"])
-    players = {p["id"]: p for p in _signups(ctx, run, day)["players"]} if parties else {}
-    order, blocks = {r: i for i, r in enumerate(ROLES)}, []
-    for slot, party, members in parties:
-        lines = [f"**{et_clock(parse_iso(slot['start_utc']))} · Party {party['party_index'] + 1}** · "
-                 f"target {checkpoint_name(checkpoints, party['target_idx'])}"]
-        lines += [_member_line(ctx, m, players.get(m["discord_id"]), party["target_idx"], checkpoints)
-                  for m in sorted(members, key=lambda m: (order[m["role"]], m["discord_id"]))]
-        blocks.append("\n".join(lines))
-    left = no_party.organizer_lines(ctx.db, run["id"], day, limit=1000)
+    parties, left, empty = content(ctx, run, day)
+    blocks = ["\n".join([f"**{title}** · target {target}",
+                         *(f"{role}: {name}" + (f" ({prog})" if prog else "") + (f" · {note}" if note else "")
+                           for role, name, prog, note in members)]) for title, target, members in parties]
     if left:
         blocks += _split(["**No party:**", *left])
-    starts = {s["slot_key"]: parse_iso(s["start_utc"]) for s in ctx.db.slots_on(run["id"], day)}
-    empty = [f"• {et_clock(starts[key])}" + (f": {text}" if text else "")
-             for key, text in _slot_notes(ctx, run, day) if key in starts]
     if empty:
         blocks += _split(["**Times that didn't fill:**", *empty])
 
@@ -176,6 +180,22 @@ def draft_file(ctx, run, day, signups):
     }
 
 
+def text_file(ctx, run, day, signups):
+    """The whole draft as plain text, which Discord previews in the chat: easier to read and search than pages."""
+    parties, left, empty = content(ctx, run, day, signups)
+    seats = [m for _, _, members in parties for m in members]
+    role_w, name_w, prog_w = (max((len(m[i]) for m in seats), default=0) + 2 for i in range(3))
+    out = [f"{run['name']} · {day_label(day)} · {len(parties)} part{'y' if len(parties) == 1 else 'ies'} · "
+           f"{len(left)} without one"]
+    for title, target, members in parties:
+        out += ["", f"{title} · target {target}"]
+        out += [f"  {role:<{role_w}}{name:<{name_w}}{prog:<{prog_w}}{note}".rstrip() for role, name, prog, note in members]
+    for head, lines in ((f"NO PARTY ({len(left)})", left), ("TIMES THAT DIDN'T FILL", empty)):
+        if lines:
+            out += ["", head, *(f"  {line.removeprefix('• ')}" for line in lines)]
+    return "\n".join(out) + "\n"
+
+
 async def files(ctx, interaction, run, day):
     from .handlers import say, slug
     await interaction.response.defer(ephemeral=True, thinking=True)
@@ -184,12 +204,13 @@ async def files(ctx, interaction, run, day):
         return await say(interaction, why)
     signups = _signups(ctx, run, day)
     draft, name = draft_file(ctx, run, day, signups), f"{slug(run['name'])}-{day}"
-    text = f"{_what(run, day)}: the signups and the draft. To change it by hand, edit the draft and `/draft import` it."
+    text = f"{_what(run, day)}: `draft.txt` is for reading. To change the draft by hand, edit `draft.json` and `/draft import` it."
     known = {p["id"] for p in signups["players"]}
     if any(m["player"] not in known for pa in draft["parties"] for m in pa["members"]):
         text += "\n⚠ Signups changed since this draft was made, so some of its players aren't in the signups file."
-    await say(interaction, text, files=[discord.File(io.BytesIO(json.dumps(data, indent=1).encode()), f"{name}-{kind}.json")
-                                        for kind, data in (("signups", signups), ("draft", draft))])
+    made = (("draft.txt", text_file(ctx, run, day, signups)), ("draft.json", json.dumps(draft, indent=1)),
+            ("signups.json", json.dumps(signups, indent=1)))
+    await say(interaction, text, files=[discord.File(io.BytesIO(body.encode()), f"{name}-{kind}") for kind, body in made])
 
 
 # ---------------------------------------------------------------- approving
@@ -215,15 +236,17 @@ class ApproveView(discord.ui.View):
     @discord.ui.button(label="Yes, approve", emoji="✅", style=discord.ButtonStyle.success)
     async def yes(self, interaction, _):
         from .handlers import approve_day
+        # answer Discord first: from the checks to the approval nothing waits, so nobody can change the draft in between
+        await interaction.response.edit_message(content="Approving…", view=None)
         run = self.ctx.db.run(self.run_id)
         why = problem(self.ctx, run, self.day)
         if why is None and {p["id"] for _, p, _ in _draft_parties(self.ctx, run, self.day)} != self.party_ids:
             why = "The draft changed in the meantime. Have another look at it first."
         if why is None and not allowed(self.ctx, interaction, run):
             why = NOT_ALLOWED
-        await interaction.response.edit_message(content=why or f"Approving {_what(run, self.day)}…", view=None)
-        if why is None:
-            await approve_day(self.ctx, interaction, run, self.day)
+        if why:
+            return await interaction.edit_original_response(content=why)
+        await approve_day(self.ctx, interaction, run, self.day)
 
     @discord.ui.button(label="Not yet", style=discord.ButtonStyle.secondary)
     async def no(self, interaction, _):
