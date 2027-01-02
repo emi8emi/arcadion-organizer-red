@@ -1,7 +1,7 @@
 """The words for why a player has no party."""
 import pytest
 
-from bot.no_party import clean, player_text, short_text
+from bot.no_party import clean, needs_text, player_text, short_text
 
 
 def row(code, *roles):
@@ -28,3 +28,11 @@ def test_every_reason(r, text, short):
                                       ({"code": "seats", "roles": ["caster", "melee", "x"]}, ("seats", ["melee", "caster"]))])
 def test_a_reason_the_bot_does_not_know_is_other(why, out):
     assert clean(why) == out
+
+
+@pytest.mark.parametrize("roles,text", [
+    (["caster"], "a caster"), (["off_tank"], "an off tank"), (["melee", "melee"], "2 melee"),
+    (["shield", "main_tank"], "a main tank and a shield healer"), (["caster", "regen", "melee"], "a regen healer, a melee and a caster"),
+])
+def test_open_seats_in_words(roles, text):
+    assert needs_text(roles) == text

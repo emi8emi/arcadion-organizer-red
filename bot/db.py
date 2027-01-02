@@ -20,7 +20,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 39
+REQUIRED_SCHEMA_VERSION = 40
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -825,11 +825,12 @@ class DB:
                WHERE p.run_id = ? AND p.status IN ('confirmed', 'done')""", (prev["id"],))}
         return ticked - seated
 
-    def replace_draft(self, run_id, parties, notes, day=None, no_party=()):
+    def replace_draft(self, run_id, parties, notes, day=None, no_party=(), almost=()):
         """Swap in a new draft. `parties`: [{slot_key, party_index, target_idx, members: [...]}].
 
         With `day`, only that day's draft parties (and notes) are replaced; other days are untouched.
         `no_party`: [(discord_id, code, roles)], why each player of that day has no party (kept per day only).
+        `almost`: [{slot_key, target_idx, members, open_roles}], the almost-full parties the solver suggests.
         Refuses if any party already in scope is confirmed or done.
         """
         slot_ids = {r["slot_key"]: r["id"] for r in self.run_slots(run_id)}
@@ -852,26 +853,59 @@ class DB:
                         WHERE a.run_id = ? AND substr(s.slot_key, 1, 10) = ?)""", (run_id, run_id, day))
             else:
                 self.conn.execute("DELETE FROM draft_notes WHERE run_id = ?", (run_id,))
-            self.conn.execute("DELETE FROM draft_no_party WHERE run_id = ?" + (" AND day = ?" if day else ""),
-                              (run_id, day) if day else (run_id,))
+            for table in ("draft_no_party", "draft_almost_full"):
+                self.conn.execute(f"DELETE FROM {table} WHERE run_id = ?" + (" AND day = ?" if day else ""),
+                                  (run_id, day) if day else (run_id,))
+            self.conn.executemany(
+                "INSERT INTO draft_almost_full (run_id, day, slot_id, target_idx, members, open_roles) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [(run_id, pa["slot_key"][:10], slot_ids[pa["slot_key"]], pa["target_idx"], json.dumps(pa["members"]),
+                  ",".join(pa["open_roles"])) for pa in almost])
             if day:
                 self.conn.executemany("INSERT INTO draft_no_party (run_id, day, discord_id, code, roles) "
                                       "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
                                       [(run_id, day, did, code, ",".join(roles)) for did, code, roles in no_party])
             for pa in parties:
-                party_id = self.conn.execute(
-                    "INSERT INTO parties (run_id, slot_id, party_index, status, target_idx) "
-                    "VALUES (?, ?, ?, 'draft', ?) RETURNING id",
-                    (run_id, slot_ids[pa["slot_key"]], pa["party_index"], pa["target_idx"])).fetchone()["id"]
-                self.conn.executemany(
-                    """INSERT INTO party_members (party_id, discord_id, role, is_helper, placed_down, distance)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
-                    [(party_id, m["discord_id"], m["role"], int(m["helper"]), int(m["placed_down"]),
-                      int(m["distance"])) for m in pa["members"]])
+                self._add_draft_party(run_id, slot_ids[pa["slot_key"]], pa["party_index"], pa["target_idx"], pa["members"])
             self.conn.executemany(
                 "INSERT INTO draft_notes (run_id, kind, ref, text) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT (run_id, kind, ref) DO UPDATE SET text = excluded.text",
                 [(run_id, kind, ref, text) for kind, ref, text in notes])
+
+    def _add_draft_party(self, run_id, slot_id, index, target_idx, members):
+        party_id = self.conn.execute(
+            "INSERT INTO parties (run_id, slot_id, party_index, status, target_idx) "
+            "VALUES (?, ?, ?, 'draft', ?) RETURNING id", (run_id, slot_id, index, target_idx)).fetchone()["id"]
+        self.conn.executemany(
+            """INSERT INTO party_members (party_id, discord_id, role, is_helper, placed_down, distance)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            [(party_id, m["discord_id"], m["role"], int(m["helper"]), int(m["placed_down"]),
+              int(m["distance"])) for m in members])
+
+    def almost_full(self, run_id, day):
+        """The almost-full parties suggested for the day and not added to its draft, in time order."""
+        return self.conn.execute(
+            """SELECT a.*, s.slot_key, s.start_utc FROM draft_almost_full a JOIN slots s ON s.id = a.slot_id
+               WHERE a.run_id = ? AND a.day = ? ORDER BY s.start_utc, a.id""", (run_id, day)).fetchall()
+
+    def add_almost_full(self, run_id, day, ids):
+        """Turn suggestions into draft parties. Returns how many: one that is already added (or replaced by a newer
+        draft) is skipped, so two organizers pressing at once add it once."""
+        n = 0
+        with self.conn:
+            for sid in ids:
+                row = self.conn.execute("DELETE FROM draft_almost_full WHERE id = ? AND run_id = ? AND day = ? "
+                                        "RETURNING *", (int(sid), run_id, day)).fetchone()
+                if row is None:
+                    continue
+                members = json.loads(row["members"])
+                index = self.conn.execute("SELECT COALESCE(MAX(party_index), -1) + 1 AS n FROM parties WHERE slot_id = ?",
+                                          (row["slot_id"],)).fetchone()["n"]
+                self._add_draft_party(run_id, row["slot_id"], index, row["target_idx"], members)
+                self.conn.executemany("DELETE FROM draft_no_party WHERE run_id = ? AND day = ? AND discord_id = ?",
+                                      [(run_id, day, m["discord_id"]) for m in members])
+                n += 1
+        return n
 
     def parties(self, run_id):
         return self.conn.execute(

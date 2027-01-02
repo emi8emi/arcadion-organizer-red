@@ -76,6 +76,10 @@ State is in `solver_requests` and `solver_settings` (migration 0039), code in `b
 **Looking at a draft** (`bot/draft_view.py`): **👀 See the draft** (or `/draft view [day]`, also for an imported draft)
 opens a private screen with every party's target, members and their prog, who has no party, and the times that didn't
 fill. **✅ Approve** asks first, then does what `/draft approve` does; it refuses if the draft changed after it asked.
+**Almost full:** the solver also suggests parties that lack one or two players, from whoever is still free. The screen
+lists them below the draft; the dropdown **➕ Add an almost-full party to the draft** adds the picked ones. Nobody is
+told before **Approve**; the party's thread then says which seat is open ("Short by 1: still needs a caster"), to fill
+with the slot editor (a player, or Party Finder). Stored in `draft_almost_full` (migration 0040).
 **📎 Files** sends the whole draft as `draft.txt` (Discord previews it: easier than pages when there are many parties), and the
 draft and the signups as JSON, to edit by hand and `/draft import` again. They are built from the
 database, not from `exports/`, and word the reasons without the solver's own text. Organizers of that server can use the

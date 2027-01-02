@@ -246,3 +246,20 @@ def test_with_the_real_solver(ctx, world, clock):
     ctx.db.set_solver_settings("auto", 60)
     assert tick(ctx, clock) == 1
     assert ctx.db.day_party_counts(world["id"], D2) == (1, 0) and len(ctx.db.no_party_rows(world["id"], D2)) == 1
+
+
+@pytest.mark.skipif(not (SOLVER_DIR / "solve.py").exists() or "almost_full" not in (SOLVER_DIR / "solve.py").read_text(),
+                    reason="raid-solver (with almost-full parties) not next to raid-bot")
+def test_the_real_solver_suggests_an_almost_full_party(ctx, world, clock):
+    from bot import draft_view
+    ctx.db.conn.execute("DELETE FROM availability WHERE discord_id = '8'")          # the only caster
+    ctx.db.conn.execute("DELETE FROM day_snapshots WHERE discord_id = '8'")
+    ctx.cfg["solver_dir"] = str(SOLVER_DIR)
+    ctx.db.set_solver_settings("auto", 60)
+    assert tick(ctx, clock) == 1, ctx.dms
+    assert ctx.chan.sent == ["Draft ready for **UWU week 1**, Mon 02 Nov: 0 parties, 1 almost full, 8 players without one."]
+    (text,) = draft_view.pages(ctx, world, D2)
+    assert "7 of 8, needs a caster" in text
+    (a,) = ctx.db.almost_full(world["id"], D2)
+    assert ctx.db.add_almost_full(world["id"], D2, [a["id"]]) == 1
+    assert ctx.db.day_party_counts(world["id"], D2) == (1, 0) and len(ctx.db.no_party_rows(world["id"], D2)) == 1

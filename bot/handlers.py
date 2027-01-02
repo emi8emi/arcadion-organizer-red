@@ -671,6 +671,8 @@ async def draft_import(ctx, interaction, draft_file, name=None, day=None):
              f"(status: draft, nothing is posted to players): "
              f"{s['parties']} parties in {s['slots']} slots, {s['seated']} players seated, "
              f"{s['no_party']} without a party, {s['placed_down']} placed below their prog."]
+    if s["almost_full"]:
+        lines.append(f"{s['almost_full']} almost full: add them with /draft view.")
     if day_key:
         lines += no_party.organizer_lines(ctx.db, run["id"], day_key)
     for _, slot, reason in s["slot_notes"][:5]:

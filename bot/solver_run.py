@@ -219,7 +219,7 @@ async def solve(ctx, data):
             "--config", str(folder / "config.json"),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         try:
-            text, _ = await asyncio.wait_for(proc.communicate(), ctx.cfg.get("solver_timeout_seconds", 600))
+            text, _ = await asyncio.wait_for(proc.communicate(), ctx.cfg.get("solver_timeout_seconds", 1800))
         except asyncio.TimeoutError:
             raise SolveError("it took too long, so I stopped it.") from None
         finally:
@@ -234,13 +234,14 @@ async def solve(ctx, data):
 
 # ---------------------------------------------------------------- telling people
 
-def _counts(parties, left):
-    return (f"{parties} part{'y' if parties == 1 else 'ies'}"
+def _counts(ctx, d, parties, left):
+    almost = len(ctx.db.almost_full(d["run_id"], d["day"]))
+    return (f"{parties} part{'y' if parties == 1 else 'ies'}" + (f", {almost} almost full" if almost else "")
             + (f", {left} player{'s' * (left != 1)} without one" if left else ""))
 
 
 def result_text(ctx, d, summary):
-    lines = [f"{_what(d)}: {_counts(summary['parties'], summary['no_party'])}.",
+    lines = [f"{_what(d)}: {_counts(ctx, d, summary['parties'], summary['no_party'])}.",
              *no_party.organizer_lines(ctx.db, d["run_id"], d["day"]), *(f"⚠ {n}" for n in summary["notes"])]
     return "\n".join(lines)[:1990]
 
@@ -262,7 +263,7 @@ async def _post_draft(ctx, d, parties, left):
     if channel is None:
         return False
     role_id = server_setting(ctx, d["guild_id"], "organizer_role_id")
-    text = f"{f'<@&{role_id}> ' if role_id else ''}Draft ready for {_what(d)}: {_counts(parties, left)}."
+    text = f"{f'<@&{role_id}> ' if role_id else ''}Draft ready for {_what(d)}: {_counts(ctx, d, parties, left)}."
     try:
         await channel.send(text, view=_draft_buttons(d, parties),
                            allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False))

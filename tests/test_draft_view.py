@@ -161,3 +161,92 @@ def test_a_draft_imported_while_discord_answers_is_not_approved_unseen(ctx, draf
     it.response.edit_message = edit_message
     run_async(yes.callback(it))
     assert "changed in the meantime" in it.text and ctx.db.day_party_counts(draft["id"], D2) == (1, 0)
+
+
+@pytest.fixture
+def short(ctx, make_run):
+    """Monday has no full party, but seven of eight for 5 PM (no caster) and a player nobody needs."""
+    run = make_run(per_day=True)
+    ids = add_party_players(ctx, run, [S2])
+    ctx.db.conn.execute("DELETE FROM availability WHERE discord_id = '8'")
+    add_player(ctx, run, 20, ["melee"], 0, [S2], name="Iris")
+    d = draft_for_day(ctx, run, D2, S2, ids)
+    (pa,) = d["parties"]
+    d.update(parties=[], almost_full=[{**pa, "members": pa["members"][:7], "open_roles": ["caster"]}],
+             unmatched_players=[{"player": i, "why": {"code": "roles", "roles": ["caster"]}} for i in [*ids[:7], "20"]])
+    import_draft(ctx.db, run, d, ctx.cfg, D2, ctx.now())
+    ctx.owner_id = HOST
+    return run
+
+
+def add(ctx, run, it=None, view=None):
+    from bot.draft_view import AddSelect
+    view = view or press(ctx, run, "view").followup.sent[0]["view"]
+    select = next(c for c in view.children if isinstance(c, AddSelect))
+    select._values = [o.value for o in select.options]
+    it = it or organizer()
+    run_async(select.callback(it))
+    return it
+
+
+def test_an_almost_full_party_is_suggested_and_can_be_added(ctx, short):
+    sent = press(ctx, short, "view").followup.sent[0]
+    assert ("**Almost full, not in the draft yet:**\n**5:00 PM ET** · target P1 Fresh · 7 of 8, needs a caster\n"
+            "Main tank: Player 1 (P1 Fresh)") in sent["content"] and "0 parties" in sent["content"]
+    assert "Approve" not in [getattr(getattr(c, "item", c), "label", None) for c in sent["view"].children]
+    assert "no parties to approve" in press(ctx, short, "approve").text
+    edit = add(ctx, short).response.edits[0]
+    assert edit["content"].startswith("➕ Added 1 party to the draft.\n**UWU week 1** · Mon 02 Nov · 1 party")
+    assert "Party 1** · target P1 Fresh · 7 of 8, needs a caster" in edit["content"]
+    assert "Almost full" not in edit["content"] and edit["content"].count("• ") == 1          # only Iris is left out
+    assert [b.item.label for b in edit["view"].children] == ["Approve", "Files"]
+    assert ctx.db.day_party_counts(short["id"], D2) == (1, 0)
+
+
+def test_two_organizers_adding_the_same_one_add_it_once(ctx, short):
+    views = [press(ctx, short, "view").followup.sent[0]["view"] for _ in range(2)]
+    add(ctx, short, view=views[0])
+    assert "already added" in add(ctx, short, view=views[1]).text
+    assert ctx.db.day_party_counts(short["id"], D2) == (1, 0)
+
+
+def test_only_organizers_add(ctx, short):
+    view = press(ctx, short, "view").followup.sent[0]["view"]
+    assert add(ctx, short, player(1), view).text == dv.NOT_ALLOWED and len(ctx.db.almost_full(short["id"], D2)) == 1
+
+
+def test_the_thread_says_which_seat_is_open(ctx, short):
+    from test_approve import FakeParties, attach
+    chan = FakeParties()
+    attach(ctx, chan)
+    add(ctx, short)
+    it = organizer()
+    run_async(press(ctx, short, "approve").response.sent[0]["view"].children[0].callback(it))
+    thread, = chan.threads.values()
+    assert "⚠ Short by 1: still needs a caster" in "\n".join(m["content"] for m in thread.sent)
+
+
+def test_almost_full_parties_survive_the_files_and_an_import(ctx, short):
+    def round_trip():
+        text, made, _ = (f.fp.read().decode() for f in press(ctx, short, "files").followup.sent[0]["files"])
+        it = organizer()
+        run_async(handlers.draft_import(ctx, it, FakeAttachment(made.encode()), day=D2))
+        assert "1 almost full: add them with /draft view." in it.text
+        assert ctx.db.day_party_counts(short["id"], D2) == (0, 0) and len(ctx.db.almost_full(short["id"], D2)) == 1
+        return text
+    assert "ALMOST FULL, NOT IN THE DRAFT YET (1)\n\n5:00 PM ET · target P1 Fresh · 7 of 8, needs a caster" in round_trip()
+    add(ctx, short)
+    assert "5:00 PM ET · Party 1 · target P1 Fresh · 7 of 8, needs a caster" in round_trip()
+
+
+@pytest.mark.parametrize("change,says", [
+    (lambda pa: pa.update(open_roles=[]), "roles do not match"),
+    (lambda pa: pa.update(open_roles=["melee"]), "roles do not match"),
+    (lambda pa: pa["members"][0].update(player="404"), "not in the current signups"),
+])
+def test_a_broken_suggestion_is_refused(ctx, short, change, says):
+    made = json.loads(press(ctx, short, "files").followup.sent[0]["files"][1].fp.read())
+    change(made["almost_full"][0])
+    it = organizer()
+    run_async(handlers.draft_import(ctx, it, FakeAttachment(json.dumps(made).encode()), day=D2))
+    assert "Draft refused" in it.text and says in it.text
