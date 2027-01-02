@@ -10,6 +10,7 @@ from datetime import datetime
 
 from . import cleanup_passes
 
+RULES = "trust-3"                 # change it with the rules: records are compared per version (trust_records.py)
 BANDS = ("low", "medium", "high")
 ROADBLOCK = "cleanup"
 
@@ -80,7 +81,7 @@ def rust_steps(ev, at, cfg):
     steps = 0
     away = _days(at, ev.last_played)
     if away is not None:
-        steps = sum(1 for d in cfg.get("rust_days", [30, 90, 180]) if away >= d)
+        steps = sum(1 for d in cfg.get("rust_days", [45, 90, 180]) if away >= d)
     idle = _days(at, ev.last_active)
     if idle is not None and idle >= cfg.get("rust_inactive_days", 14):
         steps += 1
@@ -146,7 +147,7 @@ def place(cps, claim, ev, band, at, cfg, helper=False, grace=False):
            + f"{eff} trust" + (" (not played lately)" if eff != band else ""))
     if steps and rusted < s:
         idle = _days(at, ev.last_active)
-        why += ("; rust: " + (f"{int(away)} days away" if away is not None and away >= cfg.get("rust_days", [30])[0]
+        why += ("; rust: " + (f"{int(away)} days away" if away is not None and away >= cfg.get("rust_days", [45])[0]
                               else f"no logs for {int(idle)} days"))
     if grace:
         why += "; grace"
@@ -213,7 +214,10 @@ def events_of(db, cfg, ids, at):
         if conf is not None and conf >= r["prog_index"]:
             # FFLogs shows the claim now. Backed if it did within the window; else nothing: confirmed_utc moves with
             # every new high, so a player who progressed later must not look as if the claim never held.
-            if _parse(conf_utc) <= taken + window:
+            # A claim far below what the logs already showed then proves nothing either.
+            easy = (_parse(conf_utc) <= taken
+                    and conf - r["prog_index"] > cfg.get("trust_easy_claim_below", 2))
+            if not easy and _parse(conf_utc) <= taken + window:
                 add(r["discord_id"], r["fight_id"], 1)
             continue
         d = dates[r["fight_id"]].get(c["lodestone_id"]) or {}

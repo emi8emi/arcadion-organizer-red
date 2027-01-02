@@ -88,9 +88,10 @@ DEFAULTS = {
     "trust_prior_weight": 3,            # how many events the player's record on other fights is worth
     "trust_momentum_days": 30,          # a claim above the logs is judged one band lower after this long away from the fight
     "trust_confirm_days": 30,           # FFLogs has this long after a snapshot to back a claim (or show it was not)
+    "trust_easy_claim_below": 2,        # a claim more than this many checkpoints below the logs earns no trust
     "trust_grace_parties": 3,           # until this many finished parties on a fight (1 if reported in one) the claim is never capped
     "trust_high_unready_scale": 0.5,    # high trust: the solver's charge for a seat above ready is multiplied by this
-    "rust_days": [30, 90, 180],         # days away from the fight for 1, 2, 3 checkpoints of rust
+    "rust_days": [45, 90, 180],         # days away from the fight for 1, 2, 3 checkpoints of rust
     "rust_inactive_days": 14,           # no logs of anything for this long: one more checkpoint on every fight
     "rust_cap_experienced": [10, 1],    # this many kills or more: rust is at most this many checkpoints
     "rust_cap_some": 2,                 # 1 kill or more (below the line above): at most this many
@@ -113,6 +114,7 @@ DEFAULTS = {
     "solver_dir": "../raid-solver",  # where solve.py is (env SOLVER_DIR); without it every day is solved by hand
     "solver_user_id": None,          # who decides when the solver runs (env SOLVER_USER_ID); None: the bot's owner
     "solver_timeout_seconds": 1800,   # a solve that takes longer is stopped
+    "shortage_hours": 6,             # this long before a day closes, say who is missing for one more party (0 = never)
     "debug_commands": 0,
     "fflogs_test_command": False,    # register /fflogs test for everyone (env FFLOGS_TEST_COMMAND=1)
     "enable_per_run_limit": False,   # show "Max parties per run" in the Limits form (env ALLOW_MAX_PER_RUN=1)

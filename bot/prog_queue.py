@@ -14,7 +14,7 @@ import logging
 from datetime import timedelta
 
 from . import characters as ch
-from . import cleanup_passes, prog_map, progpoints, progscore
+from . import cleanup_passes, prog_map, progpoints, progscore, trust_records
 from .db import parse_iso
 from .prog_scorer import _flat
 from .fflogs_api import FFLogsError
@@ -374,6 +374,7 @@ async def _score(ctx, char, doc, fight_id, codes):
         ctx.db.save_cleanup_passes(char["lodestone_id"], fight_id, cleanup_passes.with_times(
             cleanup_passes.from_state(doc, state), state), None,
                                    full=False)
+    trust_records.save_scored(ctx, char, doc, fight_id, state)
     return state
 
 

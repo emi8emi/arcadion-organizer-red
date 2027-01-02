@@ -120,3 +120,14 @@ def test_a_claim_confirmed_late_is_never_unbacked(ctx, make_run, clock):
     snapshot(ctx, run)
     ctx.db.upsert_progress("L2", 1, {"last_played_utc": iso(NOW + timedelta(days=60))}, NOW)
     assert ("2", 1) not in events_of(ctx.db, ctx.cfg, ["2"], NOW + timedelta(days=90))
+
+
+def test_an_easy_claim_earns_nothing(ctx, make_run, clock):
+    run, pa = setup(ctx, make_run, clock)
+    ctx.db.conn.execute("UPDATE player_prog SET prog_index = 1 WHERE fight_id = 1 AND discord_id IN ('1', '2', '3')")
+    char(ctx, 1, confirmed=4, confirmed_utc=NOW - timedelta(days=5))            # three below what the logs showed: easy
+    char(ctx, 2, confirmed=3, confirmed_utc=NOW - timedelta(days=5))            # two below: fine
+    char(ctx, 3, confirmed=4, confirmed_utc=NOW + timedelta(days=5))            # got that far only afterwards: fine
+    snapshot(ctx, run)
+    got = events_of(ctx.db, ctx.cfg, ["1", "2", "3"], NOW + timedelta(days=6))
+    assert ("1", 1) not in got and got[("2", 1)] == got[("3", 1)] == [1]

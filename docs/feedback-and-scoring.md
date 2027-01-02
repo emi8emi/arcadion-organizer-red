@@ -319,9 +319,10 @@ reads at most 500 reports, so older passes are not seen.
   least `holdback_min_reporters` (2) other players. The export's `Trust:` line says "grace".
 - **Momentum:** not having played the fight for `trust_momentum_days` (30) judges a claim above `L` one band lower.
 - **Rust** (measured at the day's snapshot): days since the player last played the fight (newest pull, kill, best
-  pull, FFLogs-confirmed pull or ended bot party): 30 / 90 / 180 days → 1 / 2 / 3 checkpoints down (`rust_days`); no
+  pull, FFLogs-confirmed pull or ended bot party): 45 / 90 / 180 days → 1 / 2 / 3 checkpoints down (`rust_days`); no
   report of anything for `rust_inactive_days` (14) → one more. 10+ kills cap it at 1 checkpoint ("just short of
-  Clear"), 1–9 kills at 2 (`rust_cap_experienced`, `rust_cap_some`). Rust lowers `L`; the table then applies from
+  Clear"), 1–9 kills at 2 (`rust_cap_experienced`, `rust_cap_some`). The first step comes after momentum (30), not on the
+  same day, so a player away for longer drops one checkpoint at a time. Rust lowers `L`; the table then applies from
   there. Playing again clears it; nothing is stored.
 - Helpers are never lowered.
 - **Drops** stop at the lowest checkpoint the player picked at signup, wherever trust or a report puts their ready prog
@@ -334,7 +335,8 @@ player trusted elsewhere starts high and one failure drops them to medium; a new
 good events. Events, at most one per run and kind:
 
 - **1, backed claim:** at a snapshot the claim was at or below the FFLogs-confirmed checkpoint, or FFLogs confirmed it
-  within `trust_confirm_days` (30).
+  within `trust_confirm_days` (30). Nothing for an easy claim: more than `trust_easy_claim_below` (2) checkpoints below what
+  FFLogs already showed at the snapshot.
 - **0, unbacked claim:** 30+ days later FFLogs still does not show it, though the player has played the fight since.
 - **1, party held up:** an ended party whose party-end FFLogs check (one uploader is enough) reached the party's
   target, while the player's claim was not backed by their own logs. This is how players without logs earn trust.
@@ -346,3 +348,19 @@ good events. Events, at most one per run and kind:
 
 Organizers see and override it with `/trust player [content] [level]` (high / low / auto). The export reply lists
 everyone seated below their claim, with the reason.
+
+### Recording for later
+
+Trust looks at the furthest pull ever. Simulations say that how often a player recently got to a checkpoint predicts a
+party better, but there are too few real parties to tell. Until then the bot records (`bot/trust_records.py`, migration
+0043) and nothing reads it:
+
+- **`fflogs_pulls`**: every pull of a mapped fight the lookups download anyway, per character, with phase, boss %, length
+  and, for pulls that were scored, the checkpoint. It costs no extra FFLogs points. `present` is empty when the report's
+  player list was not read: the report is the character's, but they may have sat out that pull. Forgotten with the
+  character (`prog_cache_days` after unlinking). Older pulls come in only when a character is read in full again.
+- **`party_forecasts`**: when a party starts, for every member their prog, logs, ready, max and trust, with the version of the
+  rules (`trust.RULES`; change it when the rules change). Compare with `party_fflogs.reached_idx`. Members swapped in later
+  have no row.
+
+After about 40 finished parties: compare trust's forecast with a count of recent reaches at similar targets.
