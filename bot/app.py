@@ -19,6 +19,7 @@ from .grid_card import refresh_live_grids
 from .reminders import send_due_reminders, watch_fflogs
 from .draft_view import DraftButton
 from .shortage import check_due
+from .trust_records import record_started
 from .solver_run import SolverButton, ask, recover, remind_drafts, run_due as run_solver
 from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs, watch_prog_points
 from .snapshots import take_due_snapshots
@@ -167,6 +168,10 @@ class RaidBot(discord.Client):
             take_due_snapshots(self.ctx.db, self.ctx.now(), self.ctx.cfg)     # freeze each day's signups at its cutoff
         except Exception:
             log.exception("taking day snapshots failed")
+        try:
+            record_started(self.ctx)                                             # before the party can end or be looked up
+        except Exception:
+            log.exception("recording started parties failed")
         try:
             await auto_end_parties(self.ctx)                                     # slots that ran out of time
         except Exception:

@@ -75,7 +75,7 @@ def test_momentum_lowers_the_band():                       # 25 days: no rust ye
 
 
 @pytest.mark.parametrize("days,inactive,kills,steps", [
-    (10, 1, 0, 0), (40, 1, 0, 1), (100, 1, 0, 2), (200, 1, 0, 3), (10, 20, 0, 1),
+    (10, 1, 0, 0), (40, 1, 0, 0), (50, 1, 0, 1), (100, 1, 0, 2), (200, 1, 0, 3), (10, 20, 0, 1),
     (400, 400, 30, 1), (400, 1, 5, 2), (None, None, 0, 0)])
 def test_rust_steps(days, inactive, kills, steps):
     def ago(d):
@@ -153,3 +153,18 @@ def test_unknown_passes_keep_v2():
 def test_low_trust_is_capped_too():
     p = place(CPS, 9, counted(6, {5: 1}), "low", AT, CFG)
     assert (p.ready, p.max) == (5, 5)
+
+
+@pytest.mark.parametrize("band", ["low", "medium", "high"])
+@pytest.mark.parametrize("kills", [0, 3])
+def test_time_away_lowers_one_checkpoint_at_a_time(band, kills):
+    """Playing other fights meanwhile: no day of waiting costs more than one checkpoint, normal seat or furthest."""
+    from bot.config import DEFAULTS
+    cps = [{"idx": i, "phase": "P1", "name": str(i), "tags": []} for i in range(20)]
+
+    def seats(days):
+        p = place(cps, 14, Evidence(9, AT - timedelta(days=days), AT, kills), band, AT, DEFAULTS)
+        return p.ready, p.max
+    seen = [seats(d) for d in range(0, 200)]
+    assert all(0 <= a - b <= 1 for x, y in zip(seen, seen[1:]) for a, b in zip(x, y))
+    assert seen[0][0] > seen[-1][0]

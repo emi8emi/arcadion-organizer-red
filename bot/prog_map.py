@@ -129,7 +129,7 @@ from collections import defaultdict
 from dataclasses import field
 from datetime import datetime, timezone
 
-from . import prog_lookup, prog_scorer
+from . import prog_lookup, prog_scorer, trust_records
 from .fflogs_api import FFLogsError
 from .db import iso
 
@@ -398,6 +398,7 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
     read_codes = set()                                  # reports whose pulls this scan read (a full read may lower)
     newest = None
     cache = {}                                          # report code -> the character's actor ids in it
+    pulls, all_scored = {}, {}                          # what was read, and the pulls scored in full: kept for later
     if not uncleared and char.get("lodestone_id"):      # nothing to read, but when did they last play anything?
         seen = ctx.db.character_scan(char["lodestone_id"]) if incremental else None
         listed = await _list(meter, fflogs_id, seen["newest_report_start"] if seen else None, pages=1)
@@ -439,6 +440,7 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
                 idx = max(i for i in (idx, full_idx, -1) if i is not None)
                 if idx is not None and idx >= 0:
                     row["checkpoint_idx"] = max(row.get("checkpoint_idx") or 0, idx)
+            all_scored.update({k: i for k, i in scored.items() if i is not None})
             best[t.fight_id] = (code, f, start)
             if char.get("lodestone_id"):
                 passes[t.fight_id] = await _count_passes(meter, ctx, char, t, cands, row, incremental, cache,
@@ -472,6 +474,7 @@ async def scan_character(ctx, char, *, persist=True, incremental=False):
             ctx.db.save_cleanup_passes(char["lodestone_id"], t.fight_id, passes.get(t.fight_id, {}),
                                        cleanup_passes.counted_with(t.doc), full=bool(done) and not incremental)
         ctx.db.save_scan(char["lodestone_id"], fflogs_id, newest, now)
+        trust_records.save_scan(ctx, char, targets, _matches, pulls, cache, all_scored)
     return result
 
 

@@ -20,7 +20,7 @@ PROG_POINTS_DIR = Path(__file__).resolve().parent.parent / "prog_points"
 
 # The newest dashboard migration this code depends on. Raise it in the same change that starts using a
 # new table or column; a database that is further along is fine (migrations only add things).
-REQUIRED_SCHEMA_VERSION = 42
+REQUIRED_SCHEMA_VERSION = 43
 
 
 GUILD_SETTING_KEYS = ("organizer_role_id", "reminder_channel_id", "parties_channel_id",
@@ -1975,6 +1975,53 @@ class DB:
                                  ([str(i) for i in ids],)).fetchall()
         return {(r["discord_id"], r["fight_id"]): r["level"] for r in rows}
 
+    # records to check trust with later (trust_records.py)
+
+    def save_pulls(self, lodestone_id, rows, now):
+        """Add or complete a character's pulls. A lookup that knows less than an earlier one takes nothing away."""
+        keep = ("encounter_id", "started_utc", "duration_s", "phase_abs", "boss_pct", "present")
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO fflogs_pulls (lodestone_id, report_code, pull_id, fight_id, encounter_id, started_utc, "
+                "duration_s, phase_abs, boss_pct, kill, present, checkpoint_idx, points_hash, recorded_utc) "
+                "SELECT ?, x.report_code, x.pull_id, x.fight_id, x.encounter_id, x.started_utc, x.duration_s, x.phase_abs, "
+                "x.boss_pct, x.kill, x.present, x.checkpoint_idx, x.points_hash, ? FROM jsonb_to_recordset(?::jsonb) AS x("
+                "report_code TEXT, pull_id INTEGER, fight_id INTEGER, encounter_id INTEGER, started_utc TEXT, "
+                "duration_s INTEGER, phase_abs INTEGER, boss_pct REAL, kill INTEGER, present INTEGER, "
+                "checkpoint_idx INTEGER, points_hash TEXT) "
+                "ON CONFLICT (lodestone_id, report_code, pull_id) DO UPDATE SET kill = EXCLUDED.kill, "
+                + ", ".join(f"{c} = COALESCE(EXCLUDED.{c}, fflogs_pulls.{c})" for c in keep)
+                # the checkpoint and the file it was scored with belong together
+                + ", checkpoint_idx = CASE WHEN EXCLUDED.points_hash IS NULL THEN fflogs_pulls.checkpoint_idx "
+                "ELSE EXCLUDED.checkpoint_idx END, points_hash = COALESCE(EXCLUDED.points_hash, fflogs_pulls.points_hash)",
+                (lodestone_id, iso(now), json.dumps(rows)))
+
+    def parties_without_forecast(self, since, now):
+        """Confirmed parties that started between `since` and `now`, are still going and have no record of what trust said."""
+        return self.conn.execute(
+            """SELECT p.*, s.slot_key, s.start_utc FROM parties p JOIN slots s ON s.id = p.slot_id
+               JOIN runs r ON r.id = p.run_id
+               WHERE p.status = 'confirmed' AND p.ended_utc IS NULL AND r.is_test = 0
+                 AND COALESCE(p.started_utc, s.start_utc) BETWEEN ? AND ?
+                 AND EXISTS (SELECT 1 FROM party_members m WHERE m.party_id = p.id)
+                 AND NOT EXISTS (SELECT 1 FROM party_forecasts f WHERE f.party_id = p.id)
+               ORDER BY p.id""", (iso(since), iso(now))).fetchall()
+
+    def progs_of(self, ids, fight_id):
+        """{discord_id: prog_index} the players have set for the fight now."""
+        return {r["discord_id"]: r["prog_index"] for r in self.conn.execute(
+            "SELECT discord_id, prog_index FROM player_prog WHERE fight_id = ? AND discord_id = ANY(?)",
+            (fight_id, [str(i) for i in ids]))}
+
+    def save_forecast(self, party_id, rows, now):
+        cols = ("discord_id", "role", "is_helper", "target_idx", "prog_idx", "logs_idx", "ready_idx", "max_idx", "trust",
+                "trust_level", "trust_events", "kills", "last_played_utc", "rules")
+        with self.conn:
+            self.conn.executemany(
+                f"INSERT INTO party_forecasts (party_id, recorded_utc, {', '.join(cols)}) "
+                f"VALUES (?, ?, {', '.join('?' for _ in cols)}) ON CONFLICT DO NOTHING",
+                [(party_id, iso(now), *(r.get(c, 0 if c == "is_helper" else None) for c in cols)) for r in rows])
+
     def last_party_end(self, ids, fight_id, before):
         """{discord_id: ended_utc} of each player's newest ended party of a run of this fight, before `before` (ISO)."""
         rows = self.conn.execute(
@@ -2095,6 +2142,7 @@ class DB:
             for lid in gone:
                 self.conn.execute("DELETE FROM character_progress WHERE lodestone_id = ?", (lid,))
                 self.conn.execute("DELETE FROM character_scans WHERE lodestone_id = ?", (lid,))
+                self.conn.execute("DELETE FROM fflogs_pulls WHERE lodestone_id = ?", (lid,))
         return len(gone)
 
     def characters_missing_progress(self, fight_id):
