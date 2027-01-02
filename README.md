@@ -135,6 +135,8 @@ The dashboard is not in this compose file yet. It migrates the same database whe
 | `FFLOGS_CLIENT_ID`, `FFLOGS_CLIENT_SECRET` | FFLogs API client, needed for character lookups and prog scoring |
 | `MEMBERS_INTENT` | `1` lets the bot read who holds a fight's helper role (so they count as helpers). It needs the **Server Members Intent** switched on for the bot in the Discord Developer Portal first, otherwise the bot fails to start. Off by default; granted helpers work without it |
 | `ALLOW_MAX_PER_RUN` | `1` shows the "Max parties per run" field in the Limits form (config key `enable_per_run_limit`); off by default |
+| `SOLVER_DIR` | where `solve.py` is, default `../raid-solver` (config key `solver_dir`). In Docker the folder next to the repo is mounted; `SOLVER_PATH` names another one. Without it every day is solved by hand |
+| `SOLVER_USER_ID` | the Discord user who decides when the solver runs (`/solver` and the request DM); default: the bot's owner |
 | `DEBUG_COMMANDS` | `1` registers the organizer `/debug` testing commands |
 | `FFLOGS_TEST_COMMAND` | `1` registers `/fflogs test`, for players to test the FFLogs check on any group (config key `fflogs_test_command`); off by default |
 
@@ -181,7 +183,7 @@ Messages) to pin; it warns if it cannot. The message id is stored in migration `
 | Who | Command |
 | --- | --- |
 | players | `/availability` (roles, prog, slots), `/limits`, `/myschedule`, `/rate`, `/character add \| verify \| list \| remove` |
-| organizers | `/run create \| edit \| hub \| spec \| status`, `/helper`, `/draft export \| import \| confirm \| approve`, `/party import \| dashboard`, `/feedback summary \| player \| prog`, `/votes summary`, `/settings show \| set \| clear \| retry` (incl. the user panel channel) |
+| organizers | `/run create \| edit \| hub \| spec \| status`, `/helper`, `/draft export \| import \| view \| confirm \| approve`, `/party import \| dashboard`, `/feedback summary \| player \| prog`, `/votes summary`, `/settings show \| set \| clear \| retry` (incl. the user panel channel) |
 | organizers (needs `DEBUG_COMMANDS=1`) | `/debug complete \| setprog \| score \| sync_checkpoints \| apicost \| apilist` |
 
 ## The fingerprint check
@@ -263,6 +265,8 @@ bot/                       the Discord bot (python -m bot)
   support.py               who needs support and whether their party gives it
   panel.py                 pinned user panel (buttons for players)
   snapshots.py, reminders.py, confirmations.py, parties.py, posting.py, heatmap.py
+  solver_run.py            runs the solver when a day closes (/solver)  no_party.py     why a player has no party
+  draft_view.py            see, approve or download a draft (/draft view and the "Draft ready" buttons)
   votes.py, holdbacks.py, scores.py   expectation reports, demotion, scores sent to the solver
   characters.py, character_handlers.py, lodestone.py, fflogs.py    characters and FFLogs lookups
   progscore.py, progpoints.py, prog_scorer.py, fflogs_api.py       prog points and the scorer
@@ -359,9 +363,7 @@ is missing). No test connects to Discord.
   at the top).
 * Helper pairings: `helper_seeds` exists but nothing uses it.
 * A way to set `actual_minutes` when a slot ends early (the votes and auto-end already honour it when set).
-* The plain-text "why wasn't I matched" message to players (the solver's reasons are stored in `draft_notes` and
-  shown to organizers on import).
-* Automatic solving at the cutoff. Each day is solved on its own, so a day cannot trade a seat against a later day.
+* Each day is solved on its own, so a day cannot trade a seat against a later day.
 * The dashboard beyond login and a read-only list of runs (the party status view is still the `/party dashboard`
   command).
 * Copying data from the old SQLite file into PostgreSQL (the bot used SQLite before; no import tool exists).

@@ -17,6 +17,8 @@ from .run_edit import close_finished, send_cancel_notices
 from .announce_card import AnnounceButton, refresh_due_cards
 from .grid_card import refresh_live_grids
 from .reminders import send_due_reminders, watch_fflogs
+from .draft_view import DraftButton
+from .solver_run import SolverButton, ask, recover, remind_drafts, run_due as run_solver
 from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs, watch_prog_points
 from .snapshots import take_due_snapshots
 from .panel import PanelButton
@@ -93,13 +95,20 @@ class RaidBot(discord.Client):
             log.warning("ORGANIZER_ROLE_ID / REMINDER_CHANNEL_ID / PARTIES_CHANNEL_ID are set but GUILD_ID is not, so "
                         "they belong to no server and are ignored. Set GUILD_ID (your home server) or configure "
                         "each server with /settings.")
-        self.add_dynamic_items(AnnounceButton, RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, PartyPfButton, TestDoneButton, TestCancelButton, LookNowButton, WhySwappedButton,
+        self.add_dynamic_items(DraftButton, AnnounceButton, RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, PartyPfButton, TestDoneButton, TestCancelButton, LookNowButton, WhySwappedButton,
                                PartyStartedButton, PartyFinishedButton,
                                FFLogsCorrectButton, FFLogsWrongButton, FFLogsLinkButton, FFLogsYesButton,
                                FFLogsNoButton,
-                               ConfirmButton, CancelButton, PanelButton)           # the thread buttons keep working after a restart
+                               ConfirmButton, CancelButton, PanelButton, SolverButton)           # the thread buttons keep working after a restart
+        try:                                                      # decides when the solver runs (solver_run.py)
+            app = await self.application_info()
+            self.ctx.owner_id = app.team.owner_id if app.team else app.owner.id
+        except Exception:
+            log.exception("could not look up the bot's owner; set SOLVER_USER_ID to let the bot run the solver")
+        recover(self.ctx)
         self.reminder_loop.start()
         self.prog_loop.start()
+        self.solver_loop.start()
         self._lyrics_task = self.loop.create_task(self._register_lyrics())   # keep a reference: tasks are weakly held
         self._panel_task = self.loop.create_task(self._refresh_panels())
 
@@ -152,7 +161,7 @@ class RaidBot(discord.Client):
     async def reminder_loop(self):
         """Once a minute: freeze signups of days that just closed, then nag organizers about days not yet exported.
 
-        No automatic solving."""
+        Solving is solver_loop's: here the host is only asked about it."""
         try:
             take_due_snapshots(self.ctx.db, self.ctx.now(), self.ctx.cfg)     # freeze each day's signups at its cutoff
         except Exception:
@@ -214,6 +223,11 @@ class RaidBot(discord.Client):
             except Exception:
                 log.exception("prog map upkeep (%s) failed", step.__name__)
         try:
+            await ask(self.ctx)                                                  # before the reminders, which skip its days
+            await remind_drafts(self.ctx)                                        # solved, but nobody approved it
+        except Exception:
+            log.exception("asking about the solver failed")
+        try:
             await send_due_reminders(self.ctx, self._get_channel)
         except Exception:
             log.exception("reminder check failed")       # keep the loop alive
@@ -226,6 +240,18 @@ class RaidBot(discord.Client):
             await run_jobs(self.ctx)
         except Exception:
             log.exception("FFLogs jobs failed")
+
+    @tasks.loop(minutes=1)
+    async def solver_loop(self):
+        """Once a minute: days whose time to be solved has come. Its own loop, a solve can take minutes."""
+        try:
+            await run_solver(self.ctx)
+        except Exception:
+            log.exception("running the solver failed")
+
+    @solver_loop.before_loop
+    async def _before_solver(self):
+        await self.wait_until_ready()
 
     @prog_loop.before_loop
     async def _before_prog(self):

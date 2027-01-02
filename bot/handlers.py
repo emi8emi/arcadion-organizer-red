@@ -17,7 +17,7 @@ from . import events, openings, run_edit
 from . import confirmations as cf
 from . import progscore
 from .fflogs import FFLogsError
-from . import heatmap
+from . import heatmap, no_party
 from .config import ROOT, role_label
 from .db import DraftConflict, DuplicateRun, parse_iso
 from .grid import parse_date, parse_local_datetime
@@ -463,6 +463,9 @@ def schedule_card(ctx, run, uid):
             thread = ctx.db.party_thread_id(p)
             value.append(f"✅ {et_msg(parse_iso(p['start_utc']), dated=False)} as {role_label(p['role'])}"
                          + (f" ({ch.label(char)})" if char else "") + (f" · <#{thread}>" if thread else ""))
+        why = None if parties else no_party.schedule_line(ctx.db, run, row, uid, sum(ctx.cfg["party"].values()))
+        if why:
+            value.append(why)
         if ticked:
             value.append(_cut("ticked " + ", ".join(et_clock(start[k]) for k in ticked),
                               1024 - sum(len(v) + 1 for v in value)))
@@ -535,6 +538,13 @@ def _next_day_to_export(ctx, run):
     return None
 
 
+def export_dir(ctx):
+    path = Path(ctx.cfg["export_dir"])
+    path = path if path.is_absolute() else ROOT / path
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 async def draft_export(ctx, interaction, name=None, day=None, force=False):
     if not await require_organizer(ctx, interaction):
         return
@@ -576,9 +586,7 @@ async def draft_export(ctx, interaction, name=None, day=None, force=False):
             lines.append("Left out:\n" + "\n".join(f"• {w}" for w in warnings[:10]))
         return await say(interaction, "\n".join(lines)[:1990])
     body = json.dumps(data, indent=1).encode()
-    out_dir = Path(ctx.cfg["export_dir"])
-    out_dir = out_dir if out_dir.is_absolute() else ROOT / out_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = export_dir(ctx)
     filename = f"{slug(run['name'])}-{day_key}-signups.json"
     (out_dir / filename).write_bytes(body)
     ctx.db.set_export_role_helpers(run["id"], day_key, role_helpers)
@@ -663,6 +671,8 @@ async def draft_import(ctx, interaction, draft_file, name=None, day=None):
              f"(status: draft, nothing is posted to players): "
              f"{s['parties']} parties in {s['slots']} slots, {s['seated']} players seated, "
              f"{s['no_party']} without a party, {s['placed_down']} placed below their prog."]
+    if day_key:
+        lines += no_party.organizer_lines(ctx.db, run["id"], day_key)
     for _, slot, reason in s["slot_notes"][:5]:
         lines.append(f"• {slot}: {reason}")
     if len(s["slot_notes"]) > 5:
@@ -763,16 +773,43 @@ async def draft_approve(ctx, interaction, name=None, day=None):
         if not waiting:
             return await say(interaction, f"**{run['name']}** has no draft to approve. Import one with /draft import.")
         day_key = waiting[0]
+    await approve_day(ctx, interaction, run, day_key)
+
+
+async def draft_view(ctx, interaction, name=None, day=None):
+    """Organizers: a day's draft on a private screen (parties, targets, prog, who has no party)."""
+    from . import draft_view as dv
+    if not await require_organizer(ctx, interaction):
+        return
+    run = await find_run(ctx, interaction, name)
+    if run is None or not await roles_only(ctx, interaction, run):
+        return
+    if day:
+        row = await find_day(ctx, interaction, run, day)
+        if row is None:
+            return
+        day_key = row["day"]
+    else:
+        waiting = ctx.db.days_with_draft(run["id"])
+        if not waiting:
+            return await say(interaction, f"**{run['name']}** has no draft waiting.")
+        day_key = waiting[0]
+    await dv.show(ctx, interaction, run, day_key)
+
+
+async def approve_day(ctx, interaction, run, day_key):
+    """Approve and post one day, once the caller checked who is asking. Also used from a DM (no server there)."""
     if _cancelled(ctx, run, day_key):
         return await say(interaction, _cancelled(ctx, run, day_key))
     drafts, approved = ctx.db.day_party_counts(run["id"], day_key)
-    channel_id = server_setting(ctx, interaction.guild_id, "parties_channel_id")
+    channel_id = server_setting(ctx, run["guild_id"], "parties_channel_id")
     missing = [s for s, ps in ctx.db.approved_slots(run["id"], day_key) if any(not p["message_id"] for p, _ in ps)]
     if drafts == 0 and approved == 0:
         return await say(interaction, f"{day_label(day_key)} has no draft to approve. Import one with /draft import.")
     if drafts == 0 and not (channel_id and missing):
         return await say(interaction, f"{day_label(day_key)} is already approved.")
-    await interaction.response.defer(ephemeral=True)
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True)
     n = ctx.db.confirm_day(run["id"], day_key) if drafts else 0
     head = (f"Approved {n} parties for **{run['name']}**, {day_label(day_key)}." if drafts
             else f"{day_label(day_key)} was already approved; posting the parties that are missing.")
@@ -786,7 +823,8 @@ async def draft_approve(ctx, interaction, name=None, day=None):
                                               "Players see their party under /myschedule. Run /draft approve again "
                                               "after fixing the parties channel with /settings set to post them.")
     posted, errors = await post_day_parties(ctx, run, day_key, channel)
-    lines = [head + f" Posted {posted} parties."]
+    lines = [f"{day_label(day_key)} is already approved, and its parties are posted."     # someone else was faster
+             if not (drafts or posted or errors) else head + f" Posted {posted} parties."]
     problem = organizer_channel_problem(ctx, interaction)
     if problem:
         lines.append(problem)

@@ -110,6 +110,9 @@ DEFAULTS = {
     "home_guild_id": None,
     "database_url": None,            # the Postgres database shared with the dashboard; set DATABASE_URL in .env
     "export_dir": "exports",
+    "solver_dir": "../raid-solver",  # where solve.py is (env SOLVER_DIR); without it every day is solved by hand
+    "solver_user_id": None,          # who decides when the solver runs (env SOLVER_USER_ID); None: the bot's owner
+    "solver_timeout_seconds": 600,   # a solve that takes longer is stopped
     "debug_commands": 0,
     "fflogs_test_command": False,    # register /fflogs test for everyone (env FFLOGS_TEST_COMMAND=1)
     "enable_per_run_limit": False,   # show "Max parties per run" in the Limits form (env ALLOW_MAX_PER_RUN=1)
@@ -141,6 +144,10 @@ def load_config(path=None, env=None):
         cfg["fflogs_client_id"] = env["FFLOGS_CLIENT_ID"]
     if env.get("FFLOGS_CLIENT_SECRET"):
         cfg["fflogs_client_secret"] = env["FFLOGS_CLIENT_SECRET"]
+    if env.get("SOLVER_DIR"):
+        cfg["solver_dir"] = env["SOLVER_DIR"]
+    if env.get("SOLVER_USER_ID"):
+        cfg["solver_user_id"] = int(env["SOLVER_USER_ID"])
     if env.get("DEBUG_COMMANDS"):
         cfg["debug_commands"] = env["DEBUG_COMMANDS"]
     if env.get("FFLOGS_TEST_COMMAND"):

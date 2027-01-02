@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from . import progscore, scores, trust
+from . import no_party, progscore, scores, trust
 from .db import parse_iso, split_roles
 from .config import ROLES
 from .votes import demoted_players, votes_for_export
@@ -289,9 +289,11 @@ def import_draft(db, run, draft, cfg, day=None, now=None, extra_helpers=()):
     notes = [("slot", s["slot"], s.get("reason") or "") for s in draft.get("unfilled_slots", []) if s.get("slot")]
     notes += [("player", u["player"], u.get("reason") or "") for u in draft.get("unmatched_players", [])
               if u.get("player")]
-    db.replace_draft(run["id"], parties, notes, day=day)
-
     seated = {m["discord_id"] for pa in parties for m in pa["members"]}
+    why = {u["player"]: u.get("why") for u in draft.get("unmatched_players", []) if u.get("player")}
+    db.replace_draft(run["id"], parties, notes, day=day,      # everyone left out, even if the file doesn't say why
+                     no_party=[(pid, *no_party.clean(why.get(pid))) for pid in players if pid not in seated])
+
     return {
         "day": day,
         "parties": len(parties),
