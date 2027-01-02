@@ -17,6 +17,7 @@ from .run_edit import close_finished, send_cancel_notices
 from .announce_card import AnnounceButton, refresh_due_cards
 from .grid_card import refresh_live_grids
 from .reminders import send_due_reminders, watch_fflogs
+from .draft_view import DraftButton
 from .solver_run import SolverButton, ask, recover, remind_drafts, run_due as run_solver
 from .prog_queue import backfill, purge_cache, queue_refreshes, run_jobs, watch_prog_points
 from .snapshots import take_due_snapshots
@@ -94,7 +95,7 @@ class RaidBot(discord.Client):
             log.warning("ORGANIZER_ROLE_ID / REMINDER_CHANNEL_ID / PARTIES_CHANNEL_ID are set but GUILD_ID is not, so "
                         "they belong to no server and are ignored. Set GUILD_ID (your home server) or configure "
                         "each server with /settings.")
-        self.add_dynamic_items(AnnounceButton, RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, PartyPfButton, TestDoneButton, TestCancelButton, LookNowButton, WhySwappedButton,
+        self.add_dynamic_items(DraftButton, AnnounceButton, RatePartyButton, PartyEndedButton, PartyHelpButton, PartyEditButton, PartyPfButton, TestDoneButton, TestCancelButton, LookNowButton, WhySwappedButton,
                                PartyStartedButton, PartyFinishedButton,
                                FFLogsCorrectButton, FFLogsWrongButton, FFLogsLinkButton, FFLogsYesButton,
                                FFLogsNoButton,

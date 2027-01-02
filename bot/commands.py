@@ -89,6 +89,12 @@ class DraftGroup(app_commands.Group):
         await handlers.draft_import(self.ctx, interaction, draft_file, name, day)
 
 
+    @app_commands.command(name="view", description="Look at one day's draft: parties, prog, and who has no party")
+    @app_commands.describe(name="Run name (default: the newest run)",
+                           day="The day as YYYY-MM-DD, like 2026-12-31 (default: the earliest day with a draft)")
+    async def view(self, interaction: discord.Interaction, name: Optional[str] = None, day: Optional[str] = None):
+        await handlers.draft_view(self.ctx, interaction, name, day)
+
     @app_commands.command(name="approve", description="Confirm one day's draft and post the parties in the parties channel")
     @app_commands.describe(name="Run name (default: the newest run)",
                            day="The day as YYYY-MM-DD, like 2026-12-31 (default: the earliest day with a draft)")

@@ -96,10 +96,9 @@ def test_by_default_the_host_is_asked_once_and_silence_means_yes(ctx, world, clo
     assert tick(ctx, clock, 59) == 0 and len(ctx.dms) == 1
     assert tick(ctx, clock, 1) == 1
     assert ctx.db.day_party_counts(world["id"], D2) == (1, 0)           # a draft: organizers still approve it
-    assert ctx.dms[-1][1] == ("**UWU week 1**, Mon 02 Nov: 1 party, 1 player without one.\n• Iris: melee seats taken\n\n"
-                              "Check it, then `/draft approve day:2026-11-02`.")
-    assert ctx.chan.sent == ["Draft ready for **UWU week 1**, Mon 02 Nov: 1 party, 1 player without one. "
-                             "Check it, then `/draft approve day:2026-11-02`."]
+    assert ctx.dms[-1][1] == ("**UWU week 1**, Mon 02 Nov: 1 party, 1 player without one.\n• Iris: melee seats taken")
+    assert [b.item.label for b in ctx.dms[-1][2].children] == ["See the draft", "Approve", "Files"]
+    assert ctx.chan.sent == ["Draft ready for **UWU week 1**, Mon 02 Nov: 1 party, 1 player without one."]
     assert tick(ctx, clock, 5) == 0 and len(ctx.dms) == 2
 
 

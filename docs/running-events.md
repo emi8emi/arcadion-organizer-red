@@ -65,13 +65,20 @@ on Discord, or `SOLVER_USER_ID`. `/solver` (host only, bot-wide) shows and sets 
 
 A run does steps 7 to 9: export, `solve.py` in a separate low-priority process (one day at a time, stopped after
 `solver_timeout_seconds`), import. The result is a **draft**: step 10 stays with the organizers. The host gets a DM with
-who has no party and why; the reminder channel gets "Draft ready", repeated every `reminder_interval_minutes` until the
+who has no party and why; the reminder channel gets "Draft ready", both with the buttons below, repeated every `reminder_interval_minutes` until the
 day is approved or starts. The export reminder keeps quiet while a day has a start time.
 
 The day goes back to the organizers (the export reminder returns) when the DM can't be delivered, the host says no, the
 solver fails or takes too long, or signups changed meanwhile. A day with a draft, approved parties or an export is never
 touched. A start time that passed while the computer was off, and a run a restart cut short, are asked about again.
 State is in `solver_requests` and `solver_settings` (migration 0039), code in `bot/solver_run.py`.
+
+**Looking at a draft** (`bot/draft_view.py`): **👀 See the draft** (or `/draft view [day]`, also for an imported draft)
+opens a private screen with every party's target, members and their prog, who has no party, and the times that didn't
+fill. **✅ Approve** asks first, then does what `/draft approve` does; it refuses if the draft changed after it asked.
+**📎 Files** sends the signups and the draft as JSON, to edit by hand and `/draft import` again. They are built from the
+database, not from `exports/`, and word the reasons without the solver's own text. Organizers of that server can use the
+buttons, and the host (also in the DM).
 
 **Why a player has no party:** `/myschedule` says it in one line once the day is approved ("No party this time: not
 enough healers at your times."). The solver sends the reason as data (`unmatched_players[].why`), the bot words it

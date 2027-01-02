@@ -21,7 +21,7 @@ from pathlib import Path
 import discord
 
 from . import confirmations as cf
-from . import heatmap, no_party
+from . import draft_view, heatmap, no_party
 from .config import ROOT
 from .db import DraftConflict, parse_iso
 from .services import day_label, find_channel, joined, server_setting
@@ -173,7 +173,7 @@ async def run_day(ctx, run_id, day):
     else:
         ctx.db.set_solver_request(run_id, day, "done", ctx.now())
         log.info("solver for %s %s: %d parties, %d without one", d["run_name"], day, summary["parties"], summary["no_party"])
-        await _dm_host(ctx, result_text(ctx, d, summary))
+        await _dm_host(ctx, result_text(ctx, d, summary), _draft_buttons(d, summary["parties"]))
         await _post_draft(ctx, d, summary["parties"], summary["no_party"])
         return True
     log.warning("solver for %s %s gave no draft: %s", d["run_name"], day, problem)
@@ -242,14 +242,16 @@ def _counts(parties, left):
 def result_text(ctx, d, summary):
     lines = [f"{_what(d)}: {_counts(summary['parties'], summary['no_party'])}.",
              *no_party.organizer_lines(ctx.db, d["run_id"], d["day"]), *(f"⚠ {n}" for n in summary["notes"])]
-    if summary["parties"]:
-        lines += ["", f"Check it, then `/draft approve day:{d['day']}`."]
     return "\n".join(lines)[:1990]
 
 
-async def _dm_host(ctx, text):
+def _draft_buttons(d, parties):
+    return draft_view.buttons(d["run_id"], d["day"], ("view", "approve", "files") if parties else ("view", "files"))
+
+
+async def _dm_host(ctx, text, view=None):
     try:
-        await ctx.send_dm(host_id(ctx), text)
+        await ctx.send_dm(host_id(ctx), text, view)
     except Exception as e:
         log.warning("could not DM the host the solver's result: %s", e)
 
@@ -260,10 +262,10 @@ async def _post_draft(ctx, d, parties, left):
     if channel is None:
         return False
     role_id = server_setting(ctx, d["guild_id"], "organizer_role_id")
-    text = f"{f'<@&{role_id}> ' if role_id else ''}Draft ready for {_what(d)}: {_counts(parties, left)}. "
-    text += (f"Check it, then `/draft approve day:{d['day']}`." if parties else "Nothing to approve.")
+    text = f"{f'<@&{role_id}> ' if role_id else ''}Draft ready for {_what(d)}: {_counts(parties, left)}."
     try:
-        await channel.send(text, allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False))
+        await channel.send(text, view=_draft_buttons(d, parties),
+                           allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False))
     except Exception:
         log.exception("could not post the draft notice for %s %s", d["run_name"], d["day"])
         return False

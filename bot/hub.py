@@ -68,7 +68,7 @@ def next_step(ctx, run, day, rows):
     if approved and not draft:
         return "Parties are approved. Use Dashboard for confirmations, Edit parties to change who plays."
     if draft:
-        return "A draft is waiting: review it, then /draft approve (it posts the parties)."
+        return "A draft is waiting: check it with /draft view, then /draft approve (it posts the parties)."
     if state == "open":
         return "Signups are open. Check the slots that are short, then wait for signups to close."
     if state == "closed":

@@ -183,7 +183,7 @@ Messages) to pin; it warns if it cannot. The message id is stored in migration `
 | Who | Command |
 | --- | --- |
 | players | `/availability` (roles, prog, slots), `/limits`, `/myschedule`, `/rate`, `/character add \| verify \| list \| remove` |
-| organizers | `/run create \| edit \| hub \| spec \| status`, `/helper`, `/draft export \| import \| confirm \| approve`, `/party import \| dashboard`, `/feedback summary \| player \| prog`, `/votes summary`, `/settings show \| set \| clear \| retry` (incl. the user panel channel) |
+| organizers | `/run create \| edit \| hub \| spec \| status`, `/helper`, `/draft export \| import \| view \| confirm \| approve`, `/party import \| dashboard`, `/feedback summary \| player \| prog`, `/votes summary`, `/settings show \| set \| clear \| retry` (incl. the user panel channel) |
 | organizers (needs `DEBUG_COMMANDS=1`) | `/debug complete \| setprog \| score \| sync_checkpoints \| apicost \| apilist` |
 
 ## The fingerprint check
@@ -266,6 +266,7 @@ bot/                       the Discord bot (python -m bot)
   panel.py                 pinned user panel (buttons for players)
   snapshots.py, reminders.py, confirmations.py, parties.py, posting.py, heatmap.py
   solver_run.py            runs the solver when a day closes (/solver)  no_party.py     why a player has no party
+  draft_view.py            see, approve or download a draft (/draft view and the "Draft ready" buttons)
   votes.py, holdbacks.py, scores.py   expectation reports, demotion, scores sent to the solver
   characters.py, character_handlers.py, lodestone.py, fflogs.py    characters and FFLogs lookups
   progscore.py, progpoints.py, prog_scorer.py, fflogs_api.py       prog points and the scorer

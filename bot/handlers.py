@@ -773,16 +773,43 @@ async def draft_approve(ctx, interaction, name=None, day=None):
         if not waiting:
             return await say(interaction, f"**{run['name']}** has no draft to approve. Import one with /draft import.")
         day_key = waiting[0]
+    await approve_day(ctx, interaction, run, day_key)
+
+
+async def draft_view(ctx, interaction, name=None, day=None):
+    """Organizers: a day's draft on a private screen (parties, targets, prog, who has no party)."""
+    from . import draft_view as dv
+    if not await require_organizer(ctx, interaction):
+        return
+    run = await find_run(ctx, interaction, name)
+    if run is None or not await roles_only(ctx, interaction, run):
+        return
+    if day:
+        row = await find_day(ctx, interaction, run, day)
+        if row is None:
+            return
+        day_key = row["day"]
+    else:
+        waiting = ctx.db.days_with_draft(run["id"])
+        if not waiting:
+            return await say(interaction, f"**{run['name']}** has no draft waiting.")
+        day_key = waiting[0]
+    await dv.show(ctx, interaction, run, day_key)
+
+
+async def approve_day(ctx, interaction, run, day_key):
+    """Approve and post one day, once the caller checked who is asking. Also used from a DM (no server there)."""
     if _cancelled(ctx, run, day_key):
         return await say(interaction, _cancelled(ctx, run, day_key))
     drafts, approved = ctx.db.day_party_counts(run["id"], day_key)
-    channel_id = server_setting(ctx, interaction.guild_id, "parties_channel_id")
+    channel_id = server_setting(ctx, run["guild_id"], "parties_channel_id")
     missing = [s for s, ps in ctx.db.approved_slots(run["id"], day_key) if any(not p["message_id"] for p, _ in ps)]
     if drafts == 0 and approved == 0:
         return await say(interaction, f"{day_label(day_key)} has no draft to approve. Import one with /draft import.")
     if drafts == 0 and not (channel_id and missing):
         return await say(interaction, f"{day_label(day_key)} is already approved.")
-    await interaction.response.defer(ephemeral=True)
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True)
     n = ctx.db.confirm_day(run["id"], day_key) if drafts else 0
     head = (f"Approved {n} parties for **{run['name']}**, {day_label(day_key)}." if drafts
             else f"{day_label(day_key)} was already approved; posting the parties that are missing.")
